@@ -1,0 +1,15 @@
+# 正式環境與發佈檔（不進版本控管）
+安裝後程式/
+發佈套件/
+# 資料庫、備份、測試資料
+*.db
+*.db-journal
+data/
+dev_data/
+備份/
+# Python 暫存
+__pycache__/
+*.pyc
+# 金鑰與個人設定
+.env
+*.local.*

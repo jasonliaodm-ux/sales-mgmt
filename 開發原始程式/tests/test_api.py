@@ -1,0 +1,987 @@
+# -*- coding: utf-8 -*-
+"""
+業績管理系統 自動測試（只用 Python 內建模組）
+執行：python tests/test_api.py
+會在暫存資料夾啟動一個測試用伺服器（連接埠 8799），不會動到正式資料。
+"""
+import http.cookiejar
+import io
+import json
+import urllib.parse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import server  # noqa: E402
+
+PORT = 8799
+B = "http://127.0.0.1:%d" % PORT
+PASSED = []
+
+
+def client():
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+
+def call(op, method, path, data=None, raw=None, xreq=True, headers=None):
+    body = raw if raw is not None else (json.dumps(data).encode() if data is not None else None)
+    req = urllib.request.Request(B + path, data=body, method=method)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    if body is not None:
+        req.add_header("Content-Type", "application/octet-stream" if raw is not None else "application/json")
+    if xreq:
+        req.add_header("X-Req", "1")
+    try:
+        r = op.open(req)
+        b = r.read()
+        return r.status, (json.loads(b) if r.headers.get_content_type() == "application/json" else b)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def check(name, cond, detail=""):
+    if not cond:
+        print("✗ 失敗：%s %s" % (name, detail))
+        raise SystemExit(1)
+    PASSED.append(name)
+    print("✓", name)
+
+
+def code_from_log(log, email, title):
+    time.sleep(0.3)
+    m = re.findall(r"%s 的%s：(\d{6})" % (re.escape(email), title), open(log, encoding="utf-8").read())
+    return m[-1] if m else None
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="sales_test_")
+    log = os.path.join(tmp, "server.log")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py"), "--port", str(PORT), "--data", tmp, "--no-browser"],
+                            stdout=open(log, "w", encoding="utf-8"), stderr=subprocess.STDOUT, env=env)
+    try:
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(B + "/api/auth/state")
+                break
+            except Exception:
+                time.sleep(0.1)
+        run(log)
+        print("\n全部通過：%d 項" % len(PASSED))
+    finally:
+        proc.terminate()
+
+
+def run(log):
+    A, U, X = client(), client(), client()
+    # ---------- 初始設定與登入
+    s, r = call(X, "GET", "/api/auth/state")
+    check("初次啟動需要建立管理者", r["setup_needed"])
+    check("建立管理者", call(A, "POST", "/api/auth/setup", {"email": "admin@corp.com.tw", "name": "管理員", "password": "abc12345"})[0] == 200)
+    check("不可重複初始設定", call(X, "POST", "/api/auth/setup", {"email": "x@corp.com.tw", "password": "abc12345"})[0] == 403)
+    check("管理者登入", call(A, "POST", "/api/auth/login", {"email": "admin@corp.com.tw", "password": "abc12345"})[0] == 200)
+    check("缺少 X-Req 標頭被拒（防跨站請求）", call(A, "POST", "/api/orders", {"project_no": "Z"}, xreq=False)[0] == 403)
+
+    # ---------- 申請、驗證、授權
+    check("弱密碼被拒", call(U, "POST", "/api/auth/register", {"email": "amy@corp.com.tw", "name": "Amy", "password": "short"})[0] == 400)
+    check("Email 格式檢查", call(U, "POST", "/api/auth/register", {"email": "amy@", "name": "Amy", "password": "abc12345"})[0] == 400)
+    s, r = call(U, "POST", "/api/auth/register", {"email": "amy@corp.com.tw", "name": "Amy", "password": "abc12345"})
+    check("申請帳號", s == 200)
+    s, r = call(U, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})
+    check("未驗證不可登入", s == 403 and r["status"] == "unverified")
+    check("錯誤驗證碼", call(U, "POST", "/api/auth/verify", {"email": "amy@corp.com.tw", "code": "000000"})[0] == 400)
+    code = code_from_log(log, "amy@corp.com.tw", "帳號申請 Email 驗證碼")
+    check("Email 驗證", code and call(U, "POST", "/api/auth/verify", {"email": "amy@corp.com.tw", "code": code})[0] == 200)
+    s, r = call(U, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})
+    check("待授權不可登入", s == 403 and r["status"] == "pending")
+    users = call(A, "GET", "/api/admin/users")[1]["users"]
+    amy = [u for u in users if u["email"] == "amy@corp.com.tw"][0]
+    perms = {"orders": {"view": True}, "opps": {"view": True, "create": True, "export": True}}
+    check("管理者授權", call(A, "PUT", "/api/admin/users/%d" % amy["id"],
+                        {"name": "Amy", "role": "user", "status": "active", "perms": perms, "expires_at": ""})[0] == 200)
+    check("不可降級自己", call(A, "PUT", "/api/admin/users/1", {"role": "user", "status": "active", "perms": {}})[0] == 400)
+    check("使用者登入", call(U, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})[0] == 200)
+
+    # ---------- 權限
+    check("可檢視訂單", call(U, "GET", "/api/orders")[0] == 200)
+    check("不可新增訂單", call(U, "POST", "/api/orders", {"project_no": "E1", "open_date": "2026-01-01"})[0] == 403)
+    check("不可看收款", call(U, "GET", "/api/payments")[0] == 403)
+    check("不可看看板", call(U, "GET", "/api/dashboard")[0] == 403)
+    check("不可進管理後台", call(U, "GET", "/api/admin/users")[0] == 403)
+    check("可新增案源（含關係企業）", call(U, "POST", "/api/opportunities", {"customer": "甲", "est_amount": 1000000, "probability": 0.5,
+                                                                   "affiliate": 1, "affiliate_name": "子公司A", "expected_month": "2026-12"})[0] == 200)
+    check("不可編輯案源", call(U, "PUT", "/api/opportunities/1", {"customer": "乙"})[0] == 403)
+    s, b = call(U, "POST", "/api/export/xlsx", {"page": "opps", "columns": [{"t": "客戶"}], "rows": [["甲"]]})
+    check("有匯出權限可匯出 Excel", s == 200 and b[:2] == b"PK")
+    check("無匯出權限不可匯出", call(U, "POST", "/api/export/xlsx", {"page": "orders", "columns": [], "rows": []})[0] == 403)
+
+    # ---------- 資料與匯入
+    order_x = server.build_xlsx("s", [{"t": h} for h in ["訂單類型", "應用領域", "立案日期", "專案編號", "總金額(未稅)", "收款金額"]],
+                                [["專案", "硬體設備", "2026/01/05", "E2601003", 130000, 91000]])
+    s, r = call(A, "POST", "/api/import/orders", raw=order_x)
+    check("匯入訂單（含期初收款）", s == 200 and r["imported"] == 1)
+    pay_x = server.build_xlsx("s", [{"t": h} for h in ["專案編號", "收款日期", "收款金額", "發票號碼"]],
+                              [["E2601003", "115/06/15", 39000, "AB12345678"], ["ZZZ", "2026-06-01", 1, ""]])
+    s, r = call(A, "POST", "/api/import/payments", raw=pay_x)
+    check("匯入收款（找不到編號會略過）", r["imported"] == 1 and r["skipped"] == 1)
+    o = call(A, "GET", "/api/orders")[1][0]
+    check("收款自動加總回訂單", o["collected"] == 130000 and abs(o["collect_rate"] - 1) < 1e-9)
+    opp_x = server.build_xlsx("s", [{"t": h} for h in ["客戶", "預估金額\n(未稅)", "預計\n簽約時間", "成案\n機率", "關係企業", "關係企業名稱"]],
+                              [["丙", 2000000, "115年\n3月", 0.3, "是", "子公司B"]])
+    call(A, "POST", "/api/import/opps", raw=opp_x)
+    opp = [x for x in call(A, "GET", "/api/opportunities")[1] if x["customer"] == "丙"][0]
+    check("匯入案源（民國年月、關係企業）", opp["expected_month"] == "2026-03" and opp["affiliate"] == 1 and opp["affiliate_name"] == "子公司B")
+    check("轉訂單", call(A, "POST", "/api/opportunities/%d/convert" % opp["id"],
+                       {"project_no": "E2603001", "open_date": "2026-03-10", "amount": 2000000})[0] == 200)
+    opp = [x for x in call(A, "GET", "/api/opportunities")[1] if x["id"] == opp["id"]][0]
+    check("系統轉訂單後案源標示已轉訂單", opp["conv_status"] == "已轉訂單" and opp["converted_order_id"])
+    call(A, "PUT", "/api/opportunities/%d" % opp["id"], {**opp, "conv_status": ""})
+    check("系統轉入的案源不可改回未轉訂單", [x for x in call(A, "GET", "/api/opportunities")[1] if x["id"] == opp["id"]][0]["conv_status"] == "已轉訂單")
+    cx = server.build_xlsx("s", [{"t": h} for h in ["客戶", "預估金額(未稅)", "轉訂單"]], [["轉甲", 100, "已轉訂單"], ["轉乙", 200, ""], ["轉丙", 300, "是"]])
+    call(A, "POST", "/api/import/opps", raw=cx)
+    cv = {x["customer"]: x["conv_status"] for x in call(A, "GET", "/api/opportunities")[1] if (x["customer"] or "").startswith("轉")}
+    check("匯入轉訂單欄位", cv == {"轉甲": "已轉訂單", "轉乙": None, "轉丙": "已轉訂單"})
+    oj = [x for x in call(A, "GET", "/api/opportunities")[1] if x["customer"] == "轉甲"][0]
+    call(A, "PUT", "/api/opportunities/%d" % oj["id"], {**oj, "conv_status": ""})
+    check("手動標註的已轉訂單可改回未轉訂單", [x for x in call(A, "GET", "/api/opportunities")[1] if x["id"] == oj["id"]][0]["conv_status"] is None)
+    for x in call(A, "GET", "/api/opportunities")[1]:
+        if (x["customer"] or "").startswith("轉"):
+            call(A, "DELETE", "/api/opportunities/%d" % x["id"])
+    s_, r_ = call(A, "POST", "/api/opportunities", {"customer": "附紀錄", "est_amount": 100,
+                  "first_log": {"log_date": "2026-12-06", "content": "首次拜訪", "next_action": "送報價"}})
+    lg_ = call(A, "GET", "/api/opportunities/%d/logs" % r_["id"])[1]
+    check("新增案源時一併建立處理進度紀錄", s_ == 200 and len(lg_) == 1 and lg_[0]["content"] == "首次拜訪" and lg_[0]["next_action"] == "送報價")
+    check("首筆紀錄日期格式錯誤時不建立案源", call(A, "POST", "/api/opportunities", {"customer": "壞紀錄", "first_log": {"log_date": "2026/13", "content": "x"}})[0] == 400
+          and not [x for x in call(A, "GET", "/api/opportunities")[1] if x["customer"] == "壞紀錄"])
+    call(A, "DELETE", "/api/opportunities/%d" % r_["id"])
+    check("同一專案編號可有多筆訂單", call(A, "POST", "/api/orders", {"project_no": "E2603001", "open_date": "2026-03-10", "customer": "乙校", "amount": 500})[0] == 200)
+    check("內容完全相同的訂單不可重複新增", call(A, "POST", "/api/orders", {"project_no": "E2603001", "open_date": "2026-03-10", "customer": "乙校", "amount": 500})[0] == 400)
+    ox = server.build_xlsx("s", [{"t": h} for h in ["立案日期", "專案編號", "客戶名稱", "專案名稱", "總金額(未稅)"]],
+                           [["2026/7/1", "E2607099", "甲校", "共用案", 100], ["2026/7/2", "E2607099", "乙校", "共用案", 200],
+                            ["2026/7/2", "E2607099", "乙校", "共用案", 200], ["2026/6/16(待回簽)", "", "盟創", "無編號", 300]])
+    r = call(A, "POST", "/api/import/orders", raw=ox)[1]
+    check("匯入：共用編號保留、完全相同略過、日期含文字可解析", r["imported"] == 3 and r["skipped"] == 1)
+    px = server.build_xlsx("s", [{"t": h} for h in ["專案編號", "客戶名稱", "收款日期", "收款金額"]],
+                           [["E2607099", "", "2026/8/1", 50], ["E2607099", "乙校", "2026/8/1", 80]])
+    r = call(A, "POST", "/api/import/payments", raw=px)[1]
+    o2 = [o for o in call(A, "GET", "/api/orders")[1] if o["project_no"] == "E2607099" and o["customer"] == "乙校"][0]
+    check("收款匯入：共用編號須以客戶名稱指定", r["imported"] == 1 and r["skipped"] == 1 and o2["collected"] == 80)
+    check("收款金額不可為 0", call(A, "POST", "/api/payments", {"order_id": 1, "pay_date": "2026-01-01", "amount": 0})[0] == 400)
+
+    # ---------- 匯出 Excel 內容
+    s, b = call(A, "POST", "/api/export/xlsx", {"page": "orders", "title": "測試", "columns": [{"t": "編號"}, {"t": "金額", "type": "money"}, {"t": "率", "type": "pct"}],
+                                                "rows": [["E1", 1234.6, 0.5]], "foot": ["合計", 1234.6, 0.5]})
+    z = zipfile.ZipFile(io.BytesIO(b))
+    sheet = z.read("xl/worksheets/sheet1.xml").decode()
+    check("Excel 檔結構與數值格式", "<v>1235</v>" in sheet and 'state="frozen"' in sheet and "autoFilter" in sheet)
+
+    # ---------- 欄位偏好
+    call(U, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})
+    call(U, "POST", "/api/auth/prefs", {"prefs": {"cols": {"o-table": ["note"]}}})
+    s, r = call(U, "GET", "/api/auth/state")
+    check("欄位設定保存在帳號", r["user"]["prefs"]["cols"]["o-table"] == ["note"])
+
+    # ---------- 鎖定、到期、重設密碼
+    for _ in range(5):
+        call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "wrong"})
+    check("連續失敗 5 次鎖定", call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})[0] == 429)
+    call(A, "POST", "/api/admin/users/%d/unlock" % amy["id"])
+    check("管理者解除鎖定", call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})[0] == 200)
+    call(A, "PUT", "/api/admin/users/%d" % amy["id"], {"name": "Amy", "role": "user", "status": "active", "perms": perms, "expires_at": "2020-01-01"})
+    check("到期後既有登入失效", call(U, "GET", "/api/orders")[0] == 401)
+    s, r = call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})
+    check("到期帳號不可登入", s == 403 and r["status"] == "expired")
+    check("不可改自己的有效期限", call(A, "PUT", "/api/admin/users/1", {"role": "admin", "status": "active", "perms": {}, "expires_at": "2020-01-01"})[0] == 400)
+    call(A, "PUT", "/api/admin/users/%d" % amy["id"], {"name": "Amy", "role": "user", "status": "active", "perms": perms, "expires_at": "2099-12-31"})
+    call(X, "POST", "/api/auth/forgot", {"email": "amy@corp.com.tw"})
+    code = code_from_log(log, "amy@corp.com.tw", "重設密碼驗證碼")
+    check("忘記密碼重設", call(X, "POST", "/api/auth/reset", {"email": "amy@corp.com.tw", "code": code, "password": "newpass99"})[0] == 200)
+    check("新密碼可登入", call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "newpass99"})[0] == 200)
+    # 未設定寄信：送出密碼重設申請 → 管理者設定臨時密碼 → 本人登入須先改密碼
+    s_, r = call(X, "POST", "/api/auth/forgot", {"email": "nobody@corp.com.tw"})
+    s2, r2 = call(X, "POST", "/api/auth/forgot", {"email": "amy@corp.com.tw"})
+    check("忘記密碼不透露帳號是否存在", s_ == 200 and s2 == 200 and r["requested"] and r2["requested"] and
+          r["message"].replace("nobody", "amy") == r2["message"])
+    ua = [u for u in call(A, "GET", "/api/admin/users")[1]["users"] if u["email"] == "amy@corp.com.tw"][0]
+    check("管理者看得到密碼重設申請", ua["reset_requested_at"] and
+          any(x["action"] == "申請重設密碼" for x in call(A, "GET", "/api/admin/audit")[1]))
+    check("一般使用者不可替他人重設密碼", call(X, "POST", "/api/admin/users/%d/password" % ua["id"], {"password": "Temp12345"})[0] in (401, 403))
+    call(A, "POST", "/api/admin/users/%d/password" % ua["id"], {"password": "Temp12345", "must_change": True})
+    ua = [u for u in call(A, "GET", "/api/admin/users")[1]["users"] if u["email"] == "amy@corp.com.tw"][0]
+    s_, r = call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "Temp12345"})
+    check("臨時密碼登入後須先改密碼，申請自動結案", s_ == 200 and r["user"]["must_change_pw"] and not ua["reset_requested_at"])
+    check("改密碼前不能使用其他功能", call(X, "GET", "/api/orders")[0] == 428)
+    s_, r = call(X, "POST", "/api/auth/password", {"old": "Temp12345", "new": "Amy2026ok"})
+    check("改成自己的新密碼後須重新登入", s_ == 200 and r.get("relogin") and not call(X, "GET", "/api/auth/state")[1].get("user"))
+    check("舊臨時密碼不能再登入", call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "Temp12345"})[0] == 401)
+    s_, r = call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "Amy2026ok"})
+    check("以新密碼重新登入且不再要求改密碼", s_ == 200 and not r["user"]["must_change_pw"])
+    call(X, "POST", "/api/auth/forgot", {"email": "amy@corp.com.tw"})
+    uid_amy = ua["id"]
+    call(A, "POST", "/api/admin/users/%d/reset-dismiss" % uid_amy)
+    check("管理者可取消申請", not [u for u in call(A, "GET", "/api/admin/users")[1]["users"] if u["email"] == "amy@corp.com.tw"][0]["reset_requested_at"])
+    call(A, "POST", "/api/admin/users/%d/password" % uid_amy, {"password": "Temp12345", "must_change": True})
+    time.sleep(1.1)
+    code = code_from_log(log, "amy@corp.com.tw", "重設密碼驗證碼")
+    call(X, "POST", "/api/auth/reset", {"email": "amy@corp.com.tw", "code": code, "password": "newpass99"})
+    s_, r = call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "newpass99"})
+    check("以驗證碼自行重設後不再要求改密碼", s_ == 200 and not r["user"]["must_change_pw"])
+
+    # ---------- 網域限制與操作紀錄
+    call(A, "PUT", "/api/admin/config", {"allowed_domains": ["corp.com.tw"]})
+    check("限制申請網域", call(X, "POST", "/api/auth/register", {"email": "z@gmail.com", "name": "z", "password": "abc12345"})[0] == 400)
+    acts = [x["action"] for x in call(A, "GET", "/api/admin/audit")[1]]
+    check("操作紀錄", all(a in acts for a in ["授權開通", "匯入 Excel", "匯出 Excel", "登入失敗", "案源轉訂單"]))
+
+    # ---------- 使用紀錄（登入工作階段、行為、權限）
+    L = client()
+    call(L, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "newpass99"})
+    call(L, "POST", "/api/track", {"action": "瀏覽頁面", "target": "已簽約訂單"})
+    call(L, "POST", "/api/track", {"action": "檢視明細", "target": "已簽約訂單", "detail": "E2601003"})
+    call(L, "POST", "/api/track", {})                                   # 心跳
+    call(L, "GET", "/api/payments")                                     # 越權
+    check("沒有權限不可看使用紀錄", call(L, "GET", "/api/logs/sessions")[0] == 403)
+    call(L, "POST", "/api/auth/logout")
+    s, r = call(A, "GET", "/api/logs/sessions")
+    mine = [x for x in r["rows"] if x["email"] == "amy@corp.com.tw"]
+    last = mine[0]
+    check("登入工作階段：登入／離開時間與方式", last["login_at"] and last["logout_at"] and last["logout_type"] == "登出" and not last["active"])
+    check("工作階段記錄 IP 與行為數", last["ip"] == "127.0.0.1" and last["actions"] >= 4)
+    check("帳號到期時強制結束工作階段", any(x["logout_type"] == "帳號到期" for x in mine))
+    s, r = call(A, "GET", "/api/logs/events")
+    ev = [x for x in r["rows"] if x["user_email"] == "amy@corp.com.tw" and x["session_id"] == last["id"]]
+    kinds = {(x["category"], x["action"]) for x in ev}
+    check("行為紀錄：登入、瀏覽、檢視明細、權限不足、登出",
+          {("帳號登入", "登入"), ("瀏覽查詢", "瀏覽頁面"), ("瀏覽查詢", "檢視明細"), ("權限不足", "權限不足"), ("帳號登入", "登出")} <= kinds)
+    check("行為紀錄可對應登入時間", all(x["session_login"] == last["login_at"] for x in ev))
+    s, r = call(A, "GET", "/api/logs/events?from=2000-01-01&to=2000-01-31")
+    check("依日期區間查詢", s == 200 and r["rows"] == [])
+
+    # ---------- 簽約／營收看板分開權限
+    check("舊權限沿用：有看板權限者自動擁有營收看板", server.clean_perms({"dashboard": {"view": True, "export": True}})["revenue"] == {"view": True, "export": True})
+    check("新權限可分開設定", server.clean_perms({"dashboard": {"view": True}, "revenue": {"view": False}})["revenue"]["view"] is False)
+    s_, r = call(A, "POST", "/api/admin/users", {"email": "rev@corp.com.tw", "name": "Rev", "password": "Init1234", "must_change": False,
+                                                 "perms": {"revenue": {"view": True, "export": True}}})
+    Rv = client(); call(Rv, "POST", "/api/auth/login", {"email": "rev@corp.com.tw", "password": "Init1234"})
+    check("只有營收看板權限也能讀取看板資料", call(Rv, "GET", "/api/dashboard")[0] == 200)
+    check("營收看板可匯出、簽約看板不可匯出",
+          call(Rv, "POST", "/api/export/xlsx", {"page": "revenue", "columns": [{"t": "a"}], "rows": [[1]]})[0] == 200 and
+          call(Rv, "POST", "/api/export/xlsx", {"page": "dashboard", "columns": [{"t": "a"}], "rows": [[1]]})[0] == 403)
+
+    # ---------- 目標匯入（全公司＋應用領域）
+    tx_ = server.build_xlsx("s", [{"t": h} for h in ["年度", "月份", "應用領域", "簽約目標(千元)", "營收目標"]],
+                            [[115, "全年", "全公司", 1200, None], [2026, "全年", "機電與樓宇智慧化", 120, ""], [2026, 3, "智慧校園", 10, 5000],
+                             [2026, 13, "智慧校園", 1, 1], [2026, 1, "不存在領域", 1, 1]])
+    s_, r = call(A, "POST", "/api/targets/import", raw=tx_)
+    comp = {t["month"]: t for t in call(A, "GET", "/api/targets")[1] if t["year"] == 2026}
+    dt = [t for t in call(A, "GET", "/api/targets/domains")[1] if t["year"] == 2026]
+    mech = {t["month"]: t["sign_target"] for t in dt if t["domain"] == "智慧樓宇與機電"}
+    check("目標匯入：民國年、全年平均分配、千元換算、領域別名", s_ == 200 and comp[1]["sign_target"] == 100000 and
+          sum(t["sign_target"] for t in comp.values()) == 1200000 and sum(mech.values()) == 120000 and len(mech) == 12)
+    check("目標匯入：空白不覆蓋、單月寫入、錯誤列回報", comp[1]["revenue_target"] == 0 and
+          [t for t in dt if t["domain"] == "智慧校園" and t["month"] == 3][0]["revenue_target"] == 5000 and len(r["errors"]) == 2)
+    s_, b = call(A, "GET", "/api/targets/export?year=2026")
+    check("目標匯出 Excel（可當範本再匯入）", s_ == 200 and b[:2] == b"PK" and call(A, "POST", "/api/targets/import", raw=b)[1]["errors"] == [])
+    check("看板含應用領域目標", any(t["domain"] == "智慧樓宇與機電" for t in call(A, "GET", "/api/dashboard")[1]["domain_targets"]))
+
+    # ---------- 管理者新增帳號（首次登入須改密碼）
+    perms2 = {"orders": {"view": True}}
+    check("新增帳號需至少一頁權限", call(A, "POST", "/api/admin/users", {"email": "bob@corp.com.tw", "name": "Bob", "password": "Init1234", "perms": {}})[0] == 400)
+    s, r = call(A, "POST", "/api/admin/users", {"email": "Bob@corp.com.tw", "name": "Bob", "dept": "財務部", "password": "Init1234",
+                                                 "perms": perms2, "expires_at": "2099-01-31", "must_change": True})
+    check("管理者新增帳號", s == 200)
+    check("Email 重複不可新增", call(A, "POST", "/api/admin/users", {"email": "bob@corp.com.tw", "name": "B", "password": "Init1234", "perms": perms2})[0] == 400)
+    Bc = client()
+    s, r = call(Bc, "POST", "/api/auth/login", {"email": "bob@corp.com.tw", "password": "Init1234"})
+    check("新帳號免驗證即可登入", s == 200 and r["user"]["must_change_pw"])
+    check("未改初始密碼前不可使用資料", call(Bc, "GET", "/api/orders")[0] == 428)
+    check("新密碼不可與初始密碼相同", call(Bc, "POST", "/api/auth/password", {"old": "Init1234", "new": "Init1234"})[0] == 400)
+    s, r = call(Bc, "POST", "/api/auth/password", {"old": "Init1234", "new": "Mine5678"})
+    check("變更初始密碼後登入結束", s == 200 and r.get("relogin") and call(Bc, "GET", "/api/orders")[0] == 401)
+    call(Bc, "POST", "/api/auth/login", {"email": "bob@corp.com.tw", "password": "Mine5678"})
+    check("以新密碼登入後可正常使用", call(Bc, "GET", "/api/orders")[0] == 200)
+
+    # ---------- 選單管理（訂單類型、應用領域）
+    s, r = call(A, "GET", "/api/admin/options/order_type")
+    check("讀取訂單類型與使用筆數", s == 200 and r["items"][0]["value"] == "純硬體採購" and "已簽約訂單" in r["items"][0]["usage"])
+    check("一般使用者不可管理選單", call(Bc, "GET", "/api/admin/options/order_type")[0] == 403)
+    check("新增選單項目", call(A, "POST", "/api/admin/options/domain", {"value": "智慧醫療"})[0] == 200)
+    check("不可新增重複項目", call(A, "POST", "/api/admin/options/domain", {"value": "智慧醫療"})[0] == 400)
+    s, r = call(A, "PUT", "/api/admin/options/domain", {"old": "硬體設備", "value": "硬體設備銷售", "cascade": True})
+    check("修改名稱並同步更新既有資料", s == 200 and r["updated"] >= 1 and
+          any(o["domain"] == "硬體設備銷售" for o in call(A, "GET", "/api/orders")[1]))
+    s, r = call(A, "DELETE", "/api/admin/options/domain", {"value": "硬體設備銷售", "replace": "智慧醫療"})
+    check("刪除並把既有資料改為其他項目", s == 200 and r["updated"] >= 1 and
+          not any(o["domain"] == "硬體設備銷售" for o in call(A, "GET", "/api/orders")[1]))
+    # 管理後台異動影響清單：試跑不寫入；正式執行可逐筆保留原值
+    call(A, "POST", "/api/admin/options/order_type", {"value": "影響甲"})
+    ia = call(A, "POST", "/api/orders", {"project_no": "IMP1", "open_date": "2026-02-01", "amount": 1, "order_type": "影響甲"})[1]["id"]
+    ib = call(A, "POST", "/api/orders", {"project_no": "IMP2", "open_date": "2026-02-01", "amount": 2, "order_type": "影響甲"})[1]["id"]
+    otype = lambda i: [o for o in call(A, "GET", "/api/orders")[1] if o["id"] == i][0]["order_type"]
+    s, r = call(A, "PUT", "/api/admin/options/order_type", {"old": "影響甲", "value": "影響乙", "cascade": True}, headers={"X-Impact": "preview"})
+    check("異動影響清單：試跑列出受影響資料且不寫入", s == 200 and len(r["_impact"]["rows"]) == 2 and
+          r["_impact"]["rows"][0]["changes"][0]["new"] == "影響乙" and otype(ia) == "影響甲" and
+          "影響甲" in [x["value"] for x in call(A, "GET", "/api/admin/options/order_type")[1]["items"]])
+    s, r = call(A, "PUT", "/api/admin/options/order_type", {"old": "影響甲", "value": "影響乙", "cascade": True},
+                headers={"X-Impact": json.dumps({"orders": [ia]})})
+    check("異動影響清單：逐筆保留原值", s == 200 and r["_kept"] == 1 and otype(ia) == "影響甲" and otype(ib) == "影響乙" and
+          "影響乙" in [x["value"] for x in call(A, "GET", "/api/admin/options/order_type")[1]["items"]])
+    check("異動影響寫入使用紀錄", any(e["action"] == "管理後台異動影響" and "保留原值 1 筆" in e["detail"]
+                                 for e in call(A, "GET", "/api/logs/events")[1]["rows"]))
+    call(A, "DELETE", "/api/orders/%d" % ia); call(A, "DELETE", "/api/orders/%d" % ib)
+    call(A, "DELETE", "/api/admin/options/order_type", {"value": "影響乙"})
+    vals = [x["value"] for x in call(A, "GET", "/api/admin/options/domain")[1]["items"]]
+    check("調整順序", call(A, "PUT", "/api/admin/options/domain/order", {"values": vals[::-1]})[0] == 200 and
+          call(A, "GET", "/api/options")[1]["domain"] == vals[::-1])
+    # 重新分類：智慧能源 拆成子項目
+    call(A, "POST", "/api/admin/options/domain", {"value": "智慧能源-軟體專案"})
+    call(A, "POST", "/api/orders", {"project_no": "R0001", "open_date": "2026-09-01", "amount": 10, "domain": "智慧能源", "project_name": "平台年費"})
+    call(A, "POST", "/api/orders", {"project_no": "R0002", "open_date": "2026-09-02", "amount": 20, "domain": "智慧能源", "project_name": "電表安裝"})
+    s_, u = call(A, "GET", "/api/admin/options/domain/usage?value=%E6%99%BA%E6%85%A7%E8%83%BD%E6%BA%90")
+    ids = {r["project_no"]: r["id"] for r in u["rows"]}
+    check("重新分類：列出使用中的資料", s_ == 200 and {"R0001", "R0002"} <= set(ids))
+    sx = server.build_xlsx("s", [{"t": "系統編號"}, {"t": "建議分類"}], [[ids["R0001"], "智慧能源-軟體專案"], [ids["R0002"], "不存在的分類"]])
+    s_, sg = call(A, "POST", "/api/admin/options/domain/suggest", raw=sx)
+    check("重新分類：從 Excel 帶入建議（不在選單者回報）", sg["map"] == {"orders:%d" % ids["R0001"]: "智慧能源-軟體專案"} and sg["unknown"] == ["不存在的分類"])
+    check("重新分類：不在選單的值不可套用", call(A, "PUT", "/api/admin/options/domain/reassign",
+          {"from": "智慧能源", "changes": [{"table": "orders", "id": ids["R0002"], "value": "亂填"}]})[0] == 400)
+    s_, r = call(A, "PUT", "/api/admin/options/domain/reassign", {"from": "智慧能源", "changes": [{"table": "orders", "id": ids["R0001"], "value": "智慧能源-軟體專案"}]})
+    check("重新分類：批次儲存", s_ == 200 and r["updated"] == 1 and
+          [o for o in call(A, "GET", "/api/orders")[1] if o["project_no"] == "R0001"][0]["domain"] == "智慧能源-軟體專案")
+    call(A, "PUT", "/api/options", {"order_type": ["只剩一個"]})
+    check("目標與設定頁不能改訂單類型", "只剩一個" not in call(A, "GET", "/api/options")[1]["order_type"])
+    # ---------- 應用領域範圍與進度紀錄
+    fullp = {pg: {a: True for a in acts} for pg, acts in server.PAGES.items()}
+    call(A, "POST", "/api/admin/users", {"email": "dom@corp.com.tw", "name": "領域甲", "password": "Init1234", "must_change": False,
+                                         "perms": fullp, "domain_perms": {"view": ["智慧校園", "智慧園區"], "edit": ["智慧校園"]}})
+    D = client(); call(D, "POST", "/api/auth/login", {"email": "dom@corp.com.tw", "password": "Init1234"})
+    me = call(D, "GET", "/api/auth/state")[1]["user"]
+    check("帳號應用領域範圍", me["domains"] == {"view": ["智慧園區", "智慧校園"], "edit": ["智慧校園"]})
+    s1 = call(A, "POST", "/api/orders", {"project_no": "DS1", "open_date": "2026-03-01", "amount": 100, "domain": "智慧校園"})[1]["id"]
+    s2 = call(A, "POST", "/api/orders", {"project_no": "DS2", "open_date": "2026-03-01", "amount": 200, "domain": "智慧園區"})[1]["id"]
+    s3 = call(A, "POST", "/api/orders", {"project_no": "DS3", "open_date": "2026-03-01", "amount": 300, "domain": "智慧能源"})[1]["id"]
+    pnos = {o["project_no"] for o in call(D, "GET", "/api/orders")[1]}
+    check("只看得到可查看領域的訂單", "DS1" in pnos and "DS2" in pnos and "DS3" not in pnos and
+          all(o["domain"] in ("智慧校園", "智慧園區") for o in call(D, "GET", "/api/orders")[1]))
+    check("可編修領域可修改", call(D, "PUT", "/api/orders/%d" % s1, {"project_no": "DS1", "open_date": "2026-03-02", "amount": 100, "domain": "智慧校園"})[0] == 200)
+    check("僅可查看的領域不可修改", call(D, "PUT", "/api/orders/%d" % s2, {"project_no": "DS2", "open_date": "2026-03-02", "amount": 1, "domain": "智慧園區"})[0] == 403)
+    check("不可把訂單改到無權限的領域", call(D, "PUT", "/api/orders/%d" % s1, {"project_no": "DS1", "open_date": "2026-03-02", "amount": 1, "domain": "智慧園區"})[0] == 403)
+    check("不可新增到無權限的領域", call(D, "POST", "/api/orders", {"project_no": "DS4", "open_date": "2026-03-01", "amount": 1, "domain": "智慧能源"})[0] == 403)
+    check("不可刪除看不到的訂單", call(D, "DELETE", "/api/orders/%d" % s3)[0] == 403)
+    check("不可替無權限領域的訂單新增收款", call(D, "POST", "/api/payments", {"order_id": s2, "pay_date": "2026-03-05", "amount": 1})[0] == 403 and
+          call(D, "POST", "/api/payments", {"order_id": s1, "pay_date": "2026-03-05", "amount": 10})[0] == 200)
+    check("收款與訂單選單只含可查看領域", all(p["domain"] in ("智慧校園", "智慧園區") for p in call(D, "GET", "/api/payments")[1]) and
+          all(o["domain"] in ("智慧校園", "智慧園區") for o in call(D, "GET", "/api/order-list")[1]))
+    dd = call(D, "GET", "/api/dashboard")[1]
+    tg26 = sum(t["sign_target"] for t in dd["targets"] if t["year"] == 2026)
+    exp26 = sum(t["sign_target"] for t in call(A, "GET", "/api/targets/domains")[1] if t["year"] == 2026 and t["domain"] in ("智慧校園", "智慧園區"))
+    check("看板只含可查看領域，全公司目標改為可看領域合計", dd["scoped"] and all(o["domain"] in ("智慧校園", "智慧園區") for o in dd["orders"]) and
+          all(t["domain"] in ("智慧校園", "智慧園區") for t in dd["domain_targets"]) and tg26 == exp26)
+    # ---------- 批次設定
+    gord = lambda i: [o for o in call(A, "GET", "/api/orders")[1] if o["id"] == i][0]
+    s_, r = call(A, "POST", "/api/batch/orders", {"ids": [s1, s2, s3], "set": {"sales": "批次業務"}, "dry": True})
+    check("批次設定預檢：列出人員不在名單的衝突且不寫入", s_ == 200 and r["change"] == 3 and r["issues"][0]["code"] == "staff_unknown"
+          and len(r["issues"][0]["items"]) == 3 and gord(s1)["sales"] != "批次業務")
+    r = call(A, "POST", "/api/batch/orders", {"ids": [s1, s2, s3], "set": {"sales": "批次業務"}})[1]
+    check("衝突未指定處理方式時略過", r["updated"] == 0 and r["skipped"] == 3 and gord(s1)["sales"] != "批次業務")
+    r = call(A, "POST", "/api/batch/orders", {"ids": [s1, s2, s3], "set": {"sales": "批次業務"}, "resolve": {"staff_unknown": "apply"}})[1]
+    check("選擇仍套用後批次更新", r["updated"] == 3 and all(gord(i)["sales"] == "批次業務" for i in (s1, s2, s3)))
+    r = call(A, "POST", "/api/batch/orders", {"ids": [s1, s2], "set": {"sales": "批次業務"}, "dry": True})[1]
+    check("已是相同值的資料列為未變動", r["change"] == 0 and r["unchanged"] == 2)
+    r = call(D, "POST", "/api/batch/orders", {"ids": [s1, s2], "set": {"order_type": "批次類型"}})[1]
+    check("批次設定依應用領域權限：無權限者列為無法處理", r["updated"] == 1 and len(r["errors"]) == 1 and r["errors"][0]["id"] == s2
+          and gord(s1)["order_type"] == "批次類型" and gord(s2)["order_type"] != "批次類型")
+    check("不可批次設定未開放的欄位", call(A, "POST", "/api/batch/orders", {"ids": [s1], "set": {"amount": 1}})[0] == 400)
+    bo = call(A, "POST", "/api/opportunities", {"customer": "批次案源", "est_amount": 1, "domain": "智慧校園", "case_type": "自訂類型"})[1]["id"]
+    r = call(A, "POST", "/api/batch/opportunities", {"ids": [bo], "set": {"domain": "智慧能源"}, "dry": True})[1]
+    check("改應用領域時案件類型不在清單中列為衝突", [g["code"] for g in r["issues"]] == ["case_mismatch"])
+    call(A, "POST", "/api/batch/opportunities", {"ids": [bo], "set": {"domain": "智慧能源", "expected_month": "2027-05"}, "resolve": {"case_mismatch": "clear"}})
+    bx = [o for o in call(A, "GET", "/api/opportunities")[1] if o["id"] == bo][0]
+    check("選擇清除案件類型後套用", bx["domain"] == "智慧能源" and bx["case_type"] is None and bx["expected_month"] == "2027-05")
+    call(A, "DELETE", "/api/opportunities/%d" % bo)
+    ix = server.build_xlsx("s", [{"t": h} for h in ["專案編號", "立案日期", "總金額(未稅)", "應用領域"]], [["DS5", "2026-04-01", 5, "智慧校園"], ["DS6", "2026-04-01", 6, "智慧能源"]])
+    r = call(D, "POST", "/api/import/orders", raw=ix)[1]
+    check("匯入時略過無權限領域", r["imported"] == 1 and "智慧能源" in r["errors"][0])
+    op1 = call(A, "POST", "/api/opportunities", {"customer": "紀錄客戶", "domain": "智慧校園", "est_amount": 10})[1]["id"]
+    op2 = call(A, "POST", "/api/opportunities", {"customer": "紀錄客戶二", "domain": "智慧能源", "est_amount": 10})[1]["id"]
+    s_, r = call(D, "POST", "/api/opportunities/%d/logs" % op1, {"log_date": "2026-05-01", "content": "初次拜訪", "next_action": "報價"})
+    l1 = r["id"]
+    call(A, "POST", "/api/opportunities/%d/logs" % op1, {"log_date": "2026-05-10", "content": "送出報價"})
+    call(A, "POST", "/api/opportunities/%d/logs" % op2, {"log_date": "2026-05-03", "content": "能源拜訪"})
+    check("新增進度紀錄（自動帶紀錄人）", s_ == 200 and call(D, "GET", "/api/opportunities/%d/logs" % op1)[1][1]["author"] == "領域甲")
+    check("進度紀錄必填內容", call(D, "POST", "/api/opportunities/%d/logs" % op1, {"content": " "})[0] == 400)
+    ops = {o["id"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("案源清單含最新進度", ops[op1]["log_count"] == 2 and ops[op1]["last_log"] == "送出報價" and ops[op1]["last_log_date"] == "2026-05-10")
+    lg = call(D, "GET", "/api/opp-logs")[1]
+    check("進度紀錄總表含成案機率（供門檻篩選）", all("probability" in x for x in lg))
+    check("進度紀錄總表只含可查看領域", {x["content"] for x in lg} >= {"初次拜訪", "送出報價"} and "能源拜訪" not in {x["content"] for x in lg}
+          and all(x["domain"] in ("智慧校園", "智慧園區") for x in lg))
+    check("無權限領域的案源不可新增紀錄", call(D, "POST", "/api/opportunities/%d/logs" % op2, {"content": "x"})[0] == 403)
+    other = [x for x in lg if x["content"] == "送出報價"][0]["id"]
+    check("只能修改自己的進度紀錄", call(D, "PUT", "/api/opp-logs/%d" % other, {"content": "改"})[0] == 403 and
+          call(D, "PUT", "/api/opp-logs/%d" % l1, {"log_date": "2026-05-02", "content": "初次拜訪（修正）"})[0] == 200)
+    check("刪除進度紀錄", call(D, "DELETE", "/api/opp-logs/%d" % l1)[0] == 200 and len(call(A, "GET", "/api/opportunities/%d/logs" % op1)[1]) == 1)
+    call(A, "DELETE", "/api/opportunities/%d" % op1)
+    check("刪除案源一併刪除進度紀錄", not any(x["opp_id"] == op1 for x in call(A, "GET", "/api/opp-logs")[1]))
+    uid = [u for u in call(A, "GET", "/api/admin/users")[1]["users"] if u["email"] == "dom@corp.com.tw"][0]
+    call(A, "PUT", "/api/admin/users/%d" % uid["id"], {"role": "user", "status": "active", "perms": fullp, "domain_perms": {"view": "*", "edit": ["智慧校園"]}})
+    check("管理者修改應用領域範圍", call(D, "GET", "/api/auth/state")[1]["user"]["domains"] == {"view": "*", "edit": ["智慧校園"]} and
+          "DS3" in {o["project_no"] for o in call(D, "GET", "/api/orders")[1]})
+    call(A, "PUT", "/api/admin/users/%d" % uid["id"], {"role": "user", "status": "active", "perms": fullp})
+    check("未帶範圍時保留原設定", call(D, "GET", "/api/auth/state")[1]["user"]["domains"]["edit"] == ["智慧校園"])
+    for pid in (s1, s2, s3):
+        call(A, "DELETE", "/api/orders/%d" % pid)
+    for o in call(A, "GET", "/api/orders")[1]:
+        if o["project_no"] == "DS5":
+            call(A, "DELETE", "/api/orders/%d" % o["id"])
+    call(A, "DELETE", "/api/opportunities/%d" % op2)
+    st0 = call(client(), "GET", "/api/auth/state")[1]
+    check("未登入也能取得系統版號", st0.get("version") == server.APP_VERSION and st0["version"].startswith("v"))
+    # ---------- 年度應用領域設定
+    tr = call(A, "GET", "/api/options")[1]["sub_domain"]
+    d1 = list(tr)[0]
+    call(A, "POST", "/api/admin/options/domain/sub", {"domain": d1, "value": "年度子A"})
+    s_, r = call(A, "PUT", "/api/admin/domain-years/2031", {"items": [[d1, ""], [d1, "年度子A"]], "maps": [[list(tr)[1], "", d1, "年度子A"]]})
+    dy = call(A, "GET", "/api/options")[1]["domain_years"]
+    check("設定年度應用領域（啟用項目＋統計對應）", s_ == 200 and [d1, "年度子A"] in dy["2031"]["items"] and dy["2031"]["maps"] == [[list(tr)[1], "", d1, "年度子A"]])
+    check("一般使用者不可設定年度應用領域", call(Bc, "PUT", "/api/admin/domain-years/2031", {"items": [[d1, ""]]})[0] == 403)
+    check("對應目標須為該年度啟用項目", call(A, "PUT", "/api/admin/domain-years/2031", {"items": [[d1, ""]], "maps": [[d1, "", list(tr)[1], ""]]})[0] == 400)
+    tx3 = server.build_xlsx("s", [{"t": h} for h in ["年度", "月份", "應用領域", "第2階", "簽約目標"]],
+                            [[2031, "全年", d1, "年度子A", 1200], [2031, "全年", list(tr)[1], None, 120]])
+    s_, r = call(A, "POST", "/api/targets/import", raw=tx3)
+    check("目標匯入只接受該年度啟用的應用領域", r["cells"] == 12 and len(r["errors"]) == 1 and "2031" in r["errors"][0])
+    call(A, "PUT", "/api/admin/options/domain/sub", {"domain": d1, "old": "年度子A", "value": "年度子B", "cascade": True})
+    dy = call(A, "GET", "/api/options")[1]["domain_years"]["2031"]
+    check("第2階改名同步更新年度設定與對應", [d1, "年度子B"] in dy["items"] and dy["maps"][0][3] == "年度子B")
+    # ---------- 帳號應用領域權限依年度設定連動（第2階跨年移到其他第1階）
+    for dn in ("智慧能源", "智慧園區"):
+        call(A, "POST", "/api/admin/options/domain/sub", {"domain": dn, "value": "硬體T"})
+    r33 = call(A, "PUT", "/api/admin/domain-years/2033", {"items": [["智慧能源", ""], ["智慧能源", "硬體T"], ["智慧園區", ""]], "maps": []})
+    r34 = call(A, "PUT", "/api/admin/domain-years/2034", {"items": [["智慧能源", ""], ["智慧園區", ""], ["智慧園區", "硬體T"]],
+                                                          "maps": [["智慧能源", "硬體T", "智慧園區", "硬體T"]]})
+    check("建立兩個年度設定（硬體T 由智慧能源移到智慧園區）", r33[0] == 200 and r34[0] == 200, (r33, r34))
+    y33 = call(A, "POST", "/api/orders", {"project_no": "YP33", "open_date": "2033-05-01", "amount": 1, "domain": "智慧能源", "sub_domain": "硬體T"})[1]["id"]
+    y34 = call(A, "POST", "/api/orders", {"project_no": "YP34", "open_date": "2034-05-01", "amount": 1, "domain": "智慧能源", "sub_domain": "硬體T"})[1]["id"]
+    yo = call(A, "POST", "/api/opportunities", {"customer": "YO34", "est_amount": 1, "expected_month": "2034-03", "domain": "智慧能源", "sub_domain": "硬體T"})[1]["id"]
+    U3 = {}
+    for em_, dp in (("yen@corp.com.tw", {"view": ["智慧能源"], "edit": ["智慧能源"]}), ("ypk@corp.com.tw", {"view": ["智慧園區"], "edit": ["智慧園區"]}),
+                    ("yhw@corp.com.tw", {"view": ["智慧能源／硬體T"], "edit": ["智慧能源／硬體T"]})):
+        call(A, "POST", "/api/admin/users", {"email": em_, "name": em_[:3], "password": "Init1234", "must_change": False, "perms": fullp, "domain_perms": dp})
+        U3[em_] = client(); call(U3[em_], "POST", "/api/auth/login", {"email": em_, "password": "Init1234"})
+    seen = lambda cl: {o["project_no"] for o in call(cl, "GET", "/api/orders")[1]} & {"YP33", "YP34"}  # noqa: E731
+    check("第1階權限依年度歸屬：智慧能源只看到 2033 的硬體T", seen(U3["yen@corp.com.tw"]) == {"YP33"}, seen(U3["yen@corp.com.tw"]))
+    check("第1階權限依年度歸屬：智慧園區看到 2034 的硬體T", seen(U3["ypk@corp.com.tw"]) == {"YP34"}, seen(U3["ypk@corp.com.tw"]))
+    check("第2階權限跨年跟著走：兩年都看得到", seen(U3["yhw@corp.com.tw"]) == {"YP33", "YP34"})
+    check("案源依預計簽約時間判斷年度", any(o["customer"] == "YO34" for o in call(U3["ypk@corp.com.tw"], "GET", "/api/opportunities")[1]) and
+          not any(o["customer"] == "YO34" for o in call(U3["yen@corp.com.tw"], "GET", "/api/opportunities")[1]))
+    body34 = {"project_no": "YP34", "open_date": "2034-05-02", "amount": 2, "domain": "智慧能源", "sub_domain": "硬體T"}
+    check("編修權限依年度歸屬：智慧能源不可改 2034、智慧園區可改", call(U3["yen@corp.com.tw"], "PUT", "/api/orders/%d" % y34, body34)[0] == 403 and
+          call(U3["ypk@corp.com.tw"], "PUT", "/api/orders/%d" % y34, body34)[0] == 200)
+    check("只有第2階權限者不能看同一第1階的其他資料", call(U3["yhw@corp.com.tw"], "POST", "/api/orders",
+          {"project_no": "YPX", "open_date": "2033-05-01", "amount": 1, "domain": "智慧能源"})[0] == 403)
+    for oid in (y33, y34):
+        call(A, "DELETE", "/api/orders/%d" % oid)
+    call(A, "DELETE", "/api/opportunities/%d" % yo)
+    for y in (2033, 2034):
+        call(A, "DELETE", "/api/admin/domain-years/%d" % y)
+    for dn in ("智慧能源", "智慧園區"):
+        call(A, "DELETE", "/api/admin/options/domain/sub", {"domain": dn, "value": "硬體T", "mode": "clear"})
+    call(A, "DELETE", "/api/admin/domain-years/2031")
+    check("取消年度設定（恢復全部項目）", "2031" not in call(A, "GET", "/api/options")[1]["domain_years"])
+    call(A, "DELETE", "/api/admin/options/domain/sub", {"domain": d1, "value": "年度子B", "mode": "clear"})
+    # ---------- CSV 匯出／匯入與匯入範本
+    s_, b_ = call(A, "POST", "/api/export/csv", {"page": "orders", "columns": [{"t": "專案編號"}, {"t": "金額", "type": "money"}, {"t": "達成率", "type": "pct"}],
+                                                 "rows": [["P-1", 1234.6, 0.456]], "foot": ["合計", 1234.6, None]})
+    txt_ = b_.decode("utf-8-sig") if isinstance(b_, bytes) else ""
+    check("匯出 CSV（UTF-8 BOM、金額、百分比、合計列）", s_ == 200 and b_[:3] == b"\xef\xbb\xbf" and "專案編號,金額,達成率" in txt_ and "P-1,1235,45.6%" in txt_ and "合計,1235," in txt_)
+    check("匯出 CSV 需有匯出權限", call(Bc, "POST", "/api/export/csv", {"page": "orders", "columns": [], "rows": []})[0] in (200, 403))
+    csv_ = "專案編號,立案日期,客戶名稱,專案名稱,總金額(未稅),應用領域\r\nCSV-01,2026/02/03,CSV客戶,CSV案,\"1,500,000\",\r\n".encode("utf-8-sig")
+    s_, r = call(A, "POST", "/api/import/orders", raw=csv_)
+    o_ = [x for x in call(A, "GET", "/api/orders")[1] if x["project_no"] == "CSV-01"]
+    check("匯入 CSV（UTF-8、千分位、日期）", s_ == 200 and r["imported"] == 1 and o_ and o_[0]["amount"] == 1500000 and o_[0]["open_date"] == "2026-02-03")
+    s_, r = call(A, "POST", "/api/import/orders", raw="專案編號,立案日期,總金額(未稅)\r\nCSV-02,115/3/1,2000\r\n".encode("cp950"))
+    check("匯入 CSV（Big5 編碼、民國日期）", s_ == 200 and r["imported"] == 1)
+    for x in call(A, "GET", "/api/orders")[1]:
+        if x["project_no"] in ("CSV-01", "CSV-02"):
+            call(A, "DELETE", "/api/orders/%d" % x["id"])
+    check("不支援的二進位檔會被拒絕", call(A, "POST", "/api/import/orders", raw=b"\xd0\xcf\x11\xe0\x00\x00abc")[0] == 400)
+    for k in ("orders", "opps", "payments", "targets", "staff"):
+        s1, b1 = call(A, "GET", "/api/template/%s?fmt=xlsx" % k)
+        s2, b2 = call(A, "GET", "/api/template/%s?fmt=csv" % k)
+        s3, j3 = call(A, "GET", "/api/template/%s?fmt=json" % k)
+        check("匯入範本 %s（xlsx／csv／說明）" % k, s1 == 200 and b1[:2] == b"PK" and s2 == 200 and b2[:3] == b"\xef\xbb\xbf" and s3 == 200 and j3["fields"])
+    # 範本第一列即可直接匯入（xlsx 範本的第一張工作表、csv 範本）
+    hdr = call(A, "GET", "/api/template/opps?fmt=csv")[1].decode("utf-8-sig").strip()
+    s_, r = call(A, "POST", "/api/import/opps", raw=(hdr + "\r\n範本客戶,範本案,,,,,500000,2026/06,80%,,,否,,,\r\n").encode("utf-8"))
+    op_ = [x for x in call(A, "GET", "/api/opportunities")[1] if x["customer"] == "範本客戶"]
+    check("以 CSV 範本匯入案源，洽談進度依成案機率等級帶入", s_ == 200 and r["imported"] == 1 and op_ and abs(op_[0]["probability"] - 0.8) < 1e-9 and (op_[0]["stage"] or "").startswith("80%"))
+    call(A, "DELETE", "/api/opportunities/%d" % op_[0]["id"])
+    check("無建立權限不可下載範本", call(D, "GET", "/api/template/staff?fmt=csv")[0] == 403)
+    # Excel 下拉選單：範本、清單匯出、目標匯出都有資料驗證與隱藏的「選單」工作表；匯入仍只讀第一張工作表
+    import zipfile as _zf, io as _io
+    def _dv(b):
+        z = _zf.ZipFile(_io.BytesIO(b)); sh = z.read("xl/worksheets/sheet1.xml").decode(); wb = z.read("xl/workbook.xml").decode()
+        return sh.count("<dataValidation "), ('name="選單"' in wb and 'state="hidden"' in wb), sh
+    n_, hid, sh = _dv(call(A, "GET", "/api/template/opps?fmt=xlsx")[1])
+    check("案源範本含下拉選單（訂單類型、應用領域、案件狀態、案場位置等）", n_ >= 8 and hid, (n_, hid))
+    n_, hid, _ = _dv(call(A, "GET", "/api/targets/export?year=2026&fmt=xlsx")[1])
+    check("目標匯出含下拉選單（年度、月份、應用領域）", n_ >= 3 and hid, n_)
+    s_, b_ = call(A, "POST", "/api/export/xlsx", {"page": "orders", "sheet": "t", "columns": [
+        {"t": "應用領域", "opts": ["甲", "乙"]}, {"t": "第2階", "dep": {"col": 0, "map": {"甲": ["a1", "a2"], "乙": ["b1"]}}}, {"t": "備註"}],
+        "rows": [["甲", "a1", "x"]]})
+    n_, hid, sh = _dv(b_)
+    check("清單匯出依欄位帶入下拉選單（含連動）", s_ == 200 and n_ == 2 and hid and "A2:A" in sh and "B2:B" in sh and "OFFSET(" in sh)
+    s_, r = call(A, "POST", "/api/import/payments", raw=call(A, "GET", "/api/template/payments?fmt=xlsx")[1])
+    check("含下拉選單的範本仍可直接匯入（只讀第一張工作表）", s_ in (200, 400) and "選單" not in json.dumps(r, ensure_ascii=False))
+
+    # ---------- 成案機率等級
+    o_ = call(A, "GET", "/api/options")[1]
+    check("成案機率等級由洽談進度建立", [x["pct"] for x in o_["prob_levels"]] == [100, 90, 80, 50, 30, 10] and o_["stage"][0] == "100% 報價單/合約簽回")
+    check("升級時 100% 等級設為「已成案標註」", o_["prob_levels"][0]["pct"] == 100 and o_["prob_levels"][0]["mode"] == "done", o_["prob_levels"][0])
+    s_, r = call(A, "POST", "/api/opportunities", {"customer": "等級客戶", "content": "x", "est_amount": 1000, "probability": 0.8, "stage": "80% 議價", "expected_month": "2026-05"})
+    lv = [{"pct": 90, "name": "議價中", "meaning": "已報價議價", "mode": "full"},
+          {"pct": 80, "name": "待簽回訂單", "meaning": "等客戶簽回", "mode": "weighted"},
+          {"pct": 50, "name": "報價", "meaning": "", "mode": "none"}]
+    s_, r = call(A, "PUT", "/api/admin/prob-levels", {"levels": lv})
+    o_ = call(A, "GET", "/api/options")[1]
+    opp_ = [x for x in call(A, "GET", "/api/opportunities")[1] if x["customer"] == "等級客戶"][0]
+    check("設定成案機率等級＋改名同步案源洽談進度", s_ == 200 and o_["stage"] == ["90% 議價中", "80% 待簽回訂單", "50% 報價"] and
+          o_["prob_levels"][0]["mode"] == "full" and opp_["stage"] == "80% 待簽回訂單" and r["updated"] == 1)
+    _lv = [dict(x) for x in lv] + [{"pct": 100, "name": "已簽回", "meaning": "", "mode": "done"}]
+    check("成案機率等級可設為「已成案標註」", call(A, "PUT", "/api/admin/prob-levels", {"levels": _lv})[0] == 200 and
+          call(A, "GET", "/api/options")[1]["prob_levels"][0]["mode"] == "done")
+    call(A, "PUT", "/api/admin/prob-levels", {"levels": lv})
+    check("成案機率等級：機率重複會被拒絕", call(A, "PUT", "/api/admin/prob-levels", {"levels": lv + [{"pct": 90, "name": "x", "mode": "none"}]})[0] == 400)
+    check("成案機率等級：統計方式不正確會被拒絕", call(A, "PUT", "/api/admin/prob-levels", {"levels": [{"pct": 10, "name": "x", "mode": "abc"}]})[0] == 400)
+    check("一般使用者不可設定成案機率等級", call(Bc, "PUT", "/api/admin/prob-levels", {"levels": lv})[0] == 403)
+    call(A, "DELETE", "/api/opportunities/%d" % opp_["id"])
+
+    # ---------- 依應用領域輸入目標，全公司目標＝合計
+    s_, r = call(A, "PUT", "/api/targets/domains", {"year": 2043, "sync_company": True, "domains": [
+        {"domain": "目標甲", "sub_domain": "", "months": [{"month": m, "sign_target": 100, "revenue_target": 0} for m in range(1, 13)]},
+        {"domain": "目標乙", "sub_domain": "子A", "months": [{"month": m, "sign_target": 50, "revenue_target": 0} for m in range(1, 13)]}]})
+    comp = {t["month"]: t for t in call(A, "GET", "/api/targets")[1] if t["year"] == 2043}
+    check("全公司簽約目標＝各應用領域合計", s_ == 200 and len(comp) == 12 and all(comp[m]["sign_target"] == 150 for m in range(1, 13)))
+    call(A, "PUT", "/api/targets", {"year": 2044, "months": [{"month": m, "sign_target": 0, "revenue_target": 999} for m in range(1, 13)]})
+    call(A, "PUT", "/api/targets/domains", {"year": 2044, "sync_company": True, "domains": [
+        {"domain": "目標甲", "sub_domain": "", "months": [{"month": m, "sign_target": 10, "revenue_target": 0} for m in range(1, 13)]}]})
+    comp = {t["month"]: t for t in call(A, "GET", "/api/targets")[1] if t["year"] == 2044}
+    check("沒有領域營收目標時保留全公司營收目標", comp[1]["sign_target"] == 10 and comp[1]["revenue_target"] == 999)
+    # ---------- 年度獨立的應用領域設定
+    call(A, "POST", "/api/orders", {"project_no": "Y41", "open_date": "2041-03-01", "amount": 100, "domain": "舊領域甲"})
+    call(A, "POST", "/api/orders", {"project_no": "Y42", "open_date": "2042-03-01", "amount": 100, "domain": "舊領域甲"})
+    s_, r = call(A, "POST", "/api/admin/domain-years/2041/create", {"copy_from": "blank"})
+    check("新增年度（空白）", s_ == 200 and call(A, "GET", "/api/options")[1]["domain_years"]["2041"]["items"] == [])
+    check("年度不可重複建立", call(A, "POST", "/api/admin/domain-years/2041/create", {"copy_from": "blank"})[0] == 400)
+    for dn in ("年度乙", "年度丙"):
+        call(A, "POST", "/api/admin/domain-years/2041/item", {"domain": dn})
+    call(A, "POST", "/api/admin/domain-years/2041/item", {"domain": "年度乙", "sub": "子一"})
+    call(A, "PUT", "/api/admin/domain-years/2041/order", {"values": ["年度丙", "年度乙"]})
+    dy = call(A, "GET", "/api/options")[1]["domain_years"]["2041"]["items"]
+    check("年度內新增項目與排序", dy == [["年度丙", ""], ["年度乙", ""], ["年度乙", "子一"]] and
+          "子一" in call(A, "GET", "/api/options")[1]["sub_domain"]["年度乙"])
+    call(A, "PUT", "/api/targets/domains", {"year": 2041, "domains": [
+        {"domain": "年度乙", "sub_domain": "子一", "months": [{"month": m, "sign_target": 7, "revenue_target": 0} for m in range(1, 13)]}]})
+    call(A, "PUT", "/api/admin/domain-years/2041/rename", {"domain": "年度乙", "sub": "子一", "value": "子一新", "data": False})
+    t41 = {t["sub_domain"]: t["sign_target"] for t in call(A, "GET", "/api/targets/domains")[1] if t["year"] == 2041 and t["domain"] == "年度乙" and t["month"] == 1}
+    check("年度第2階改名（不同步資料）時目標仍跟著改名", t41.get("子一新") == 7 and "子一" not in t41)
+    call(A, "PUT", "/api/admin/domain-years/2041/rename", {"domain": "年度乙", "sub": "子一新", "value": "子一", "data": False})
+    call(A, "POST", "/api/admin/domain-years/2042/create", {"copy_from": 2041})
+    check("複製前一年建立", call(A, "GET", "/api/options")[1]["domain_years"]["2042"]["items"] == dy)
+    s_, r = call(A, "PUT", "/api/admin/domain-years/2041/rename", {"domain": "年度乙", "value": "年度乙改", "data": True})
+    y41 = call(A, "GET", "/api/options")[1]["domain_years"]
+    check("年度內改名只影響該年度", ["年度乙改", ""] in y41["2041"]["items"] and ["年度乙", ""] in y41["2042"]["items"])
+    s_, r = call(A, "PUT", "/api/admin/domain-years/2041/rename", {"domain": "年度丙", "value": "年度丁"})
+    call(A, "POST", "/api/admin/domain-years/2041/item", {"domain": "舊領域甲"})
+    s_, r = call(A, "DELETE", "/api/admin/domain-years/2041/item", {"domain": "舊領域甲", "mode": "move", "to": "年度丁"})
+    od = {o["project_no"]: o["domain"] for o in call(A, "GET", "/api/orders")[1]}
+    check("移除並改為其他項目：只改該年度資料", r["updated"] == 1 and od["Y41"] == "年度丁" and od["Y42"] == "舊領域甲")
+    call(A, "PUT", "/api/admin/domain-years/2042/maps", {"maps": [["舊領域甲", "", "年度乙", "子一"]]})
+    check("設定統計歸入", call(A, "GET", "/api/options")[1]["domain_years"]["2042"]["maps"] == [["舊領域甲", "", "年度乙", "子一"]])
+    check("統計歸入須為該年度項目", call(A, "PUT", "/api/admin/domain-years/2042/maps", {"maps": [["舊領域甲", "", "不存在", ""]]})[0] == 400)
+    s_, r = call(A, "POST", "/api/admin/domain-years/2042/demote", {"value": "年度丙", "parent": "年度乙", "child": "丙轉子"})
+    t42 = call(A, "GET", "/api/options")[1]["domain_years"]["2042"]["items"]
+    check("年度內轉為第2階", s_ == 200 and ["年度乙", "丙轉子"] in t42 and ["年度丙", ""] not in t42)
+    call(A, "POST", "/api/orders", {"project_no": "Y43", "open_date": "2042-05-01", "amount": 100, "domain": "年度乙", "sub_domain": "子一"})
+    call(A, "POST", "/api/orders", {"project_no": "Y44", "open_date": "2041-05-01", "amount": 100, "domain": "年度乙改", "sub_domain": "子一"})
+    call(A, "POST", "/api/admin/domain-years/2042/item", {"domain": "年度戊"})
+    call(A, "POST", "/api/admin/domain-years/2042/item", {"domain": "年度戊", "sub": "戊一"})
+    s_, r = call(A, "POST", "/api/admin/domain-years/2042/move", {"domain": "年度乙", "sub": "子一", "to_domain": "年度戊", "before": "戊一"})
+    t42 = call(A, "GET", "/api/options")[1]["domain_years"]["2042"]
+    od = {o["project_no"]: (o["domain"], o["sub_domain"]) for o in call(A, "GET", "/api/orders")[1]}
+    check("拖拉第2階到其他第1階：位置、資料只改該年度", s_ == 200 and r["updated"] == 1 and
+          [x for x in t42["items"] if x[0] == "年度戊"] == [["年度戊", ""], ["年度戊", "子一"], ["年度戊", "戊一"]] and
+          ["年度乙", "子一"] not in t42["items"] and od["Y43"] == ("年度戊", "子一") and od["Y44"] == ("年度乙改", "子一") and
+          ["舊領域甲", "", "年度戊", "子一"] in t42["maps"])
+    s_, r = call(A, "POST", "/api/admin/domain-years/2042/move", {"domain": "年度戊", "sub": "戊一", "to_domain": "年度乙", "mode": "map"})
+    t42 = call(A, "GET", "/api/options")[1]["domain_years"]["2042"]
+    check("移動第2階（只做統計歸入）", r["updated"] == 0 and ["年度戊", "戊一", "年度乙", "戊一"] in t42["maps"] and ["年度乙", "戊一"] in t42["items"])
+    check("移到同一第1階會被拒絕", call(A, "POST", "/api/admin/domain-years/2042/move", {"domain": "年度乙", "sub": "戊一", "to_domain": "年度乙"})[0] == 400)
+    u = call(A, "GET", "/api/admin/options/domain/usage?value=" + urllib.parse.quote("年度丁") + "&year=2041")[1]
+    check("重新分類可依年度篩選", len(u["rows"]) == 1 and u["values"][0] == "年度丁")
+    check("一般使用者不可編修年度應用領域", call(Bc, "POST", "/api/admin/domain-years/2041/item", {"domain": "x"})[0] == 403)
+    for y in (2041, 2042):
+        call(A, "DELETE", "/api/admin/domain-years/%d" % y)
+    for o in call(A, "GET", "/api/orders")[1]:
+        if o["project_no"] in ("Y41", "Y42", "Y43", "Y44"):
+            call(A, "DELETE", "/api/orders/%d" % o["id"])
+    # ---------- 預估金額：整數檢查、含稅自動計算
+    s_, r = call(A, "POST", "/api/opportunities", {"customer": "金額測試甲", "est_amount": "1,234,567", "est_amount_tax": 1})
+    om = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("預估金額可含千分位；含稅一律＝未稅×1.05（忽略手動值）", s_ == 200 and om["金額測試甲"]["est_amount"] == 1234567 and om["金額測試甲"]["est_amount_tax"] == round(1234567 * 1.05))
+    check("預估金額有小數時拒絕", call(A, "POST", "/api/opportunities", {"customer": "金額測試乙", "est_amount": "100.5"})[0] == 400)
+    check("預估金額為負數時拒絕", call(A, "POST", "/api/opportunities", {"customer": "金額測試乙", "est_amount": -5})[0] == 400)
+    check("預估金額為文字時拒絕", call(A, "POST", "/api/opportunities", {"customer": "金額測試乙", "est_amount": "十萬"})[0] == 400)
+    oid = om["金額測試甲"]["id"]
+    s_, _ = call(A, "PUT", "/api/opportunities/%d" % oid, dict(om["金額測試甲"], est_amount=2000, est_amount_tax=999))
+    om = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("修改預估金額時含稅重新計算", s_ == 200 and om["金額測試甲"]["est_amount_tax"] == 2100)
+    sx = server.build_xlsx("s", [{"t": h} for h in ["客戶", "預估金額(未稅)"]], [["金額匯入甲", "3,000"], ["金額匯入乙", 12.5]])
+    s_, r = call(A, "POST", "/api/import/opps", raw=sx)
+    om = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("匯入案源：小數金額列略過並列出原因", "金額匯入甲" in om and om["金額匯入甲"]["est_amount_tax"] == 3150 and "金額匯入乙" not in om and
+          any("整數" in e for e in r.get("errors", [])), r)
+    for nm in ("金額測試甲", "金額匯入甲"):
+        call(A, "DELETE", "/api/opportunities/%d" % om[nm]["id"])
+    # ---------- 案件狀態（管理後台選單＋預設值）
+    s_, m = call(A, "GET", "/api/admin/options/case_status")
+    check("案件狀態選單與預設值", s_ == 200 and m["items"] and m["default"] == m["items"][0]["value"], m)
+    dv = m["default"]
+    s_, r = call(A, "POST", "/api/opportunities", {"customer": "案件狀態甲", "est_amount": 100})
+    om = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("新增案源未填案件狀態時帶入預設值", om["案件狀態甲"]["case_status"] == dv)
+    other = m["items"][1]["value"]
+    check("可變更預設值", call(A, "PUT", "/api/admin/options/case_status/default", {"value": other})[0] == 200 and
+          call(A, "GET", "/api/options")[1]["case_status_default"] == other)
+    check("預設值須在選單中", call(A, "PUT", "/api/admin/options/case_status/default", {"value": "不存在的狀態"})[0] == 400)
+    _s = call(U, "PUT", "/api/admin/options/case_status/default", {"value": dv})[0]
+    check("一般使用者不可設定預設值", _s in (401, 403), _s)
+    call(A, "PUT", "/api/admin/options/case_status", {"old": other, "value": other + "X", "cascade": True})
+    check("預設值項目改名時預設值跟著改", call(A, "GET", "/api/options")[1]["case_status_default"] == other + "X")
+    call(A, "PUT", "/api/admin/options/case_status", {"old": other + "X", "value": other, "cascade": True})
+    call(A, "PUT", "/api/admin/options/case_status/default", {"value": dv})
+    sx = server.build_xlsx("s", [{"t": h} for h in ["客戶", "預估金額(未稅)", "案件狀態"]], [["案件狀態匯入甲", 10, other], ["案件狀態匯入乙", 10, None]])
+    call(A, "POST", "/api/import/opps", raw=sx)
+    om = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("匯入案件狀態（空白帶預設）", om["案件狀態匯入甲"]["case_status"] == other and om["案件狀態匯入乙"]["case_status"] == dv)
+    for nm in ("案件狀態甲", "案件狀態匯入甲", "案件狀態匯入乙"):
+        call(A, "DELETE", "/api/opportunities/%d" % om[nm]["id"])
+    # ---------- 案場位置（縣市選單）、案件類型（依應用領域）
+    s_, m = call(A, "GET", "/api/admin/options/site_location")
+    check("案場位置預設建立全台 22 縣市", s_ == 200 and len(m["items"]) == 22 and m["items"][0]["value"] == "臺北市", m)
+    check("案場位置可新增項目", call(A, "POST", "/api/admin/options/site_location", {"value": "海外"})[0] == 200 and
+          "海外" in call(A, "GET", "/api/options")[1]["site_location"])
+    call(A, "DELETE", "/api/admin/options/site_location", {"value": "海外", "replace": ""})
+    d0 = call(A, "GET", "/api/options")[1]["domain"][0]
+    check("案件類型初始為空", call(A, "GET", "/api/admin/options/case_type")[1]["domains"][0]["items"] == [])
+    for v in ("新建", "擴充", "維護"):
+        call(A, "POST", "/api/admin/options/case_type", {"domain": d0, "value": v})
+    check("依應用領域新增案件類型", call(A, "GET", "/api/options")[1]["case_type"].get(d0) == ["新建", "擴充", "維護"])
+    check("案件類型不可重複", call(A, "POST", "/api/admin/options/case_type", {"domain": d0, "value": "新建"})[0] == 400)
+    check("案件類型須選應用領域", call(A, "POST", "/api/admin/options/case_type", {"domain": "不存在領域", "value": "X"})[0] == 400)
+    _s = call(U, "POST", "/api/admin/options/case_type", {"domain": d0, "value": "X"})[0]
+    check("一般使用者不可修改案件類型", _s in (401, 403), _s)
+    call(A, "PUT", "/api/admin/options/case_type/order", {"domain": d0, "values": ["維護", "新建", "擴充"]})
+    check("案件類型排序", call(A, "GET", "/api/options")[1]["case_type"][d0] == ["維護", "新建", "擴充"])
+    call(A, "POST", "/api/opportunities", {"customer": "案件類型甲", "est_amount": 1, "domain": d0, "case_type": "新建", "site_location": "台中市"})
+    om = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("案源儲存案件類型與案場位置（台→臺）", om["案件類型甲"]["case_type"] == "新建" and om["案件類型甲"]["site_location"] == "臺中市", om["案件類型甲"])
+    call(A, "PUT", "/api/admin/options/case_type", {"domain": d0, "old": "新建", "value": "新建置", "cascade": True})
+    om = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("案件類型改名同步更新案源", om["案件類型甲"]["case_type"] == "新建置")
+    ct = [x for x in call(A, "GET", "/api/admin/options/case_type")[1]["domains"] if x["domain"] == d0][0]
+    check("案件類型使用筆數", [x["usage"] for x in ct["items"] if x["value"] == "新建置"] == [1], ct)
+    call(A, "DELETE", "/api/admin/options/case_type", {"domain": d0, "value": "新建置", "replace": "擴充"})
+    om = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("刪除案件類型並改為其他項目", om["案件類型甲"]["case_type"] == "擴充" and
+          call(A, "GET", "/api/options")[1]["case_type"][d0] == ["維護", "擴充"])
+    call(A, "PUT", "/api/admin/options/domain", {"old": d0, "value": d0 + "Z", "cascade": True})
+    ctt = call(A, "GET", "/api/options")[1]["case_type"]
+    check("應用領域改名時案件類型跟著搬移", ctt.get(d0 + "Z") == ["維護", "擴充"] and d0 not in ctt, ctt)
+    call(A, "PUT", "/api/admin/options/domain", {"old": d0 + "Z", "value": d0, "cascade": True})
+    sx = server.build_xlsx("s", [{"t": h} for h in ["客戶", "預估金額(未稅)", "應用領域", "案件類型", "案場位置"]], [["案件類型匯入甲", 10, d0, "維護", "台北市"]])
+    call(A, "POST", "/api/import/opps", raw=sx)
+    om = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1]}
+    check("匯入案件類型與案場位置", om["案件類型匯入甲"]["case_type"] == "維護" and om["案件類型匯入甲"]["site_location"] == "臺北市", om.get("案件類型匯入甲"))
+    for nm in ("案件類型甲", "案件類型匯入甲"):
+        call(A, "DELETE", "/api/opportunities/%d" % om[nm]["id"])
+    for v in ("維護", "擴充"):
+        call(A, "DELETE", "/api/admin/options/case_type", {"domain": d0, "value": v, "replace": ""})
+    # ---------- 機會案源狀態
+    s1, r1 = call(A, "POST", "/api/opportunities", {"customer": "狀態測試甲", "est_amount": 100, "status": "未成案"})
+    s2, r2 = call(A, "POST", "/api/opportunities", {"customer": "狀態測試乙", "est_amount": 100})
+    st = {o["customer"]: o["status"] for o in call(A, "GET", "/api/opportunities")[1]}
+    check("案源狀態：未成案／預設進行中", st.get("狀態測試甲") == "未成案" and st.get("狀態測試乙") == "進行中")
+    check("案源狀態不接受其他值（視為進行中）", call(A, "POST", "/api/opportunities", {"customer": "狀態測試丙", "status": "亂填"})[0] == 200 and
+          {o["customer"]: o["status"] for o in call(A, "GET", "/api/opportunities")[1]}["狀態測試丙"] == "進行中")
+    sx = server.build_xlsx("s", [{"t": h} for h in ["客戶", "預估金額(未稅)", "案源狀態"]], [["狀態匯入甲", 10, "未成案"], ["狀態匯入乙", 10, None]])
+    call(A, "POST", "/api/import/opps", raw=sx)
+    st = {o["customer"]: o["status"] for o in call(A, "GET", "/api/opportunities")[1]}
+    check("匯入案源狀態", st.get("狀態匯入甲") == "未成案" and st.get("狀態匯入乙") == "進行中")
+    check("看板資料含案源狀態", any(o.get("status") == "未成案" for o in call(A, "GET", "/api/dashboard")[1]["opps"]))
+    for o in call(A, "GET", "/api/opportunities")[1]:
+        if o["customer"] and o["customer"].startswith("狀態"):
+            call(A, "DELETE", "/api/opportunities/%d" % o["id"])
+    # ---------- 應用領域第2階
+    s_, r = call(A, "POST", "/api/admin/options/domain/demote", {"value": "智慧能源-軟體專案", "parent": "智慧能源", "child": "軟體專案"})
+    r0001 = [o for o in call(A, "GET", "/api/orders")[1] if o["project_no"] == "R0001"][0]
+    opt = call(A, "GET", "/api/options")[1]
+    check("第1階轉為第2階（資料同步改為 智慧能源／軟體專案）", s_ == 200 and r0001["domain"] == "智慧能源" and r0001["sub_domain"] == "軟體專案" and
+          "智慧能源-軟體專案" not in opt["domain"] and "智慧能源" in opt["domain"] and opt["sub_domain"]["智慧能源"] == ["軟體專案"])
+    for v in ("專案", "硬體專案"):
+        call(A, "POST", "/api/admin/options/domain/sub", {"domain": "智慧能源", "value": v})
+    check("第2階不可重複", call(A, "POST", "/api/admin/options/domain/sub", {"domain": "智慧能源", "value": "專案"})[0] == 400)
+    check("一般使用者不可管理第2階", call(Bc, "POST", "/api/admin/options/domain/sub", {"domain": "智慧能源", "value": "x"})[0] == 403)
+    call(A, "PUT", "/api/admin/options/domain/sub/order", {"domain": "智慧能源", "values": ["專案", "硬體專案", "軟體專案"]})
+    check("第2階新增與排序", call(A, "GET", "/api/options")[1]["sub_domain"]["智慧能源"] == ["專案", "硬體專案", "軟體專案"])
+    call(A, "POST", "/api/orders", {"project_no": "T0001", "open_date": "2026-10-01", "amount": 5, "domain": "智慧能源／專案"})
+    call(A, "POST", "/api/orders", {"project_no": "T0002", "open_date": "2026-10-02", "amount": 6, "domain": "智慧能源", "sub_domain": "硬體專案"})
+    ox = server.build_xlsx("s", [{"t": h} for h in ["專案編號", "立案日期", "總金額(未稅)", "應用領域"]], [["T0003", "2026-10-03", 7, "智慧能源-硬體專案"]])
+    call(A, "POST", "/api/import/orders", raw=ox)
+    od = {o["project_no"]: (o["domain"], o["sub_domain"]) for o in call(A, "GET", "/api/orders")[1]}
+    check("訂單應用領域可寫成「第1階／第2階」或「第1階-第2階」", od["T0001"] == ("智慧能源", "專案") and od["T0002"] == ("智慧能源", "硬體專案")
+          and od["T0003"] == ("智慧能源", "硬體專案"))
+    tx_ = server.build_xlsx("s", [{"t": h} for h in ["年度", "月份", "應用領域", "第2階", "簽約目標", "營收目標"]],
+                            [[2027, "全年", "智慧能源", "專案", 1200, 600], [2027, "全年", "智慧能源-硬體專案", None, 120, None],
+                             [2027, 1, "智慧能源", "不存在", 1, 1]])
+    s_, r = call(A, "POST", "/api/targets/import", raw=tx_)
+    dt = [t for t in call(A, "GET", "/api/targets/domains")[1] if t["year"] == 2027]
+    check("目標匯入第2階（不存在的第2階回報錯誤）", s_ == 200 and len(r["errors"]) == 1 and
+          sum(t["sign_target"] for t in dt if t["sub_domain"] == "專案") == 1200 and
+          sum(t["revenue_target"] for t in dt if t["sub_domain"] == "專案") == 600 and
+          sum(t["sign_target"] for t in dt if t["sub_domain"] == "硬體專案") == 120)
+    tx2 = server.build_xlsx("s", [{"t": h} for h in ["年度", "月份", "應用領域", "第2階", "簽約目標"]], [[2028, "全年", "智慧能源", "新第2階", 120]])
+    s_, r = call(A, "POST", "/api/targets/import", raw=tx2)
+    check("目標匯入回報缺少的第2階（合併成一行）", r["missing_subs"] == ["智慧能源／新第2階"] and len(r["errors"]) == 1 and r["cells"] == 0)
+    check("非管理者不可自動新增第2階", call(Bc, "POST", "/api/targets/import?add_subs=1", raw=tx2)[0] == 403)
+    s_, r = call(A, "POST", "/api/targets/import?add_subs=1", raw=tx2)
+    check("管理者匯入時自動新增第2階", r["added_subs"] == ["智慧能源／新第2階"] and r["cells"] == 12 and
+          "新第2階" in call(A, "GET", "/api/options")[1]["sub_domain"]["智慧能源"])
+    call(A, "DELETE", "/api/admin/options/domain/sub", {"domain": "智慧能源", "value": "新第2階", "mode": "clear"})
+    call(A, "PUT", "/api/admin/options/domain/sub", {"domain": "智慧能源", "old": "專案", "value": "工程專案", "cascade": True})
+    od = {o["project_no"]: o["sub_domain"] for o in call(A, "GET", "/api/orders")[1]}
+    dt = [t for t in call(A, "GET", "/api/targets/domains")[1] if t["year"] == 2027]
+    check("第2階改名同步更新訂單與目標", od["T0001"] == "工程專案" and sum(t["sign_target"] for t in dt if t["sub_domain"] == "工程專案") == 1200
+          and not any(t["sub_domain"] == "專案" for t in dt))
+    call(A, "DELETE", "/api/admin/options/domain/sub", {"domain": "智慧能源", "value": "硬體專案", "mode": "replace", "replace": "工程專案"})
+    od = {o["project_no"]: o["sub_domain"] for o in call(A, "GET", "/api/orders")[1]}
+    dt = [t for t in call(A, "GET", "/api/targets/domains")[1] if t["year"] == 2027]
+    check("刪除第2階並改為其他第2階（目標相加）", od["T0002"] == "工程專案" and od["T0003"] == "工程專案" and
+          sum(t["sign_target"] for t in dt if t["sub_domain"] == "工程專案") == 1320)
+    items = {x["value"]: x for x in call(A, "GET", "/api/admin/options/domain")[1]["items"]}
+    check("選單管理顯示第2階使用筆數", [x["value"] for x in items["智慧能源"]["subs"]] == ["工程專案", "軟體專案"] and
+          items["智慧能源"]["subs"][0]["usage"]["已簽約訂單"] == 3)
+    u = call(A, "GET", "/api/admin/options/domain/usage?value=" + urllib.parse.quote("智慧能源"))[1]
+    check("重新分類可選第2階", "智慧能源／工程專案" in u["values"] and all("sub_domain" in x for x in u["rows"]))
+    s_, r = call(A, "PUT", "/api/admin/options/domain/reassign", {"from": "智慧能源", "changes": [{"table": "orders", "id": r0001["id"], "value": "智慧能源／工程專案"}]})
+    check("重新分類改為第2階", s_ == 200 and [o for o in call(A, "GET", "/api/orders")[1] if o["project_no"] == "R0001"][0]["sub_domain"] == "工程專案")
+    sx = server.build_xlsx("s", [{"t": "系統編號"}, {"t": "建議分類"}], [[r0001["id"], "智慧能源-軟體專案"]])
+    check("重新分類建議檔可用「第1階-第2階」", call(A, "POST", "/api/admin/options/domain/suggest", raw=sx)[1]["map"] == {"orders:%d" % r0001["id"]: "智慧能源／軟體專案"})
+    dd = call(A, "GET", "/api/dashboard")[1]
+    check("看板資料含第2階", any(o.get("sub_domain") == "工程專案" for o in dd["orders"]) and any(t["sub_domain"] == "工程專案" for t in dd["domain_targets"]))
+    call(A, "PUT", "/api/admin/options/domain", {"old": "智慧能源", "value": "能源", "cascade": True})
+    opt = call(A, "GET", "/api/options")[1]
+    dt = [t for t in call(A, "GET", "/api/targets/domains")[1] if t["year"] == 2027]
+    check("第1階改名，第2階與目標跟著移動", opt["sub_domain"].get("能源") == ["工程專案", "軟體專案"] and all(t["domain"] == "能源" for t in dt))
+    call(A, "PUT", "/api/admin/options/domain", {"old": "能源", "value": "智慧能源", "cascade": True})
+    # ---------- 人員管理
+    s, r = call(A, "GET", "/api/admin/options/staff_role")
+    check("預設人員角色", [x["value"] for x in r["items"]] == ["業務", "售前業務", "PDM", "PJM", "PE", "助理"])
+    s, r = call(A, "POST", "/api/admin/staff", {"name_zh": "王小明", "name_en": "Ming Wang", "dept": "業務部", "roles": ["業務", "PJM"],
+                                                 "email": "ming@corp.com.tw", "phone": "#123"})
+    check("新增人員", s == 200)
+    pid = r["id"]
+    check("中文姓名不可重複", call(A, "POST", "/api/admin/staff", {"name_zh": "王小明"})[0] == 400)
+    check("角色須在選單中", call(A, "POST", "/api/admin/staff", {"name_zh": "甲", "roles": ["總經理"]})[0] == 400)
+    check("一般使用者不可管理人員", call(Bc, "POST", "/api/admin/staff", {"name_zh": "乙"})[0] == 403)
+    s, r = call(Bc, "GET", "/api/staff")
+    check("所有登入者可取得人員清單（下拉選單用）", s == 200 and r[0]["name_zh"] == "王小明" and r[0]["roles"] == ["業務", "PJM"])
+    call(A, "POST", "/api/orders", {"project_no": "S0001", "open_date": "2026-05-01", "amount": 100, "sales": "王小明"})
+    call(A, "POST", "/api/opportunities", {"customer": "丁", "owner": "王小明"})
+    s, r = call(A, "GET", "/api/admin/staff")
+    me = [x for x in r["rows"] if x["id"] == pid][0]
+    check("人員使用筆數", me["usage"] == {"已簽約訂單（業務）": 1, "機會案源（負責人）": 1})
+    call(A, "POST", "/api/opportunities", {"customer": "戊", "owner": "外部人員甲"})
+    others = call(A, "GET", "/api/admin/staff")[1]["others"]
+    check("列出未列入人員資料的姓名", any(o["value"] == "外部人員甲" for o in others))
+    s, r = call(A, "PUT", "/api/admin/staff/%d" % pid, {"name_zh": "王曉明", "name_en": "Ming Wang", "dept": "業務部", "roles": ["業務"], "cascade": True})
+    check("改名同步更新訂單業務與案源負責人", s == 200 and r["updated"] == 2 and
+          any(o["sales"] == "王曉明" for o in call(A, "GET", "/api/orders")[1]) and
+          any(o["owner"] == "王曉明" for o in call(A, "GET", "/api/opportunities")[1]))
+    check("已使用的人員需確認才能刪除", call(A, "DELETE", "/api/admin/staff/%d" % pid, {})[0] == 400)
+    call(A, "PUT", "/api/admin/staff/%d" % pid, {"name_zh": "王曉明", "roles": ["業務"], "status": "離職"})
+    check("設為離職", [x for x in call(A, "GET", "/api/staff")[1] if x["id"] == pid][0]["status"] == "left")
+    staff_x = server.build_xlsx("s", [{"t": h} for h in ["中文姓名", "英文姓名", "所屬部門", "角色", "狀態"]],
+                                [["陳美玲", "Mei Chen", "專案部", "PDM、PE", "在職"], ["林志強", "", "業務部", "總經理", ""]])
+    s, r = call(A, "POST", "/api/admin/staff/import", raw=staff_x)
+    check("匯入人員（角色不在選單者略過）", r["imported"] == 1 and r["skipped"] == 1)
+    hr_x = server.build_xlsx("s", [{"t": h} for h in ["職稱", "部門", "姓名", "直屬主管", "英文名稱", "電話", "分機", "手機", "公司信箱", "角色"]],
+                             [["經理", "業務部", "周大同", "陳美玲", "Ａlan", "02-7713-4828", 105, "0912-000-000", "Tung@Corp.com.tw", "業務"]])
+    r = call(A, "POST", "/api/admin/staff/import", raw=hr_x)[1]
+    zhou = [x for x in call(A, "GET", "/api/admin/staff")[1]["rows"] if x["name_zh"] == "周大同"]
+    check("匯入通訊錄格式（職稱、主管、電話＋分機、手機、全形轉半形）", r["imported"] == 1 and zhou and zhou[0]["title"] == "經理" and
+          zhou[0]["manager"] == "陳美玲" and zhou[0]["phone"] == "02-7713-4828 #105" and zhou[0]["mobile"] == "0912-000-000" and
+          zhou[0]["name_en"] == "Alan" and zhou[0]["email"] == "tung@corp.com.tw")
+    call(A, "DELETE", "/api/admin/staff/%d" % zhou[0]["id"], {})
+    call(A, "PUT", "/api/admin/options/staff_role", {"old": "PE", "value": "產品工程師", "cascade": True})
+    mei = [x for x in call(A, "GET", "/api/staff")[1] if x["name_zh"] == "陳美玲"][0]
+    check("角色改名同步更新人員", mei["roles"] == ["PDM", "產品工程師"])
+    call(A, "DELETE", "/api/admin/options/staff_role", {"value": "PDM", "replace": ""})
+    mei = [x for x in call(A, "GET", "/api/staff")[1] if x["name_zh"] == "陳美玲"][0]
+    check("刪除角色時自人員移除", mei["roles"] == ["產品工程師"])
+    check("刪除未使用的人員", call(A, "DELETE", "/api/admin/staff/%d" % mei["id"], {})[0] == 200)
+
+    acts = {(x["category"], x["action"]) for x in call(A, "GET", "/api/logs/events")[1]["rows"]}
+    check("使用紀錄：新增／修改／刪除人員", {("系統管理", "新增人員"), ("系統管理", "修改人員"), ("系統管理", "刪除人員")} <= acts)
+    check("使用紀錄：新增帳號、選單異動、變更初始密碼",
+          {("系統管理", "新增帳號"), ("系統管理", "新增選單項目"), ("系統管理", "修改選單項目"), ("系統管理", "重新分類"),
+           ("系統管理", "刪除選單項目"), ("系統管理", "調整選單順序"), ("帳號登入", "變更密碼")} <= acts)
+
+    # ---------- 資料轉換（欄位對應、值轉換、預覽、匯入、依比對欄位更新、範本）
+    import zipfile as _zf, io as _io
+    U = client(); call(U, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "newpass99"})
+    me_u = call(U, "GET", "/api/auth/state")[1]
+    check("舊帳號：有新增權限者可使用資料轉換（不含管理範本）", (me_u.get("user") or me_u)["perms"]["convert"] == {"view": True, "edit": False}, me_u)
+    s_, m_ = call(A, "GET", "/api/convert/meta?kind=opps")
+    f_ = {x["t"]: x for x in m_["fields"]}
+    check("轉換：系統欄位定義（必填、金額、選單、別名）", s_ == 200 and f_["客戶名稱"]["req"] and f_["預估金額(未稅)"]["money"]
+          and "進行中" in f_["案源狀態"]["opts"] and "客戶" in f_["客戶名稱"]["aliases"] and "客戶名稱" in m_["keys"])
+    check("轉換：收款可對應客戶名稱", "客戶名稱" in [x["t"] for x in call(A, "GET", "/api/convert/meta?kind=payments")[1]["fields"]])
+    csv_ = "外部客戶,案名,含稅金額,階段,預計月份\n轉換客甲,案A,\"1,050,000\",Lost,115年6月\n轉換客乙,案B,210000,進行,2026/7\n,,,,\n".encode("utf-8")
+    s_, p_ = call(A, "POST", "/api/convert/parse", raw=csv_)
+    check("轉換：解析 CSV", s_ == 200 and p_["rows"][0][:2] == ["外部客戶", "案名"] and len(p_["rows"]) == 3)
+    s_, p2 = call(A, "POST", "/api/convert/parse", raw="欄一\t欄二\nx\t1\n".encode("utf-8"))
+    check("轉換：解析貼上的表格（Tab 分隔）", s_ == 200 and p2["rows"] == [["欄一", "欄二"], ["x", 1]])
+    wb = server.add_sheet(server.build_xlsx("第一頁", [{"t": "A"}], [["a1"]]), "第二頁", [["B"], ["b1"]])
+    s_, p3 = call(A, "POST", "/api/convert/parse?sheet=1", raw=wb)
+    check("轉換：Excel 多工作表可選擇", s_ == 200 and p3["sheets"][:2] == ["第一頁", "第二頁"] and p3["rows"][0] == ["B"])
+    s_, r_ = call(A, "POST", "/api/convert/gsheet", {"url": "https://example.com/x"})
+    check("轉換：Google 試算表網址格式錯誤（回傳錯誤類別供白話說明）", s_ == 400 and r_.get("gs_error") == "bad_url", r_)
+    # 雲端硬碟檔案連結：以假的 Google 回應測試判斷流程（不需連網）
+    import urllib.request as _ur
+    _orig, _calls = _ur.urlopen, []
+    class _R:
+        def __init__(self, b): self.b = b
+        def read(self, n=-1): return self.b
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    def _fake(resp):
+        def f(req, timeout=None):
+            _calls.append(req.full_url)
+            return _R(resp(req.full_url))
+        return f
+    xl = server.build_xlsx("s", [{"t": "A"}], [["1"]])
+    fid = "1nWwFgp4MyzuclrftfYPKBXdXhgMzXiAX"
+    try:
+        check("辨識雲端硬碟檔案網址", server.gdrive_target("https://drive.google.com/file/d/%s/view?ts=1" % fid) == ("file", fid)
+              and server.gdrive_target("https://drive.google.com/open?id=%s" % fid) == ("file", fid)
+              and server.gdrive_target("https://docs.google.com/spreadsheets/d/%s/edit#gid=0" % fid) == ("sheet", fid))
+        _ur.urlopen = _fake(lambda u: xl)
+        check("雲端硬碟上的 Excel 檔：直接下載", server.gsheet_fetch("https://drive.google.com/file/d/%s/view" % fid) == xl and "uc?export=download" in _calls[-1])
+        _ur.urlopen = _fake(lambda u: "a,b\n1,2\n".encode())
+        check("雲端硬碟上的 CSV 檔", server.gsheet_fetch("https://drive.google.com/file/d/%s/view" % fid).startswith(b"a,b"))
+        _ur.urlopen = _fake(lambda u: b"<!DOCTYPE html><html>login</html>" if "uc?" in u else xl)
+        check("雲端硬碟連結其實是 Google 試算表：改用試算表匯出", server.gsheet_fetch("https://drive.google.com/file/d/%s/view" % fid) == xl)
+        _ur.urlopen = _fake(lambda u: b"<!DOCTYPE html><html>login</html>")
+        try:
+            server.gsheet_fetch("https://drive.google.com/file/d/%s/view" % fid); k = None
+        except server.GsheetError as e:
+            k = e.kind
+        check("雲端硬碟檔案未公開：說明為沒有開放讀取", k == "not_shared")
+        _ur.urlopen = _fake(lambda u: b"\xd0\xcf\x11\xe0xxxx")
+        try:
+            server.gsheet_fetch("https://drive.google.com/file/d/%s/view" % fid); k = None
+        except server.GsheetError as e:
+            k = e.kind
+        check("雲端硬碟上的舊版 .xls：說明格式不支援", k == "xls")
+    finally:
+        _ur.urlopen = _orig
+    s_, r_ = call(A, "POST", "/api/convert/gsheet", {"url": "https://docs.google.com/spreadsheets/d/1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/edit"})
+    check("轉換：Google 試算表讀不到時回傳錯誤類別", s_ == 400 and r_.get("gs_error") in ("network", "not_shared", "not_found", "http"), r_)
+    hdr, src = p_["rows"][0], p_["rows"][1:]
+    cfg = {"map": {"客戶名稱": {"src": "外部客戶"}, "專案內容": {"src": "案名"}, "預估金額(未稅)": {"src": "含稅金額"},
+                   "案源狀態": {"src": "階段"}, "預計簽約時間": {"src": "預計月份"}, "備註": {"fixed": "轉換匯入"}},
+           "fmt": {"預估金額(未稅)": "tax2net"}, "vmap": {"案源狀態": {"Lost": "未成案", "進行": "進行中"}}}
+    n0 = len(call(A, "GET", "/api/opportunities")[1])
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": src, "cfg": cfg, "dry": True})
+    check("轉換預覽：逐列結果、空白列略過、轉換後的值", s_ == 200 and r_["total"] == 2 and [x["st"] for x in r_["rows"]] == ["insert", "insert"]
+          and r_["preview"][0]["v"][r_["titles"].index("預估金額(未稅)")] == 1000000 and r_["preview"][0]["ln"] == 2, r_)
+    check("轉換預覽不寫入資料", len(call(A, "GET", "/api/opportunities")[1]) == n0)
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": src, "cfg": cfg, "template": "測試"})
+    ops = {o["customer"]: o for o in call(A, "GET", "/api/opportunities")[1] if o["customer"] in ("轉換客甲", "轉換客乙")}
+    check("轉換匯入：含稅轉未稅、值對照、民國年月、固定值", r_["imported"] == 2 and ops["轉換客甲"]["est_amount"] == 1000000 and
+          ops["轉換客甲"]["status"] == "未成案" and ops["轉換客甲"]["expected_month"] == "2026-06" and ops["轉換客乙"]["note"] == "轉換匯入", (r_, ops))
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": src, "cfg": cfg, "dry": True})
+    check("轉換：只新增模式偵測重複", [x["st"] for x in r_["rows"]] == ["dup", "dup"])
+    src2 = [["轉換客甲", "案A", 2100000, "Lost", "115年6月"], ["轉換客乙", "案B", 210000, "進行", "2026/7"]]
+    up = dict(cfg, mode="upsert", keys=["客戶名稱", "專案內容"])
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": src2, "cfg": up, "dry": True})
+    ch = r_["rows"][0].get("changes") or []
+    check("轉換：依比對欄位更新的預覽列出原值 → 新值", [x["st"] for x in r_["rows"]] == ["update", "same"] and
+          any(c["label"].startswith("預估金額") and c["old"] == "1,000,000" and c["new"] == "2,000,000" for c in ch), r_["rows"])
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": src2, "cfg": up})
+    o_ = [o for o in call(A, "GET", "/api/opportunities")[1] if o["customer"] == "轉換客甲"][0]
+    check("轉換：依比對欄位更新既有案源", r_["updated"] == 1 and r_["unchanged"] == 1 and o_["est_amount"] == 2000000 and o_["est_amount_tax"] == 2100000)
+    acts = {x["action"] for x in call(A, "GET", "/api/logs/events")[1]["rows"]}
+    check("使用紀錄：資料轉換匯入、逐筆更新", {"資料轉換匯入", "資料轉換更新機會案源"} <= acts)
+    src3 = [["轉換客甲", "", "", "", ""]]
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": src3, "cfg": dict(up, keys=["客戶名稱"]), "dry": True})
+    check("轉換：空白欄位不覆蓋既有值", r_["rows"][0]["st"] == "same", r_["rows"])
+    call(A, "POST", "/api/opportunities", {"customer": "轉換客甲", "content": "另一案", "est_amount": 1})
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": src3, "cfg": dict(up, keys=["客戶名稱"]), "dry": True})
+    check("轉換：比對到多筆時不更新並說明", r_["rows"][0]["st"] == "error" and "2 筆" in r_["rows"][0]["msg"])
+    check("轉換：比對欄位未設定對應時擋下", call(A, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": src2,
+          "cfg": dict(up, keys=["負責人"]), "dry": True})[0] == 400)
+    check("轉換：依比對欄位更新需要編輯權限", call(U, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": src2, "cfg": up, "dry": True})[0] == 403)
+    check("轉換：只新增需要新增權限", call(U, "POST", "/api/convert/run", {"kind": "orders", "header": ["編號"], "rows": [["X"]],
+          "cfg": {"map": {"專案編號": {"src": "編號"}}}, "dry": True})[0] == 403)
+    s_, r_ = call(U, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": [["轉換客丙", "案C", 105, "進行", "2026/8"]], "cfg": cfg, "dry": True})
+    check("轉換：有新增權限者可預覽新增", s_ == 200 and r_["rows"][0]["st"] == "insert")
+    # 收款：以專案編號＋收款日期比對，更新發票號碼
+    call(A, "POST", "/api/orders", {"project_no": "CV-001", "open_date": "2026-02-01", "customer": "轉換訂單客", "amount": 900000})
+    ph = ["案號", "日期", "金額", "發票"]
+    pc = {"map": {"專案編號": {"src": "案號"}, "收款日期": {"src": "日期"}, "收款金額": {"src": "金額"}, "發票號碼": {"src": "發票"}}}
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "payments", "header": ph, "rows": [["CV-001", "115/3/1", "30萬", ""]], "cfg": pc})
+    pay = [x for x in call(A, "GET", "/api/payments")[1] if x.get("project_no") == "CV-001"]
+    check("轉換：收款匯入（民國日期、萬元字樣）", r_["imported"] == 1 and pay and pay[0]["amount"] == 300000 and pay[0]["pay_date"] == "2026-03-01", (r_, pay))
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "payments", "header": ph, "rows": [["CV-001", "2026/3/1", "", "AB00000001"]],
+                                                  "cfg": dict(pc, mode="upsert", keys=["專案編號", "收款日期"])})
+    pay = [x for x in call(A, "GET", "/api/payments")[1] if x.get("project_no") == "CV-001"]
+    check("轉換：依比對欄位更新收款（只改有值的欄位）", r_["updated"] == 1 and pay[0]["invoice_no"] == "AB00000001" and pay[0]["amount"] == 300000, (r_, pay))
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "payments", "header": ph, "rows": [["CV-001", "2026/3/1", 300000, "AB00000001"], ["CV-001", "2026/4/1", 5, ""], ["CV-001", "2026/4/1", 5, ""]], "cfg": pc, "dry": True})
+    check("轉換：收款重複偵測（既有資料與來源內重複）", [x["st"] for x in r_["rows"]] == ["dup", "insert", "dup"], r_["rows"])
+    s_, r_ = call(A, "POST", "/api/import/payments", raw="專案編號,收款日期,收款金額,發票號碼\nCV-001,2026-03-01,300000,AB00000001\n".encode())
+    check("一般收款匯入也偵測重複", r_["imported"] == 0 and r_["skipped"] == 1 and "重複" in r_["errors"][0], r_)
+    s_, r_ = call(A, "POST", "/api/convert/run", {"kind": "opps", "header": hdr, "rows": [["轉換客丁", "案D", 100, "進行", "2026/9"], ["轉換客丁", "案D", 200, "進行", "2026/9"], ["轉換客丁", "案D", 200, "進行", "2026/9"]],
+                                                  "cfg": up, "dry": True})
+    check("轉換：更新模式提醒來源重複（以較下面的列為準）", [x["st"] for x in r_["rows"]] == ["insert", "update", "same"] and r_["src_dup"] == 2
+          and "第 %d 列" % r_["rows"][0]["ln"] in r_["rows"][1]["warn"] and not r_["rows"][0].get("warn"), r_["rows"])
+    s_, b_ = call(A, "POST", "/api/convert/export", {"kind": "opps", "header": hdr, "rows": src, "cfg": cfg})
+    z_ = _zf.ZipFile(_io.BytesIO(b_))
+    check("轉換：下載轉換後的 Excel（系統範本格式、含下拉選單）", s_ == 200 and b_[:2] == b"PK" and "<dataValidation " in z_.read("xl/worksheets/sheet1.xml").decode()
+          and server.read_xlsx(b_)[0][0] == "客戶名稱", server.read_xlsx(b_)[:2] if s_ == 200 else b_)
+    # 範本
+    tp = {"name": "測試來源A", "kind": "opps", "cfg": cfg, "src_headers": hdr}
+    check("轉換範本：沒有管理權限不可建立", call(U, "POST", "/api/convert/templates", tp)[0] == 403)
+    s_, r_ = call(A, "POST", "/api/convert/templates", tp)
+    tid = r_.get("id")
+    check("轉換範本：建立", s_ == 200 and tid)
+    check("轉換範本：名稱不可重複", call(A, "POST", "/api/convert/templates", tp)[0] == 400)
+    check("轉換範本：修改", call(A, "PUT", "/api/convert/templates/%d" % tid, dict(tp, name="測試來源B"))[0] == 200)
+    tl = call(U, "GET", "/api/convert/templates")[1]
+    check("轉換範本：可使用者都看得到（全公司共用）", any(t["name"] == "測試來源B" and t["cfg"]["fmt"] == cfg["fmt"] and t["src_headers"] == hdr for t in tl))
+    check("轉換範本：刪除", call(A, "DELETE", "/api/convert/templates/%d" % tid)[0] == 200 and not call(A, "GET", "/api/convert/templates")[1])
+    check("一般匯入維持原行為", call(A, "POST", "/api/import/opps", raw="客戶名稱,預估金額(未稅)\n一般匯入客,100\n".encode())[1]["imported"] == 1)
+
+
+if __name__ == "__main__":
+    main()

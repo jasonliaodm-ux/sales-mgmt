@@ -1,0 +1,4238 @@
+# -*- coding: utf-8 -*-
+"""
+業績管理系統 - 本機伺服器
+只使用 Python 內建模組（http.server + sqlite3 + smtplib），不需另外安裝套件。
+啟動：python server.py          （預設 http://127.0.0.1:8765，只有本機可連）
+      python server.py --lan    （開放同網段其他電腦連線）
+其他參數：--port 8765（連接埠）、--data <資料夾>（資料庫位置）、--no-browser（不自動開啟瀏覽器）
+"""
+import collections
+import csv
+import datetime
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import smtplib
+import sqlite3
+import ssl
+import sys
+import threading
+import unicodedata
+import webbrowser
+import zipfile
+import xml.etree.ElementTree as ET
+from contextlib import contextmanager
+from email.message import EmailMessage
+from email.utils import formataddr
+from http.cookies import SimpleCookie
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+
+# 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
+APP_VERSION = "v0.56"
+APP_STAGE = "測試版"
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE, "data", "sales.db")
+STATIC = os.path.join(BASE, "static")
+PORT = 8765
+SESSION_HOURS = 12
+CODE_MINUTES = 30
+MAX_FAIL = 5
+LOCK_MINUTES = 15
+
+DEFAULT_OPTIONS = {
+    "order_type": ["純硬體採購", "標案", "專案", "計畫", "POC建置案", "持續性收入"],
+    "domain": ["智慧校園", "智慧能源", "智慧園區", "智慧樓宇與機電", "科專與平台應用", "硬體設備"],
+    "stage": ["10% 洽談中", "30% 需求討論", "50% 報價", "80% 議價", "90% 合約", "100% 報價單/合約簽回"],
+    "lead_unit": ["遠傳", "思納捷"],
+    "affiliate": [],
+    "sales": [],
+    "staff_role": ["業務", "售前業務", "PDM", "PJM", "PE", "助理"],
+    "case_status": ["新案源", "持續追蹤", "等待客戶回覆", "暫緩"],
+    "site_location": ["臺北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣",
+                      "嘉義市", "嘉義縣", "臺南市", "高雄市", "屏東縣", "宜蘭縣", "花蓮縣", "臺東縣", "澎湖縣", "金門縣", "連江縣"],
+}
+CASE_STATUS_DEFAULT = "新案源"      # 首次建立時的預設值；之後由管理後台「選單管理 → 案件狀態」設定
+SALES_ROLES = ["業務", "售前業務"]
+
+REQ = threading.local()      # 每個請求的使用者工作階段、IP、瀏覽器（供操作紀錄使用）
+ACTIVE_MINUTES = 5           # 超過 5 分鐘沒有活動（心跳），視為已離開
+
+# 頁面與可設定的功能
+PAGES = {
+    "dashboard": ["view", "export"],
+    "revenue": ["view", "export"],
+    "orders": ["view", "create", "edit", "delete", "export"],
+    "payments": ["view", "create", "edit", "delete", "export"],
+    "opps": ["view", "create", "edit", "delete", "export"],
+    "settings": ["view", "edit"],
+    "logs": ["view", "export"],
+    "convert": ["view", "edit"],          # 資料轉換：view＝使用轉換匯入、edit＝建立／修改轉換範本
+}
+
+PAGE_NAMES = {"dashboard": "簽約達成率看板", "revenue": "營收達成率看板", "orders": "已簽約訂單", "payments": "收款明細",
+              "opps": "機會案源", "settings": "目標與設定", "logs": "使用紀錄", "convert": "資料轉換", "admin": "管理後台"}
+ACT_NAMES = {"view": "檢視", "create": "新增", "edit": "編輯", "delete": "刪除", "export": "匯出"}
+
+ORDER_FIELDS = ["order_type", "domain", "sub_domain", "open_date", "project_no", "customer", "project_name",
+                "amount", "collect_rate", "collected", "sales", "note"]
+EDIT_FIELDS = ["order_type", "domain", "sub_domain", "open_date", "project_no", "customer", "project_name", "amount", "sales", "note"]
+OPP_FIELDS = ["order_type", "domain", "sub_domain", "owner", "customer", "content", "est_amount", "est_amount_tax",
+              "expected_month", "probability", "stage", "status", "status_note", "lead_unit", "affiliate", "affiliate_name", "note", "case_status", "site_location", "case_type", "conv_status"]
+PAY_FIELDS = ["order_id", "pay_date", "amount", "invoice_no", "note"]
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+
+
+class ApiError(Exception):
+    def __init__(self, msg, code=400, commit=False):
+        super().__init__(msg)
+        self.code = code
+        self.commit = commit      # True：回傳錯誤但仍保留已寫入的紀錄（如登入失敗次數）
+
+
+# ================================================================ DB
+@contextmanager
+def tx():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        yield conn
+        conn.commit()
+    except ApiError as e:
+        conn.commit() if e.commit else conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def now():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def rows(cur):
+    return [dict(r) for r in cur.fetchall()]
+
+
+def init_db():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    with tx() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS orders(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_type TEXT, domain TEXT, open_date TEXT, project_no TEXT,
+            customer TEXT, project_name TEXT, amount REAL DEFAULT 0,
+            collect_rate REAL, collected REAL DEFAULT 0, sales TEXT, note TEXT,
+            source_opp_id INTEGER, created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS opportunities(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_type TEXT, domain TEXT, owner TEXT, customer TEXT, content TEXT,
+            est_amount REAL DEFAULT 0, est_amount_tax REAL, expected_month TEXT,
+            probability REAL, stage TEXT, status_note TEXT, lead_unit TEXT, note TEXT,
+            converted_order_id INTEGER, created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS targets(
+            year INTEGER, month INTEGER, sign_target REAL DEFAULT 0, revenue_target REAL DEFAULT 0,
+            PRIMARY KEY(year, month));
+        CREATE TABLE IF NOT EXISTS domain_targets(
+            year INTEGER, domain TEXT, sub_domain TEXT NOT NULL DEFAULT '', month INTEGER,
+            sign_target REAL DEFAULT 0, revenue_target REAL DEFAULT 0,
+            PRIMARY KEY(year, domain, sub_domain, month));
+        CREATE TABLE IF NOT EXISTS domain_year_items(
+            year INTEGER, domain TEXT, sub TEXT NOT NULL DEFAULT '', sort INTEGER DEFAULT 0, PRIMARY KEY(year, domain, sub));
+        CREATE TABLE IF NOT EXISTS domain_year_meta(year INTEGER PRIMARY KEY, created_at TEXT, created_from TEXT);
+        CREATE TABLE IF NOT EXISTS prob_levels(pct INTEGER PRIMARY KEY, name TEXT NOT NULL, meaning TEXT, mode TEXT NOT NULL DEFAULT 'weighted');
+        CREATE TABLE IF NOT EXISTS domain_year_map(
+            year INTEGER, from_domain TEXT, from_sub TEXT NOT NULL DEFAULT '', to_domain TEXT, to_sub TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(year, from_domain, from_sub));
+        CREATE TABLE IF NOT EXISTS case_types(
+            domain TEXT, value TEXT, sort INTEGER, PRIMARY KEY(domain, value));
+        CREATE TABLE IF NOT EXISTS domain_subs(
+            domain TEXT, value TEXT, sort INTEGER, PRIMARY KEY(domain, value));
+        CREATE TABLE IF NOT EXISTS options(
+            category TEXT, value TEXT, sort INTEGER, PRIMARY KEY(category, value));
+        CREATE TABLE IF NOT EXISTS payments(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+            pay_date TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0,
+            invoice_no TEXT, note TEXT, created_at TEXT, updated_at TEXT);
+        CREATE INDEX IF NOT EXISTS ix_pay_order ON payments(order_id);
+        CREATE TABLE IF NOT EXISTS users(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT UNIQUE NOT NULL, name TEXT, dept TEXT, pw_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'user',
+            status TEXT NOT NULL DEFAULT 'unverified',
+            perms TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT, verified_at TEXT, approved_at TEXT, approved_by TEXT,
+            last_login TEXT, failed INTEGER DEFAULT 0, locked_until TEXT);
+        CREATE TABLE IF NOT EXISTS codes(
+            email TEXT, purpose TEXT, code_hash TEXT, expires TEXT, sent_at TEXT, tries INTEGER DEFAULT 0,
+            PRIMARY KEY(email, purpose));
+        CREATE TABLE IF NOT EXISTS sessions(
+            token TEXT PRIMARY KEY, user_id INTEGER, expires TEXT);
+        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS audit(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, user_email TEXT,
+            action TEXT, target TEXT, detail TEXT);
+        CREATE TABLE IF NOT EXISTS staff(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name_zh TEXT NOT NULL UNIQUE, name_en TEXT, dept TEXT,
+            roles TEXT DEFAULT '[]', email TEXT, phone TEXT, status TEXT DEFAULT 'active', note TEXT,
+            title TEXT, manager TEXT, mobile TEXT,
+            created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS session_log(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, email TEXT,
+            login_at TEXT, last_seen TEXT, logout_at TEXT, logout_type TEXT,
+            ip TEXT, ua TEXT, actions INTEGER DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS ix_slog_login ON session_log(login_at);
+        CREATE INDEX IF NOT EXISTS ix_audit_at ON audit(at);
+        """)
+        acols = [r["name"] for r in c.execute("PRAGMA table_info(audit)")]
+        for col, typ in (("session_id", "INTEGER"), ("ip", "TEXT"), ("category", "TEXT")):
+            if col not in acols:
+                c.execute("ALTER TABLE audit ADD COLUMN %s %s" % (col, typ))
+        for r in c.execute("SELECT id, action FROM audit WHERE category IS NULL").fetchall():
+            c.execute("UPDATE audit SET category=? WHERE id=?", (category(r["action"]), r["id"]))
+        if "log_id" not in [r["name"] for r in c.execute("PRAGMA table_info(sessions)")]:
+            c.execute("ALTER TABLE sessions ADD COLUMN log_id INTEGER")
+        # 舊版資料庫補欄位
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(opportunities)")]
+        if "affiliate" not in cols:
+            c.execute("ALTER TABLE opportunities ADD COLUMN affiliate INTEGER DEFAULT 0")
+        if "affiliate_name" not in cols:
+            c.execute("ALTER TABLE opportunities ADD COLUMN affiliate_name TEXT")
+        if "case_status" not in cols:
+            c.execute("ALTER TABLE opportunities ADD COLUMN case_status TEXT")
+        for col in ("site_location", "case_type"):
+            if col not in cols:
+                c.execute("ALTER TABLE opportunities ADD COLUMN %s TEXT" % col)
+        if "conv_status" not in cols:        # 轉訂單：「已轉訂單」＝已是已簽約訂單，不計入已簽約／預計簽約／洽談中
+            c.execute("ALTER TABLE opportunities ADD COLUMN conv_status TEXT")
+            c.execute("UPDATE opportunities SET conv_status='已轉訂單' WHERE converted_order_id IS NOT NULL")
+        if "sort" not in [r["name"] for r in c.execute("PRAGMA table_info(domain_year_items)")]:
+            c.execute("ALTER TABLE domain_year_items ADD COLUMN sort INTEGER DEFAULT 0")
+            # 既有年度設定沿用選單管理的順序
+            c.execute("""UPDATE domain_year_items SET sort = COALESCE(CASE WHEN sub='' THEN
+                (SELECT sort FROM options o WHERE o.category='domain' AND o.value=domain_year_items.domain) ELSE
+                (SELECT sort FROM domain_subs s WHERE s.domain=domain_year_items.domain AND s.value=domain_year_items.sub) END, 0)""")
+        c.execute("INSERT OR IGNORE INTO domain_year_meta(year, created_at, created_from) SELECT DISTINCT year, ?, '' FROM domain_year_items", (now(),))
+        if not c.execute("SELECT 1 FROM prob_levels").fetchone():
+            # 成案機率等級：由既有「洽談進度」選項（例：80% 議價）建立；預設全部以加權方式納入預計成案（與舊版相同）
+            vals = [r[0] for r in c.execute("SELECT value FROM options WHERE category='stage' ORDER BY sort")] or DEFAULT_OPTIONS["stage"]
+            for v in vals:
+                m = re.match(r"^\s*(\d{1,3})\s*%\s*(.*)$", v or "")
+                if m and 0 <= int(m.group(1)) <= 100:
+                    c.execute("INSERT OR IGNORE INTO prob_levels VALUES(?,?,?,?)", (int(m.group(1)), m.group(2).strip() or "%s%%" % m.group(1), "", "weighted"))
+        # v0.25：成案機率 100% 的等級改為「已成案標註」（只在案源標註、不計入簽約統計，實際成案另建已簽約訂單）；只在升級時執行一次
+        if get_setting(c, "lv_done_init") is None:
+            c.execute("UPDATE prob_levels SET mode='done' WHERE pct=100")
+            set_setting(c, "lv_done_init", 1)
+        if "reset_requested_at" not in [r["name"] for r in c.execute("PRAGMA table_info(users)")]:
+            c.execute("ALTER TABLE users ADD COLUMN reset_requested_at TEXT")
+        if "domain_perms" not in [r["name"] for r in c.execute("PRAGMA table_info(users)")]:
+            c.execute("ALTER TABLE users ADD COLUMN domain_perms TEXT")
+        c.execute("""CREATE TABLE IF NOT EXISTS conv_templates(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, kind TEXT, cfg TEXT, src_headers TEXT,
+            created_by TEXT, updated_by TEXT, created_at TEXT, updated_at TEXT)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS opp_logs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, opp_id INTEGER, log_date TEXT, content TEXT, next_action TEXT,
+            author TEXT, author_email TEXT, created_at TEXT, updated_at TEXT)""")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_opp_logs_opp ON opp_logs(opp_id)")
+        if "status" not in [r["name"] for r in c.execute("PRAGMA table_info(opportunities)")]:
+            c.execute("ALTER TABLE opportunities ADD COLUMN status TEXT DEFAULT '進行中'")
+        # 應用領域第2階
+        for t in ("orders", "opportunities"):
+            if "sub_domain" not in [r["name"] for r in c.execute("PRAGMA table_info(%s)" % t)]:
+                c.execute("ALTER TABLE %s ADD COLUMN sub_domain TEXT" % t)
+        if "sub_domain" not in [r["name"] for r in c.execute("PRAGMA table_info(domain_targets)")]:
+            c.execute("ALTER TABLE domain_targets RENAME TO domain_targets_old")
+            c.execute("""CREATE TABLE domain_targets(year INTEGER, domain TEXT, sub_domain TEXT NOT NULL DEFAULT '', month INTEGER,
+                         sign_target REAL DEFAULT 0, revenue_target REAL DEFAULT 0, PRIMARY KEY(year, domain, sub_domain, month))""")
+            c.execute("""INSERT INTO domain_targets(year, domain, sub_domain, month, sign_target, revenue_target)
+                         SELECT year, domain, '', month, sign_target, revenue_target FROM domain_targets_old""")
+            c.execute("DROP TABLE domain_targets_old")
+        ucols = [r["name"] for r in c.execute("PRAGMA table_info(users)")]
+        if "expires_at" not in ucols:
+            c.execute("ALTER TABLE users ADD COLUMN expires_at TEXT")
+        if "prefs" not in ucols:
+            c.execute("ALTER TABLE users ADD COLUMN prefs TEXT DEFAULT '{}'")
+        if "must_change_pw" not in ucols:
+            c.execute("ALTER TABLE users ADD COLUMN must_change_pw INTEGER DEFAULT 0")
+        if "created_by" not in ucols:
+            c.execute("ALTER TABLE users ADD COLUMN created_by TEXT")
+        for cat, vals in DEFAULT_OPTIONS.items():
+            if not c.execute("SELECT 1 FROM options WHERE category=?", (cat,)).fetchone():
+                for i, v in enumerate(vals):
+                    c.execute("INSERT INTO options VALUES(?,?,?)", (cat, v, i))
+        scols = [r["name"] for r in c.execute("PRAGMA table_info(staff)")]
+        for col in ("title", "manager", "mobile"):
+            if col not in scols:
+                c.execute("ALTER TABLE staff ADD COLUMN %s TEXT" % col)
+        # 舊版「業務／負責人」選單轉為人員資料
+        if not c.execute("SELECT 1 FROM staff").fetchone():
+            for r in c.execute("SELECT value FROM options WHERE category='sales' ORDER BY sort").fetchall():
+                c.execute("INSERT OR IGNORE INTO staff(name_zh,roles,status,created_at,updated_at) VALUES(?,?,'active',?,?)",
+                          (r["value"], json.dumps(["業務"], ensure_ascii=False), now(), now()))
+        # 舊資料：訂單上已有收款金額但沒有收款明細者，建立期初收款
+        for r in c.execute("""SELECT id, open_date, collected FROM orders o WHERE collected > 0
+                              AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id)""").fetchall():
+            c.execute("INSERT INTO payments(order_id,pay_date,amount,note,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                      (r["id"], r["open_date"], r["collected"], "期初收款（系統轉入，日期為立案日期，請修正）", now(), now()))
+        end_sessions(c, "逾時", expired_only=True)
+
+
+def case_status_default(c):
+    """案件狀態預設值：管理後台設定的值；若該值已不在選單中則為空白。"""
+    v = get_setting(c, "case_status_default", CASE_STATUS_DEFAULT)
+    vals = [r[0] for r in c.execute("SELECT value FROM options WHERE category='case_status'")]
+    return v if v in vals else ""
+
+
+def case_type_tree(c):
+    """案件類型（依第1階應用領域）：{應用領域: [案件類型,...]}"""
+    out = {}
+    for r in c.execute("SELECT domain, value FROM case_types ORDER BY domain, sort"):
+        out.setdefault(r["domain"], []).append(r["value"])
+    return out
+
+
+def case_types_save(c, dn, lst):
+    c.execute("DELETE FROM case_types WHERE domain=?", (dn,))
+    for i, x in enumerate(lst):
+        c.execute("INSERT INTO case_types VALUES(?,?,?)", (dn, x, i))
+
+
+def case_types_move(c, old, new):
+    """應用領域改名／併入其他領域：案件類型清單合併到新領域"""
+    t = case_type_tree(c)
+    if old == new or old not in t:
+        return
+    merged = t.get(new, []) + [x for x in t[old] if x not in t.get(new, [])]
+    c.execute("DELETE FROM case_types WHERE domain=?", (old,))
+    case_types_save(c, new, merged)
+
+
+def site_norm(v):
+    """案場位置：「台」統一為「臺」（台北市→臺北市）"""
+    return v.replace("台", "臺") if v else v
+
+
+def get_setting(c, key, default=None):
+    r = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return json.loads(r["value"]) if r else default
+
+
+def set_setting(c, key, value):
+    c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(value, ensure_ascii=False)))
+
+
+ACCOUNT_ACTS = {"登入", "登出", "登入失敗", "變更密碼", "重設密碼", "申請重設密碼", "申請帳號", "完成 Email 驗證", "初始設定"}
+ADMIN_ACTS = {"新增人員", "修改人員", "刪除人員", "設定帳號", "授權開通", "刪除帳號", "重設他人密碼", "取消密碼重設申請", "解除鎖定", "修改寄信設定", "修改允許申請網域",
+              "新增帳號", "新增選單項目", "修改選單項目", "刪除選單項目", "調整選單順序", "重新分類", "轉為第2階", "設定預設值", "設定年度應用領域", "取消年度應用領域設定", "建立年度應用領域", "移動第2階", "設定成案機率等級"}
+# 由管理後台「選單管理」維護的選單：類別 → (名稱, 使用此欄位的資料表欄位)
+ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已簽約訂單"), ("opportunities", "order_type", "機會案源")]),
+                 "domain": ("應用領域", [("orders", "domain", "已簽約訂單"), ("opportunities", "domain", "機會案源")]),
+                 "staff_role": ("人員角色", [("staff", "roles", "人員")]),
+                 "case_status": ("案件狀態", [("opportunities", "case_status", "機會案源")]),
+                 "site_location": ("案場位置", [("opportunities", "site_location", "機會案源")])}
+JSON_COLS = {("staff", "roles")}       # 以 JSON 陣列儲存多個值的欄位
+
+
+def opt_usage(c, uses, v):
+    out = {}
+    for t, col, name in uses:
+        if (t, col) in JSON_COLS:
+            out[name] = sum(1 for r in c.execute("SELECT %s FROM %s" % (col, t)) if v in json.loads(r[0] or "[]"))
+        else:
+            out[name] = c.execute("SELECT COUNT(*) FROM %s WHERE %s=?" % (t, col), (v,)).fetchone()[0]
+    return out
+
+
+def opt_distinct(c, uses):
+    vals = set()
+    for t, col, _ in uses:
+        if (t, col) in JSON_COLS:
+            for r in c.execute("SELECT %s FROM %s" % (col, t)):
+                vals |= set(json.loads(r[0] or "[]"))
+        else:
+            vals |= {r[0] for r in c.execute("SELECT DISTINCT %s FROM %s WHERE %s IS NOT NULL AND %s<>''" % (col, t, col, col))}
+    return vals
+
+
+def opt_replace(c, uses, old, new):
+    """把資料中的 old 改成 new，回傳異動筆數"""
+    n = 0
+    for t, col, _ in uses:
+        if (t, col) in JSON_COLS:
+            for r in c.execute("SELECT id, %s FROM %s" % (col, t)).fetchall():
+                lst = json.loads(r[1] or "[]")
+                if old in lst:
+                    lst = [x for x in lst if x != old] if new is None else [new if x == old else x for x in lst]
+                    lst = [x for i, x in enumerate(lst) if x not in lst[:i]]
+                    c.execute("UPDATE %s SET %s=? WHERE id=?" % (t, col), (json.dumps(lst, ensure_ascii=False), r[0]))
+                    n += 1
+        else:
+            n += c.execute("UPDATE %s SET %s=? WHERE %s=?" % (t, col, col), (new, old)).rowcount
+    return n
+
+
+SUB_SEP = "／"            # 「第1階／第2階」組合寫法
+SUB_TABLES = (("orders", "已簽約訂單"), ("opportunities", "機會案源"))
+
+
+def domain_tree(c):
+    """{第1階: [第2階,...]}，依選單順序"""
+    out = {r["value"]: [] for r in c.execute("SELECT value FROM options WHERE category='domain' ORDER BY sort")}
+    for r in c.execute("SELECT domain, value FROM domain_subs ORDER BY domain, sort"):
+        if r["domain"] in out:
+            out[r["domain"]].append(r["value"])
+    return out
+
+
+PROB_MODES = {"weighted": "加權（金額×成案機率）", "full": "全額（金額 100%）", "none": "不納入", "done": "已成案標註（不計入統計）"}
+
+
+def prob_levels(c):
+    return rows(c.execute("SELECT pct, name, COALESCE(meaning,'') AS meaning, mode FROM prob_levels ORDER BY pct DESC"))
+
+
+def level_of(c, prob):
+    """案源成案機率（0～1）所屬等級：機率不超過案源機率的最高等級，低於最低等級時為最低等級"""
+    L = prob_levels(c)
+    if not L or prob is None:
+        return None
+    p = round(prob * 100)
+    return next((x for x in L if x["pct"] <= p), L[-1])
+
+
+def level_label(x):
+    return "%d%% %s" % (x["pct"], x["name"])
+
+
+def year_has(c, y):
+    return bool(y) and c.execute("SELECT 1 FROM domain_year_meta WHERE year=?", (y,)).fetchone() is not None
+
+
+def year_tree_cfg(c, y):
+    """該年度自己的應用領域樹（依年度排序）：{第1階: [第2階,...]}"""
+    rows = c.execute("SELECT domain, sub, sort FROM domain_year_items WHERE year=?", (y,)).fetchall()
+    lv1 = sorted([r for r in rows if not r["sub"]], key=lambda r: (r["sort"] or 0, r["domain"]))
+    out = {r["domain"]: [] for r in lv1}
+    for r in sorted([r for r in rows if r["sub"]], key=lambda r: (r["sort"] or 0, r["sub"])):
+        if r["domain"] in out:
+            out[r["domain"]].append(r["sub"])
+    return out
+
+
+def domain_years(c):
+    """{年度: {"items": [[第1階, 第2階或""], ...（依年度排序）], "maps": [[原第1階, 原第2階, 歸入第1階, 歸入第2階], ...]}}"""
+    out = {}
+    for r in c.execute("SELECT year FROM domain_year_meta ORDER BY year"):
+        t = year_tree_cfg(c, r["year"])
+        out[r["year"]] = {"items": [x for d, subs in t.items() for x in [[d, ""]] + [[d, sv] for sv in subs]], "maps": []}
+    for r in c.execute("SELECT * FROM domain_year_map ORDER BY year, from_domain, from_sub"):
+        if r["year"] in out:
+            out[r["year"]]["maps"].append([r["from_domain"], r["from_sub"], r["to_domain"], r["to_sub"]])
+    return out
+
+
+def domain_tree_year(c, year):
+    """該年度的應用領域樹；沒有年度設定時＝選單管理的全部項目"""
+    return year_tree_cfg(c, year) if year_has(c, year) else domain_tree(c)
+
+
+def ensure_master(c, d, s=None):
+    """年度設定用到的名稱，一併放進選單管理的總表（資料值的總表）"""
+    if not c.execute("SELECT 1 FROM options WHERE category='domain' AND value=?", (d,)).fetchone():
+        n = c.execute("SELECT COALESCE(MAX(sort),-1)+1 FROM options WHERE category='domain'").fetchone()[0]
+        c.execute("INSERT INTO options VALUES('domain',?,?)", (d, n))
+    if s and not c.execute("SELECT 1 FROM domain_subs WHERE domain=? AND value=?", (d, s)).fetchone():
+        n = c.execute("SELECT COALESCE(MAX(sort),-1)+1 FROM domain_subs WHERE domain=?", (d,)).fetchone()[0]
+        c.execute("INSERT INTO domain_subs VALUES(?,?,?)", (d, s, n))
+
+
+def gc_master(c, d, s=None):
+    """總表中已無任何年度、資料、目標使用的名稱自動移除（沒有年度設定的年度仍以總表為準，所以只在全部年度都已設定時才清）"""
+    if s:
+        used = c.execute("SELECT 1 FROM domain_year_items WHERE domain=? AND sub=?", (d, s)).fetchone() or any(
+            c.execute("SELECT 1 FROM %s WHERE domain=? AND sub_domain=?" % t, (d, s)).fetchone() for t, _ in SUB_TABLES) or \
+            c.execute("SELECT 1 FROM domain_targets WHERE domain=? AND sub_domain=?", (d, s)).fetchone()
+        if not used:
+            c.execute("DELETE FROM domain_subs WHERE domain=? AND value=?", (d, s))
+        return
+    used = c.execute("SELECT 1 FROM domain_year_items WHERE domain=?", (d,)).fetchone() or any(
+        c.execute("SELECT 1 FROM %s WHERE domain=?" % t, (d,)).fetchone() for t, _ in SUB_TABLES) or \
+        c.execute("SELECT 1 FROM domain_targets WHERE domain=?", (d,)).fetchone()
+    if not used:
+        c.execute("DELETE FROM options WHERE category='domain' AND value=?", (d,))
+        c.execute("DELETE FROM domain_subs WHERE domain=?", (d,))
+
+
+YEAR_DATE_COL = {"orders": "open_date", "opportunities": "expected_month"}
+
+
+def year_data_move(c, y, od, osub, nd, nsub):
+    """只改 y 年度的資料（訂單依立案日期、案源依預計簽約時間）與 y 年度目標：(od, osub) → (nd, nsub)。
+    osub 為 None＝該第1階全部；nsub 為 None＝保留原第2階。回傳更新筆數"""
+    n = 0
+    for t, col in YEAR_DATE_COL.items():
+        where, args = "domain=? AND substr(%s,1,4)=?" % col, [od, str(y)]
+        if osub is not None:
+            where += " AND COALESCE(sub_domain,'')=?"
+            args.append(osub or "")
+        if nsub is None:
+            n += c.execute("UPDATE %s SET domain=? WHERE %s" % (t, where), [nd] + args).rowcount
+        else:
+            n += c.execute("UPDATE %s SET domain=?, sub_domain=? WHERE %s" % (t, where), [nd, nsub or None] + args).rowcount
+    move_targets(c, od, osub, nd, nsub, year=y)
+    return n
+
+
+def year_count(c, y, d, s=None):
+    return sum(c.execute("SELECT COUNT(*) FROM %s WHERE domain=? AND substr(%s,1,4)=?%s" % (
+        t, col, "" if s is None else " AND COALESCE(sub_domain,'')=?"), [d, str(y)] + ([] if s is None else [s or ""])).fetchone()[0]
+        for t, col in YEAR_DATE_COL.items())
+
+
+def year_rewrite(c, f_item, f_from=None, f_to=None):
+    """選單管理改名／合併／刪除時，同步更新各年度設定。f(第1階, 第2階) → (新第1階, 新第2階) 或 None（移除）"""
+    f_from = f_from or f_item
+    f_to = f_to or f_item
+    items = [(r["year"], r["domain"], r["sub"], r["sort"]) for r in c.execute("SELECT * FROM domain_year_items")]
+    maps = [(r["year"], r["from_domain"], r["from_sub"], r["to_domain"], r["to_sub"]) for r in c.execute("SELECT * FROM domain_year_map")]
+    c.execute("DELETE FROM domain_year_items")
+    c.execute("DELETE FROM domain_year_map")
+    for y, d, sv, so in items:
+        n = f_item(d, sv)
+        if n:
+            c.execute("INSERT OR IGNORE INTO domain_year_items VALUES(?,?,?,?)", (y, n[0], n[1] or "", so or 0))
+            if n[1]:
+                c.execute("INSERT OR IGNORE INTO domain_year_items VALUES(?,?,'',?)", (y, n[0], 999))
+    for y, fd, fs, td, ts in maps:
+        a, b = f_from(fd, fs), f_to(td, ts)
+        if a and b and (a[0], a[1] or "") != (b[0], b[1] or ""):
+            c.execute("INSERT OR IGNORE INTO domain_year_map VALUES(?,?,?,?,?)", (y, a[0], a[1] or "", b[0], b[1] or ""))
+
+
+def split_dom(c, dom, sub=None):
+    """應用領域可寫成「智慧能源／專案」「智慧能源-專案」，拆成 (第1階, 第2階)"""
+    dom, sub = txt(dom), txt(sub)
+    if not dom:
+        return dom, sub
+    if SUB_SEP in dom:
+        a, b = dom.split(SUB_SEP, 1)
+        return a.strip(), sub or txt(b)
+    tree = domain_tree(c)
+    if dom in tree or sub:
+        return dom, sub
+    for sep in ("-", "－", "/", "_"):
+        if sep in dom:
+            a, b = (x.strip() for x in dom.split(sep, 1))
+            if a in tree and b in tree[a]:
+                return a, b
+    return dom, sub
+
+
+def fix_dom(c, o):
+    o["domain"], o["sub_domain"] = split_dom(c, o.get("domain"), o.get("sub_domain"))
+    return o
+
+
+def sub_usage(c, dom, sv):
+    return {name: c.execute("SELECT COUNT(*) FROM %s WHERE domain=? AND COALESCE(sub_domain,'')=?" % t, (dom, sv or "")).fetchone()[0]
+            for t, name in SUB_TABLES}
+
+
+def move_targets(c, od, osub, nd, nsub, year=None):
+    """把應用領域目標從 (od, osub) 移到 (nd, nsub)，同一格已有目標時相加；osub/nsub 為 None 表示全部第2階／保留原第2階"""
+    q = "SELECT * FROM domain_targets WHERE domain=?" + ("" if osub is None else " AND sub_domain=?") + ("" if year is None else " AND year=?")
+    args = [od] + ([] if osub is None else [osub or ""]) + ([] if year is None else [year])
+    for r in c.execute(q, args).fetchall():
+        ns = r["sub_domain"] if nsub is None else (nsub or "")
+        if (nd, ns) == (od, r["sub_domain"]):
+            continue
+        c.execute("DELETE FROM domain_targets WHERE year=? AND domain=? AND sub_domain=? AND month=?",
+                  (r["year"], od, r["sub_domain"], r["month"]))
+        c.execute("""INSERT INTO domain_targets(year, domain, sub_domain, month, sign_target, revenue_target) VALUES(?,?,?,?,?,?)
+                     ON CONFLICT(year, domain, sub_domain, month) DO UPDATE SET
+                     sign_target = sign_target + excluded.sign_target, revenue_target = revenue_target + excluded.revenue_target""",
+                  (r["year"], nd, ns, r["month"], r["sign_target"] or 0, r["revenue_target"] or 0))
+
+
+def category(action):
+    a = action or ""
+    if a in ACCOUNT_ACTS:
+        return "帳號登入"
+    if a in ADMIN_ACTS:
+        return "系統管理"
+    if a.startswith("瀏覽") or a in ("檢視明細", "簡報模式"):
+        return "瀏覽查詢"
+    if "匯入" in a or "匯出" in a:
+        return "匯入匯出"
+    if a == "權限不足":
+        return "權限不足"
+    return "資料異動"
+
+
+def audit(c, user, action, target="", detail=""):
+    sid = getattr(REQ, "sid", None)
+    c.execute("INSERT INTO audit(at,user_email,action,target,detail,session_id,ip,category) VALUES(?,?,?,?,?,?,?,?)",
+              (now(), user["email"] if user else "", action, target or "", detail or "", sid,
+               getattr(REQ, "ip", None), category(action)))
+    if sid:
+        c.execute("UPDATE session_log SET actions=actions+1, last_seen=? WHERE id=?", (now(), sid))
+
+
+def end_sessions(c, reason, user_id=None, token=None, expired_only=False):
+    """結束登入工作階段並寫入離開時間；逾時者以最後活動時間為離開時間"""
+    if token:
+        where, args = "token=?", (token,)
+    elif user_id:
+        where, args = "user_id=?", (user_id,)
+    elif expired_only:
+        where, args = "expires<?", (now(),)
+    else:
+        return
+    if expired_only:
+        c.execute("""UPDATE session_log SET logout_at=COALESCE(last_seen, login_at), logout_type=?
+                     WHERE logout_at IS NULL AND id IN (SELECT log_id FROM sessions WHERE %s)""" % where, (reason,) + args)
+    else:
+        c.execute("""UPDATE session_log SET logout_at=?, logout_type=?
+                     WHERE logout_at IS NULL AND id IN (SELECT log_id FROM sessions WHERE %s)""" % where, (now(), reason) + args)
+    c.execute("DELETE FROM sessions WHERE %s" % where, args)
+
+
+def ua_short(ua):
+    ua = ua or ""
+    b = next((n for k, n in (("Edg/", "Edge"), ("OPR/", "Opera"), ("Chrome/", "Chrome"), ("Firefox/", "Firefox"),
+                             ("Safari/", "Safari")) if k in ua), "其他")
+    o = next((n for k, n in (("Windows", "Windows"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"),
+                             ("Mac OS X", "macOS"), ("Linux", "Linux")) if k in ua), "")
+    return ("%s／%s" % (b, o)) if o else b
+
+
+# ================================================================ 密碼與驗證碼
+def hash_pw(pw):
+    salt = secrets.token_bytes(16)
+    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200_000)
+    return "pbkdf2$%s$%s" % (salt.hex(), h.hex())
+
+
+def check_pw(pw, stored):
+    try:
+        _, salt, h = stored.split("$")
+        return hmac.compare_digest(hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200_000).hex(), h)
+    except Exception:
+        return False
+
+
+def check_pw_rule(pw):
+    if len(pw or "") < 8 or not re.search(r"[A-Za-z]", pw) or not re.search(r"\d", pw):
+        raise ApiError("密碼至少 8 碼，且需同時包含英文字母與數字")
+
+
+def norm_email(e):
+    e = (e or "").strip().lower()
+    if not EMAIL_RE.match(e):
+        raise ApiError("Email 格式不正確")
+    return e
+
+
+def code_hash(code):
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def later(minutes=0, hours=0):
+    return (datetime.datetime.now() + datetime.timedelta(minutes=minutes, hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ================================================================ 寄信
+def smtp_conf(c):
+    return get_setting(c, "smtp", {}) or {}
+
+
+def send_mail(conf, to, subject, body):
+    """寄信；未設定寄信伺服器時回傳 False（呼叫端改走管理者手動處理）"""
+    if not conf.get("host"):
+        return False
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = formataddr((conf.get("from_name") or "業績管理系統", conf.get("from_addr") or conf.get("user")))
+    msg["To"] = to
+    msg.set_content(body)
+    port = int(conf.get("port") or 587)
+    sec = conf.get("security") or "starttls"
+    ctx = ssl.create_default_context()
+    if sec == "ssl":
+        s = smtplib.SMTP_SSL(conf["host"], port, timeout=20, context=ctx)
+    else:
+        s = smtplib.SMTP(conf["host"], port, timeout=20)
+        if sec == "starttls":
+            s.starttls(context=ctx)
+    try:
+        if conf.get("user"):
+            s.login(conf["user"], conf.get("password") or "")
+        s.send_message(msg)
+    finally:
+        s.quit()
+    return True
+
+
+def issue_code(c, email, purpose):
+    """產生 6 位數驗證碼並寄出。回傳 (是否寄出, 訊息)"""
+    r = c.execute("SELECT sent_at FROM codes WHERE email=? AND purpose=?", (email, purpose)).fetchone()
+    if r and r["sent_at"] > (datetime.datetime.now() - datetime.timedelta(seconds=60)).strftime("%Y-%m-%d %H:%M:%S"):
+        raise ApiError("驗證碼剛寄出，請 1 分鐘後再試")
+    code = "%06d" % secrets.randbelow(1000000)
+    c.execute("INSERT OR REPLACE INTO codes VALUES(?,?,?,?,?,0)",
+              (email, purpose, code_hash(code), later(minutes=CODE_MINUTES), now()))
+    title = {"verify": "帳號申請 Email 驗證碼", "reset": "重設密碼驗證碼"}[purpose]
+    body = "您好：\n\n您的%s為：%s\n\n驗證碼 %d 分鐘內有效。若非本人操作，請忽略此信。\n\n業績管理系統" % (
+        title, code, CODE_MINUTES)
+    conf = smtp_conf(c)
+    try:
+        sent = send_mail(conf, email, "【業績管理系統】" + title, body)
+    except Exception as e:
+        print("[寄信失敗] %s：%s" % (email, e))
+        return False, "驗證信寄送失敗，請聯絡系統管理者"
+    if not sent:
+        print("[未設定寄信伺服器] %s 的%s：%s" % (email, title, code))
+        return False, "系統尚未設定寄信伺服器，請聯絡系統管理者協助驗證"
+    return True, "驗證碼已寄至 %s" % email
+
+
+def check_code(c, email, purpose, code):
+    r = c.execute("SELECT * FROM codes WHERE email=? AND purpose=?", (email, purpose)).fetchone()
+    if not r or r["expires"] < now():
+        raise ApiError("驗證碼不存在或已過期，請重新寄送")
+    if r["tries"] >= 5:
+        raise ApiError("驗證碼錯誤次數過多，請重新寄送")
+    if not hmac.compare_digest(r["code_hash"], code_hash((code or "").strip())):
+        c.execute("UPDATE codes SET tries=tries+1 WHERE email=? AND purpose=?", (email, purpose))
+        raise ApiError("驗證碼錯誤", commit=True)
+    c.execute("DELETE FROM codes WHERE email=? AND purpose=?", (email, purpose))
+
+
+def notify_bg(conf, to_list, subject, body):
+    def run():
+        for to in to_list:
+            try:
+                send_mail(conf, to, subject, body)
+            except Exception as e:
+                print("[通知信寄送失敗] %s：%s" % (to, e))
+    if conf.get("host") and to_list:
+        threading.Thread(target=run, daemon=True).start()
+
+
+# ================================================================ 權限
+def full_perms():
+    return {p: {a: True for a in acts} for p, acts in PAGES.items()}
+
+
+def clean_perms(p):
+    out = {}
+    p = dict(p or {})
+    if "revenue" not in p and "dashboard" in p:     # 舊帳號：營收看板沿用原「看板」權限
+        p["revenue"] = p["dashboard"]
+    if "convert" not in p:                           # 舊帳號：有任一資料頁「新增」權限者可使用資料轉換（不含管理範本）
+        p["convert"] = {"view": any((p.get(k) or {}).get("create") for k in ("orders", "opps", "payments"))}
+    for page, acts in PAGES.items():
+        src = p.get(page) or {}
+        out[page] = {a: bool(src.get(a)) for a in acts}
+        if not out[page]["view"]:                     # 沒有檢視權，其他功能一併關閉
+            out[page] = {a: False for a in acts}
+    return out
+
+
+def perm_text(perms):
+    parts = ["%s（%s）" % (PAGE_NAMES[p], "、".join(ACT_NAMES[a] for a, v in acts.items() if v))
+             for p, acts in perms.items() if acts.get("view")]
+    return "；".join(parts) or "無任何頁面"
+
+
+def user_perms(u):
+    return full_perms() if u["role"] == "admin" else clean_perms(json.loads(u["perms"] or "{}"))
+
+
+# ---------- 應用領域範圍：{"view": "*" 或 [第1階...], "edit": "*" 或 [...]}；"" 代表「未填應用領域」
+ALL_DOMAINS = {"view": "*", "edit": "*"}
+
+
+def clean_dom_perms(d):
+    if not isinstance(d, dict):
+        return dict(ALL_DOMAINS)
+    def norm(x):
+        if x is None or x == "*":
+            return "*"
+        return sorted({str(i).strip() for i in (x if isinstance(x, (list, tuple)) else [x]) if i is not None})
+    v, e = norm(d.get("view", "*")), norm(d.get("edit", "*"))
+    if e == "*":
+        v = "*"
+    elif v != "*":
+        v = sorted(set(v) | set(e))                 # 可編修一定可查看
+    return {"view": v, "edit": e}
+
+
+def dom_scope(u):
+    if u is None or u["role"] == "admin":
+        return dict(ALL_DOMAINS)
+    try:
+        raw = u["domain_perms"]
+    except (IndexError, KeyError):
+        raw = None
+    try:
+        return clean_dom_perms(json.loads(raw)) if raw else dict(ALL_DOMAINS)
+    except ValueError:
+        return dict(ALL_DOMAINS)
+
+
+# 權限項目：「第1階」（含其全部第2階）、「第1階／第2階」（只有該第2階）、""（未填應用領域）。
+# 每筆資料依所屬年度的應用領域設定（統計歸入、第2階搬移）換算歸屬後再比對：
+#   第2階權限跟著第2階走——年度設定把「硬體設備」移到其他第1階時，原本「智慧能源／硬體設備」的權限一併適用。
+def year_of(v):
+    """資料所屬年度：訂單立案日期、案源預計簽約時間、目標年度；空白時為今年"""
+    t = str(v or "")[:4]
+    return int(t) if t.isdigit() else datetime.date.today().year
+
+
+def dom_year_ctx(c):
+    """各年度應用領域設定（快取）：year -> (樹 {第1階: [第2階]}, 統計歸入 {(d,s): (d,s)}, 是否有年度設定)"""
+    cache = {}
+
+    def get(y):
+        if y not in cache:
+            if year_has(c, y):
+                maps = {(r["from_domain"], r["from_sub"] or ""): (r["to_domain"], r["to_sub"] or "")
+                        for r in c.execute("SELECT * FROM domain_year_map WHERE year=?", (y,))}
+                cache[y] = (year_tree_cfg(c, y), maps, True)
+            else:
+                cache[y] = (domain_tree(c), {}, False)
+        return cache[y]
+    return get
+
+
+def eff_dom(get, y, d, s):
+    """依年度設定換算資料的歸屬 (第1階, 第2階)；與前端 yearMap 相同規則"""
+    tree, maps, has = get(y)
+    d, s = d or "", s or ""
+    if not has:
+        return d, s
+    m = maps.get((d, s)) or (maps.get((d, "")) if s else None)
+    if m:
+        d, s = m[0], m[1] or ""
+    if s and s not in tree.get(d, []):
+        s = ""
+    return d, s
+
+
+def dom_rec_ok(get, lst, d, s, y):
+    if lst == "*":
+        return True
+    D, S = eff_dom(get, y, d, s)
+    if D in lst:
+        return True
+    if S:
+        if D + SUB_SEP + S in lst:
+            return True
+        tree = get(y)[0]
+        for e in lst:          # 第2階已移到其他第1階：原本的第2階權限跟著走
+            if e.endswith(SUB_SEP + S):
+                x = e[:-len(SUB_SEP + S)]
+                if x != D and S not in tree.get(x, []):
+                    return True
+    return False
+
+
+def dom_ok(scope, kind, dom, c=None, sub=None, y=None):
+    s = scope[kind]
+    if s == "*":
+        return True
+    if c is None:
+        return (dom or "") in s
+    return dom_rec_ok(dom_year_ctx(c), s, dom, sub, year_of(y))
+
+
+def dom_sql(c, scope, kind="view", dcol="o.domain", scol="o.sub_domain", ycol="o.open_date"):
+    """回傳 (SQL 條件, 參數)；全部可看時為 ("1", [])。以 SQLite 自訂函式依年度設定判斷每筆資料"""
+    s = scope[kind]
+    if s == "*":
+        return "1", []
+    if not s:
+        return "0", []
+    get, lst = dom_year_ctx(c), set(s)
+    name = "domperm_" + kind
+    c.create_function(name, 3, lambda d, sb, y: 1 if dom_rec_ok(get, lst, d, sb, year_of(y)) else 0)
+    return "%s(%s,%s,%s)" % (name, dcol, scol, ycol), []
+
+
+def dom_text(scope):
+    def one(x):
+        return "全部" if x == "*" else ("、".join(v or "（未填）" for v in x) or "無")
+    return "可查看：%s；可編修：%s" % (one(scope["view"]), one(scope["edit"]))
+
+
+def need_dom(scope, dom, act="edit", c=None, sub=None, y=None):
+    if not dom_ok(scope, act, dom, c, sub, y):
+        lbl = (dom or "（未填）") + (SUB_SEP + sub if sub else "")
+        raise ApiError("您沒有「%s」應用領域的%s權限，請洽系統管理者" % (lbl, "編修" if act == "edit" else "查看"), 403)
+
+
+def today_str():
+    return datetime.date.today().isoformat()
+
+
+def is_expired(u):
+    return bool(u.get("expires_at") if isinstance(u, dict) else u["expires_at"]) and \
+        (u["expires_at"] < today_str())
+
+
+def public_user(u):
+    try:
+        prefs = json.loads(u["prefs"] or "{}")
+    except (ValueError, TypeError, IndexError, KeyError):
+        prefs = {}
+    return {"id": u["id"], "email": u["email"], "name": u["name"], "dept": u["dept"], "role": u["role"],
+            "perms": user_perms(u), "domains": dom_scope(u), "prefs": prefs, "expires_at": u["expires_at"],
+            "must_change_pw": bool(u["must_change_pw"])}
+
+
+def clean_expiry(v):
+    v = (v or "").strip()
+    if not v:
+        return None
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", v):
+        raise ApiError("有效期限格式錯誤")
+    try:
+        datetime.date.fromisoformat(v)
+    except ValueError:
+        raise ApiError("有效期限日期不正確")
+    return v
+
+
+# ================================================================ xlsx 產生（內建模組）
+def _xml(v):
+    s = str(v)
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _col(n):
+    s = ""
+    n += 1
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def _width(v):
+    return sum(2 if ord(ch) > 0x2E7F else 1 for ch in str(v))
+
+
+def _dv_items(v):
+    out = []
+    for x in (v or [])[:3000]:
+        if isinstance(x, bool) or x is None or x == "":
+            continue
+        out.append(x if isinstance(x, (int, float)) else str(x)[:255])
+    return list(dict.fromkeys(out))
+
+
+def xlsx_lists(columns):
+    """整理各欄的下拉選單：opts＝固定清單；dep＝依同表另一欄（例：應用領域）連動的清單 {"col": 欄序, "map": {上層: [項目]}}"""
+    out = {}
+    for i, c in enumerate(columns):
+        dep = c.get("dep")
+        if isinstance(dep, dict) and isinstance(dep.get("map"), dict):
+            m = {str(k)[:255]: _dv_items(v) for k, v in list(dep["map"].items())[:500]}
+            m = {k: v for k, v in m.items() if v}
+            j = dep.get("col")
+            if isinstance(j, int) and 0 <= j < len(columns) and j != i and m:
+                out[i] = ("dep", j, m)
+                continue
+            flat = _dv_items([x for v in m.values() for x in v])     # 沒有上層欄位時，列出全部項目
+            if flat:
+                out[i] = ("list", flat)
+            continue
+        items = _dv_items(c.get("opts"))
+        if items:
+            out[i] = ("list", items)
+    return out
+
+
+def build_xlsx(sheet, columns, data, foot=None, title=None, blank_rows=None):
+    """columns: [{t 標題, type: money|pct|int|text, opts: [下拉選單項目], dep: {col, map}}]；data: 每列為值的陣列；foot: 合計列
+    有 opts／dep 的欄位會加上 Excel 下拉選單（清單放在隱藏的「選單」工作表；不在清單中的值只提醒、仍可輸入）"""
+    # 樣式：0 一般、1 標題列、2 金額、3 百分比、4 合計文字、5 合計金額、6 合計百分比、7 整數、8 合計整數、9 報表標題
+    styles = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="1"><numFmt numFmtId="164" formatCode="0.0%"/></numFmts>
+<fonts count="3"><font><sz val="11"/><name val="Microsoft JhengHei"/><family val="2"/></font>
+<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Microsoft JhengHei"/><family val="2"/></font>
+<font><b/><sz val="11"/><name val="Microsoft JhengHei"/><family val="2"/></font></fonts>
+<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF1F4E8C"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F8"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>
+<border><left/><right/><top style="thin"><color rgb="FF8A93A5"/></top><bottom/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="10">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"><alignment vertical="top" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"><alignment vertical="top"/></xf>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"><alignment vertical="top"/></xf>
+<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="3" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="164" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"><alignment vertical="top"/></xf>
+<xf numFmtId="1" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>"""
+    ncol = max(1, len(columns))
+    widths = [_width(c.get("t", "")) + 2 for c in columns]
+    body = []
+    r = 0
+
+    def cell(ref, v, typ, is_foot):
+        num_style = {"money": (2, 5), "pct": (3, 6), "int": (7, 8)}.get(typ)
+        if v is None or v == "":
+            return '<c r="%s" s="%d"/>' % (ref, 4 if is_foot else 0) if is_foot else ""
+        if num_style and isinstance(v, (int, float)) and not isinstance(v, bool):
+            return '<c r="%s" s="%d"><v>%s</v></c>' % (ref, num_style[1 if is_foot else 0], repr(float(v)) if typ == "pct" else (int(round(v)) if typ != "pct" else v))
+        return '<c r="%s" t="inlineStr" s="%d"><is><t xml:space="preserve">%s</t></is></c>' % (ref, 4 if is_foot else 0, _xml(v))
+
+    if title:
+        r += 1
+        body.append('<row r="%d" ht="22" customHeight="1"><c r="A%d" t="inlineStr" s="9"><is><t>%s</t></is></c></row>' % (r, r, _xml(title)))
+    r += 1
+    head_row = r
+    body.append('<row r="%d" ht="22" customHeight="1">%s</row>' % (r, "".join(
+        '<c r="%s%d" t="inlineStr" s="1"><is><t>%s</t></is></c>' % (_col(i), r, _xml(c.get("t", ""))) for i, c in enumerate(columns))))
+    for row in data:
+        r += 1
+        cells = []
+        for i, c in enumerate(columns):
+            v = row[i] if i < len(row) else None
+            cells.append(cell("%s%d" % (_col(i), r), v, c.get("type"), False))
+            if v not in (None, ""):
+                w = _width("{:,.0f}".format(v) if isinstance(v, (int, float)) and c.get("type") == "money" else v)
+                widths[i] = max(widths[i], min(w + 2, 60))
+        body.append('<row r="%d">%s</row>' % (r, "".join(cells)))
+    if foot:
+        r += 1
+        body.append('<row r="%d">%s</row>' % (r, "".join(
+            cell("%s%d" % (_col(i), r), foot[i] if i < len(foot) else None, c.get("type"), True) for i, c in enumerate(columns))))
+    last = _col(ncol - 1)
+    data_end = r - (1 if foot else 0)
+    lists = xlsx_lists(columns)
+    dv_xml, list_xml = "", None
+    if lists:
+        # 下拉選單範圍：資料列；沒有合計列時再往下預留空白列，方便新增資料
+        dv_end = data_end if foot else max(data_end, head_row) + (blank_rows if blank_rows is not None else (1000 if not data else 300))
+        dv_end = max(dv_end, head_row + 1)
+        lcols, lrows, dvs, lc = [], {}, [], 0
+        ls = "'選單'!"
+
+        def put(colno, vals, header):
+            lrows.setdefault(1, []).append((colno, header))
+            for k, v in enumerate(vals):
+                lrows.setdefault(k + 2, []).append((colno, v))
+        for i, spec in lists.items():
+            ref = "%s%d:%s%d" % (_col(i), head_row + 1, _col(i), dv_end)
+            hdr = columns[i].get("t", "")
+            if spec[0] == "list":
+                put(lc, spec[1], hdr)
+                f = "%s$%s$2:$%s$%d" % (ls, _col(lc), _col(lc), len(spec[1]) + 1)
+                lc += 1
+            else:
+                _, j, m = spec
+                pairs = [(k, v) for k, vs in m.items() for v in vs]
+                put(lc, [k for k, _ in pairs], columns[j].get("t", ""))
+                put(lc + 1, [v for _, v in pairs], hdr)
+                n = len(pairs) + 1
+                pa = "%s$%s$2:$%s$%d" % (ls, _col(lc), _col(lc), n)
+                pc = "$%s%d" % (_col(j), head_row + 1)
+                f = "OFFSET(%s$%s$1,MATCH(%s,%s,0),0,MAX(1,COUNTIF(%s,%s)),1)" % (ls, _col(lc + 1), pc, pa, pa, pc)
+                lc += 2
+            dvs.append('<dataValidation type="list" errorStyle="warning" allowBlank="1" showInputMessage="1" showErrorMessage="1" '
+                       'errorTitle="不在選單中" error="此值不在系統選單中，匯入時可能無法辨識。仍要輸入嗎？" sqref="%s"><formula1>%s</formula1></dataValidation>'
+                       % (ref, _xml(f)))
+        dv_xml = '<dataValidations count="%d">%s</dataValidations>' % (len(dvs), "".join(dvs))
+
+        def lcell(ref, v):
+            if isinstance(v, (int, float)):
+                return '<c r="%s"><v>%s</v></c>' % (ref, v)
+            return '<c r="%s" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, _xml(v))
+        list_xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>%s</sheetData></worksheet>') % "".join(
+            '<row r="%d">%s</row>' % (rn, "".join(lcell("%s%d" % (_col(cn), rn), v) for cn, v in sorted(cells)))
+            for rn, cells in sorted(lrows.items()))
+    cols_xml = "".join('<col min="%d" max="%d" width="%d" customWidth="1"/>' % (i + 1, i + 1, max(6, w)) for i, w in enumerate(widths))
+    sheet_xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                 '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                 '<sheetViews><sheetView workbookViewId="0"><pane ySplit="%d" topLeftCell="A%d" activePane="bottomLeft" state="frozen"/>'
+                 '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="16.5"/><cols>%s</cols><sheetData>%s</sheetData>'
+                 '%s%s</worksheet>') % (head_row, head_row + 1, cols_xml, "".join(body),
+                                      '<autoFilter ref="A%d:%s%d"/>' % (head_row, last, max(data_end, head_row)) if columns else "", dv_xml)
+    name = re.sub(r"[\[\]:*?/\\]", "", sheet or "Sheet1")[:31] or "Sheet1"
+    files = {
+        "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                               '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                               '<Default Extension="xml" ContentType="application/xml"/>'
+                               '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                               '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                               '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
+        "_rels/.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                       '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                           'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="%s" sheetId="1" r:id="rId1"/></sheets>'
+                           '<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">\'%s\'!$A$%d:$%s$%d</definedName></definedNames></workbook>'
+                           % (_xml(name), _xml(name).replace("'", "''"), head_row, last, max(data_end, head_row)),
+        "xl/_rels/workbook.xml.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                                      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+                                      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+        "xl/styles.xml": styles,
+        "xl/worksheets/sheet1.xml": sheet_xml,
+    }
+    if list_xml:          # 隱藏的「選單」工作表（放在最後，匯入只讀第一張工作表）
+        files["xl/worksheets/sheet9.xml"] = list_xml
+        files["[Content_Types].xml"] = files["[Content_Types].xml"].replace("</Types>", '<Override PartName="/xl/worksheets/sheet9.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+        files["xl/_rels/workbook.xml.rels"] = files["xl/_rels/workbook.xml.rels"].replace("</Relationships>", '<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet9.xml"/></Relationships>')
+        files["xl/workbook.xml"] = files["xl/workbook.xml"].replace("</sheets>", '<sheet name="選單" sheetId="9" state="hidden" r:id="rId8"/></sheets>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for k, v in files.items():
+            z.writestr(k, v)
+    return buf.getvalue()
+
+
+def build_csv(columns, data, foot=None):
+    """CSV 匯出：UTF-8（含 BOM，Excel 直接開啟中文不亂碼）；金額為不含千分位的數字、百分比為「12.3%」"""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow([c.get("t", "") for c in columns])
+
+    def fv(v, typ):
+        if v is None:
+            return ""
+        if typ == "pct" and isinstance(v, (int, float)) and not isinstance(v, bool):
+            return "%.1f%%" % (v * 100)
+        if typ in ("money", "int") and isinstance(v, float):
+            return int(round(v))
+        return v
+    for row in list(data) + ([foot] if foot else []):
+        w.writerow([fv(row[i] if i < len(row) else None, c.get("type")) for i, c in enumerate(columns)])
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+def add_sheet(xlsx, name, rows):
+    """在既有的 xlsx 加上一張純文字工作表（範本的「填寫說明」）；第一列套用標題樣式"""
+    zin = zipfile.ZipFile(io.BytesIO(xlsx))
+    files = {n: zin.read(n) for n in zin.namelist()}
+    body = "".join('<row r="%d">%s</row>' % (i + 1, "".join(
+        '<c r="%s%d" t="inlineStr" s="%d"><is><t xml:space="preserve">%s</t></is></c>' % (_col(j), i + 1, 1 if i == 0 else 0, _xml(v))
+        for j, v in enumerate(r) if v not in (None, ""))) for i, r in enumerate(rows))
+    widths = [max([_width(r[j]) for r in rows if j < len(r) and r[j]] + [6]) + 2 for j in range(max(len(r) for r in rows))]
+    files["xl/worksheets/sheet2.xml"] = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>%s</cols><sheetData>%s</sheetData></worksheet>' % (
+            "".join('<col min="%d" max="%d" width="%d" customWidth="1"/>' % (j + 1, j + 1, min(w, 70)) for j, w in enumerate(widths)), body)).encode("utf-8")
+    ct = files["[Content_Types].xml"].decode("utf-8")
+    files["[Content_Types].xml"] = ct.replace("</Types>", '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>').encode("utf-8")
+    rl = files["xl/_rels/workbook.xml.rels"].decode("utf-8")
+    files["xl/_rels/workbook.xml.rels"] = rl.replace("</Relationships>", '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>').encode("utf-8")
+    wb = files["xl/workbook.xml"].decode("utf-8")
+    files["xl/workbook.xml"] = wb.replace("</sheets>", '<sheet name="%s" sheetId="2" r:id="rId9"/></sheets>' % _xml(name)).encode("utf-8")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for k, v in files.items():
+            z.writestr(k, v)
+    return buf.getvalue()
+
+
+# 匯入範本：每個欄位（標題, 是否必填, 說明, 範例）；標題與匯入時辨識的欄位名稱一致
+TEMPLATES = {
+    "orders": ("已簽約訂單", [
+        ("專案編號", "必填", "訂單的專案編號；同一編號可有多筆合約", "P2026-001"),
+        ("立案日期", "必填", "西元或民國日期皆可，例：2026/3/15、115/3/15", "2026/03/15"),
+        ("客戶名稱", "", "", "○○大學"),
+        ("專案名稱", "", "", "校園智慧路燈建置"),
+        ("訂單類型", "", "需為選單管理中的訂單類型", ""),
+        ("應用領域", "", "需為該年度的應用領域；也可寫「應用領域／第2階」", "智慧園區"),
+        ("第2階", "", "可省略", "路燈"),
+        ("總金額(未稅)", "必填", "數字，可含千分位", "1,200,000"),
+        ("業務", "", "人員管理中的姓名", ""),
+        ("備註", "", "", "")]),
+    "opps": ("機會案源", [
+        ("客戶名稱", "必填", "客戶、專案內容、預估金額至少填一項", "○○科技"),
+        ("專案內容", "", "", "智慧杆 PoC"),
+        ("訂單類型", "", "", ""),
+        ("應用領域", "", "需為該年度的應用領域；也可寫「應用領域／第2階」", "智慧園區"),
+        ("第2階", "", "可省略", "智慧杆"),
+        ("負責人", "", "人員管理中的姓名", ""),
+        ("預估金額(未稅)", "", "0 以上的整數，可含千分位，不可有小數", "500,000"),
+        ("預計簽約時間", "", "年月，例：2026/06、115/6", "2026/06"),
+        ("成案機率", "", "填 0～100 或 80%；系統依「成案機率等級」自動帶入洽談進度", "80%"),
+        ("案源狀態", "", "進行中／未成案（空白＝進行中）", "進行中"),
+        ("案件狀態", "", "管理後台「選單管理 → 案件狀態」的項目；空白＝預設值", ""),
+        ("案件類型", "", "管理後台「選單管理 → 案件類型」中該應用領域的項目", ""),
+        ("案場位置", "", "縣市，例：臺北市（「台」會自動轉為「臺」）", "臺北市"),
+        ("轉訂單", "", "已轉訂單／空白（已轉訂單＝已是已簽約訂單，不計入已簽約、預計簽約與洽談中）", ""),
+        ("主標單位", "", "", ""),
+        ("是否為關係企業", "", "是／否", "否"),
+        ("關係企業名稱", "", "", ""),
+        ("目前狀態內容說明", "", "", ""),
+        ("備註", "", "", "")]),
+    "payments": ("收款明細", [
+        ("專案編號", "必填", "需為已存在的訂單專案編號", "P2026-001"),
+        ("收款日期", "必填", "西元或民國日期", "2026/04/30"),
+        ("收款金額", "必填", "數字", "600,000"),
+        ("發票號碼", "", "", "AB12345678"),
+        ("備註", "", "", "")]),
+    "targets": ("目標", [
+        ("年度", "必填", "西元或民國年", "2027"),
+        ("月份", "必填", "1～12，或填「全年」平均分配到 12 個月（尾差放 12 月）", "全年"),
+        ("應用領域", "", "空白或「全公司」＝公司總目標；建議填各應用領域，全公司目標會自動加總", "智慧園區"),
+        ("第2階", "", "可省略；須已在該年度應用領域設定建立", "路燈"),
+        ("簽約目標", "", "元；標題改成「簽約目標(千元)」時自動乘以 1,000；空白＝不變更", "12,000,000"),
+        ("營收目標", "", "同上", "6,000,000")]),
+    "staff": ("人員資料", [
+        ("中文姓名", "必填", "已存在的姓名會更新資料", "王小明"),
+        ("英文姓名", "", "", "Ming Wang"),
+        ("所屬部門", "", "", "業務處"),
+        ("職稱", "", "", "經理"),
+        ("直屬主管", "", "", ""),
+        ("角色", "", "多個角色以「、」或「,」分隔；需為選單管理中的人員角色", "業務"),
+        ("公司信箱", "", "", "ming@example.com"),
+        ("電話", "", "", ""),
+        ("手機", "", "", ""),
+        ("狀態", "", "在職／離職（空白＝在職）", "在職"),
+        ("備註", "", "", "")]),
+}
+
+
+def live_tree(c):
+    """下拉選單用的應用領域樹：第2階只列仍在任一年度設定中、或仍有資料使用者（與前端 liveSubs 相同）"""
+    tree = domain_tree(c)
+    if not c.execute("SELECT 1 FROM domain_year_meta").fetchone():
+        return tree
+    ok = {(r[0], r[1]) for r in c.execute("SELECT domain, sub FROM domain_year_items WHERE sub<>''")}
+    for t, _ in SUB_TABLES:
+        ok |= {(r[0], r[1]) for r in c.execute("SELECT DISTINCT domain, sub_domain FROM %s WHERE COALESCE(sub_domain,'')<>''" % t)}
+    return {d: [s for s in subs if (d, s) in ok] for d, subs in tree.items()}
+
+
+def menu_lists(c):
+    """匯入範本與目標匯出的下拉選單來源（依欄位標題）"""
+    opt = {}
+    for r in c.execute("SELECT category, value FROM options ORDER BY category, sort"):
+        opt.setdefault(r["category"], []).append(r["value"])
+    tree = live_tree(c)
+    staff = [r[0] for r in c.execute("SELECT name_zh FROM staff WHERE COALESCE(status,'active')<>'left' ORDER BY id")]
+    lv = prob_levels(c)
+    sub = {"dep": "應用領域", "map": tree}
+    L = {
+        "訂單類型": opt.get("order_type"), "應用領域": list(tree), "第2階": sub,
+        "業務": staff, "負責人": staff, "直屬主管": staff,
+        "成案機率": [x["pct"] for x in lv],
+        "案源狀態": ["進行中", "未成案"], "案件狀態": opt.get("case_status"),
+        "案件類型": {"dep": "應用領域", "map": case_type_tree(c)},
+        "案場位置": opt.get("site_location"), "主標單位": opt.get("lead_unit"),
+        "轉訂單": ["未轉訂單", CONV_DONE], "是否為關係企業": ["是", "否"],
+        "角色": opt.get("staff_role"), "狀態": ["在職", "離職"],
+        "所屬部門": [r[0] for r in c.execute("SELECT DISTINCT dept FROM staff WHERE COALESCE(dept,'')<>'' ORDER BY dept")],
+        "專案編號": [r[0] for r in c.execute("SELECT DISTINCT project_no FROM orders WHERE COALESCE(project_no,'')<>'' ORDER BY open_date DESC LIMIT 3000")],
+        "月份": list(range(1, 13)) + ["全年"],
+    }
+    return L
+
+
+def with_lists(cols, L, skip=()):
+    """依標題替欄位加上下拉選單（dep 依同表欄位標題找上層欄）"""
+    idx = {c["t"]: i for i, c in enumerate(cols)}
+    for c in cols:
+        v = L.get(c["t"])
+        if not v or c["t"] in skip:
+            continue
+        if isinstance(v, dict):
+            c["dep"] = {"col": idx.get(v["dep"], -1), "map": v["map"]}
+        else:
+            c["opts"] = v
+    return cols
+
+
+def read_table(data):
+    """匯入檔：.xlsx 或 .csv（UTF-8／Big5）皆可；回傳與 read_xlsx 相同的列陣列"""
+    if not data:
+        raise ApiError("檔案是空的")
+    if data[:2] == b"PK":
+        return read_xlsx(data)
+    if b"\x00" in data[:2048]:
+        raise ApiError("請上傳 .xlsx 或 .csv 格式的檔案（不支援舊版 .xls）")
+    for enc in ("utf-8-sig", "cp950"):
+        try:
+            text = data.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise ApiError("無法辨識 CSV 編碼，請另存為「CSV UTF-8」或改用 .xlsx")
+    sample = text[:4096]
+    delim = "\t" if sample.count("\t") > sample.count(",") else ","
+    out = []
+    for r in csv.reader(io.StringIO(text), delimiter=delim):
+        row = []
+        for x in r:
+            x = x.strip()
+            if not x:
+                row.append(None)
+                continue
+            y = x.replace(",", "")
+            if re.fullmatch(r"-?\d+(\.\d+)?", y) and not (len(y) > 1 and y[0] == "0" and "." not in y):
+                f = float(y)
+                row.append(int(f) if f.is_integer() else f)
+            else:
+                row.append(x)
+        if any(v is not None for v in row):
+            out.append(row)
+    return out
+
+
+def send_file_bytes(handler, b, fmt):
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/csv; charset=utf-8" if fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    handler.send_header("Content-Length", str(len(b)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    handler.wfile.write(b)
+
+
+# ================================================================ 資料清理
+def num(v):
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).replace(",", "").replace("%", "").strip()
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def txt(v):
+    return (str(v).strip() if v is not None else "") or None
+
+
+def yes(v):
+    return 1 if str(v or "").strip().lower() in ("1", "是", "y", "yes", "true", "v", "✓", "有") else 0
+
+
+def clean_order(d):
+    o = {k: d.get(k) for k in ORDER_FIELDS}
+    o["amount"] = num(o["amount"]) or 0
+    o["collect_rate"] = num(o["collect_rate"])
+    o["collected"] = num(o["collected"])
+    if o["collect_rate"] is not None and o["collect_rate"] > 1:
+        o["collect_rate"] = o["collect_rate"] / 100
+    if o["collected"] is None:
+        o["collected"] = round(o["amount"] * o["collect_rate"]) if o["collect_rate"] is not None else 0
+    for k in ("order_type", "domain", "sub_domain", "open_date", "project_no", "customer", "project_name", "sales", "note"):
+        o[k] = txt(o[k])
+    return o
+
+
+def int_amount(v, label):
+    """金額須為 0 以上的整數（可含千分位）；空白＝0。"""
+    if v is None or v == "":
+        return 0
+    if isinstance(v, bool):
+        raise ApiError("%s 必須是整數數字" % label)
+    if isinstance(v, (int, float)):
+        f = float(v)
+    else:
+        s = str(v).replace(",", "").replace("，", "").strip()
+        if s == "":
+            return 0
+        if not re.fullmatch(r"[+-]?\d+(\.\d+)?", s):
+            raise ApiError("%s 必須是整數數字（目前為「%s」）" % (label, v))
+        f = float(s)
+    if f != int(f):
+        raise ApiError("%s 必須是整數，不可有小數（目前為 %s）" % (label, v))
+    if f < 0:
+        raise ApiError("%s 不可為負數" % label)
+    return int(f)
+
+
+def clean_opp(d):
+    o = {k: d.get(k) for k in OPP_FIELDS}
+    o["est_amount"] = int_amount(o["est_amount"], "預估金額（未稅）")
+    o["est_amount_tax"] = round(o["est_amount"] * 1.05)      # 含稅一律由未稅 × 1.05 自動計算，不接受手動輸入
+    p = num(o["probability"])
+    if p is not None and p > 1:
+        p = p / 100
+    o["probability"] = p
+    o["affiliate"] = 1 if o["affiliate"] in (1, True) else yes(o["affiliate"])
+    for k in ("order_type", "domain", "sub_domain", "owner", "customer", "content", "expected_month",
+              "stage", "status_note", "lead_unit", "affiliate_name", "note", "case_status", "site_location", "case_type"):
+        o[k] = txt(o[k])
+    if not o["affiliate"]:
+        o["affiliate_name"] = None
+    o["status"] = opp_status(o["status"])
+    o["site_location"] = site_norm(o["site_location"])
+    o["conv_status"] = conv_norm(o.get("conv_status"))
+    return o
+
+
+CONV_DONE = "已轉訂單"
+
+
+def conv_norm(v):
+    """轉訂單：「已轉訂單」或空白（未轉訂單）；匯入可寫 是／已轉／Y"""
+    v = txt(v)
+    if not v or "未" in v or v in ("否", "N", "n", "0"):
+        return None
+    return CONV_DONE if ("已轉" in v or v in ("是", "Y", "y", "1", "轉訂單")) else None
+
+
+def opp_def(c, o):
+    """案件狀態空白時帶入管理後台設定的預設值。"""
+    if not o.get("case_status"):
+        o["case_status"] = case_status_default(c) or None
+    return o
+
+
+OPP_STATUSES = ("進行中", "未成案")
+
+
+def opp_status(v):
+    """案源狀態：進行中／未成案（未成案不列入預計簽約與機會案源金額）"""
+    v = txt(v)
+    if v and any(k in v for k in ("未成案", "失敗", "流標", "未得標", "取消", "放棄", "lost", "Lost", "LOST")):
+        return "未成案"
+    return "進行中"
+
+
+def clean_log(d):
+    dt = txt(d.get("log_date")) or today_str()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", dt):
+        raise ApiError("日期格式錯誤")
+    content = txt(d.get("content"))
+    if not content:
+        raise ApiError("請填寫處理進度內容")
+    if len(content) > 2000 or len(txt(d.get("next_action")) or "") > 1000:
+        raise ApiError("內容過長")
+    return {"log_date": dt, "content": content, "next_action": txt(d.get("next_action"))}
+
+
+def clean_payment(d):
+    o = {k: d.get(k) for k in PAY_FIELDS}
+    try:
+        o["order_id"] = int(o["order_id"])
+    except (TypeError, ValueError):
+        raise ApiError("請選擇對應的訂單")
+    o["amount"] = num(o["amount"])
+    if not o["amount"]:
+        raise ApiError("收款金額為必填，且不可為 0（折讓、退款可填負數）")
+    o["pay_date"] = excel_date(o["pay_date"])
+    if not o["pay_date"]:
+        raise ApiError("收款日期為必填")
+    o["invoice_no"] = txt(o["invoice_no"])
+    o["note"] = txt(o["note"])
+    return o
+
+
+def sync_collected(c, order_id=None):
+    where, args = ("WHERE id=?", (order_id,)) if order_id else ("", ())
+    c.execute("""UPDATE orders SET
+        collected = (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.order_id = orders.id),
+        collect_rate = CASE WHEN amount > 0 THEN
+            (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.order_id = orders.id) / amount END
+        %s""" % where, args)
+
+
+def check_order(c, o, rid=None):
+    if not o["project_no"]:
+        raise ApiError("專案編號為必填")
+    if not o["open_date"]:
+        raise ApiError("立案日期為必填")
+    # 同一專案（合約）可有多筆訂單，專案編號允許重複；只擋「內容完全相同」的重複資料
+    if same_order(c, o, rid):
+        raise ApiError("已有一筆專案編號、客戶、專案名稱、立案日期、金額完全相同的訂單，請確認是否重複輸入")
+
+
+def same_order(c, o, rid=None):
+    return c.execute("""SELECT id FROM orders WHERE COALESCE(project_no,'')=? AND COALESCE(customer,'')=?
+                        AND COALESCE(project_name,'')=? AND open_date=? AND amount=? AND id<>?""",
+                     (o["project_no"] or "", o["customer"] or "", o["project_name"] or "", o["open_date"],
+                      o["amount"] or 0, rid or -1)).fetchone()
+
+
+def insert(c, table, fields, o, extra=None):
+    extra = extra or {}
+    keys = fields + list(extra) + ["created_at", "updated_at"]
+    vals = [o[k] for k in fields] + list(extra.values()) + [now(), now()]
+    return c.execute("INSERT INTO %s(%s) VALUES(%s)" % (table, ",".join(keys), ",".join("?" * len(keys))), vals).lastrowid
+
+
+def update(c, table, fields, o, rid):
+    c.execute("UPDATE %s SET %s, updated_at=? WHERE id=?" % (table, ",".join(k + "=?" for k in fields)),
+              [o[k] for k in fields] + [now(), rid])
+
+
+
+# ================================================================ 批次設定
+BATCH_CFG = {
+    "orders": {"table": "orders", "page": "orders", "name": "訂單", "date": "open_date",
+               "fields": ["order_type", "domain", "sub_domain", "sales"]},
+    "payments": {"table": "payments", "page": "payments", "name": "收款", "date": None,
+                 "fields": ["pay_date", "note"]},
+    "opportunities": {"table": "opportunities", "page": "opps", "name": "機會案源", "date": "expected_month",
+                      "fields": ["order_type", "domain", "sub_domain", "case_type", "site_location", "affiliate", "affiliate_name",
+                                 "expected_month", "probability", "status", "conv_status", "case_status", "owner", "lead_unit"]},
+}
+BATCH_LABELS = {"order_type": "訂單類型", "domain": "應用領域", "sub_domain": "第2階", "sales": "業務", "pay_date": "收款日期",
+                "note": "備註", "case_type": "案件類型", "site_location": "案場位置", "affiliate": "關係企業",
+                "affiliate_name": "關係企業名稱", "expected_month": "預計簽約時間", "probability": "成案機率", "status": "案源狀態",
+                "conv_status": "轉訂單", "case_status": "案件狀態", "owner": "負責人", "lead_unit": "主標單位"}
+# 衝突／異常：代碼 → (標題, 說明, 可選處理方式)；未指定處理方式時一律略過
+BATCH_ISSUES = {
+    "dom_year": ("應用領域不在該年度的設定中", "依資料所屬年度（訂單看立案日期、案源看預計簽約時間），所設定的應用領域不在管理後台該年度的應用領域清單內。",
+                 [("apply", "仍套用（統計時列為「未列入年度」）"), ("skip", "略過這些筆")]),
+    "sub_mismatch": ("第2階不屬於該應用領域", "這些資料原本（或設定）的第2階，不在新的應用領域（該年度）的第2階清單中。",
+                     [("clear", "清除第2階後套用"), ("apply", "仍保留原第2階"), ("skip", "略過這些筆")]),
+    "case_mismatch": ("案件類型不屬於該應用領域", "這些資料的案件類型，不在新應用領域的案件類型清單中。",
+                      [("clear", "清除案件類型後套用"), ("apply", "仍保留原案件類型"), ("skip", "略過這些筆")]),
+    "staff_unknown": ("人員不在人員資料或已離職", "設定的人員不在「人員管理」的在職名單中。",
+                      [("apply", "仍套用"), ("skip", "略過這些筆")]),
+    "done_level": ("成案機率為「已成案標註」等級", "此等級的案源只做標註、不計入任何統計；實際成案需另建已簽約訂單（批次設定不會自動建立訂單）。",
+                   [("apply", "仍套用"), ("skip", "略過這些筆")]),
+    "conv_locked": ("由系統轉入訂單的案源不可改為未轉訂單", "這些案源是用「轉為已簽約訂單」建立的訂單，訂單仍存在時固定為已轉訂單。",
+                    [("keep", "轉訂單維持「已轉訂單」，其他欄位照常更新"), ("skip", "略過這些筆")]),
+    "pay_before_open": ("收款日期早於訂單立案日期", "設定的收款日期早於所屬訂單的立案日期。",
+                        [("apply", "仍套用"), ("skip", "略過這些筆")]),
+}
+
+
+def batch_label(res, r):
+    if res == "orders":
+        return "%s｜%s" % (r["project_no"] or "—", r["customer"] or "")
+    if res == "payments":
+        return "%s｜%s｜%s" % (r["pay_date"] or "—", r["project_no"] or "—", r["customer"] or "")
+    return "%s｜%s" % (r["customer"] or "—", (r["content"] or "")[:30])
+
+
+def batch_val_text(k, v):
+    if v in (None, ""):
+        return "（空白）"
+    if k == "affiliate":
+        return "是" if v else "否"
+    if k == "probability":
+        return "%d%%" % round(float(v) * 100)
+    return str(v)
+
+
+def batch_run(c, user, scope, res, body, need_page):
+    """批次設定：dry=True 只檢查並回傳衝突；否則依 resolve 處理衝突後寫入（同一交易）"""
+    cfg = BATCH_CFG.get(res)
+    if not cfg:
+        raise ApiError("not found", 404)
+    need_page(cfg["page"], "edit")
+    ids = body.get("ids") or []
+    if not isinstance(ids, list) or not ids:
+        raise ApiError("請先勾選要批次設定的資料")
+    if len(ids) > 5000:
+        raise ApiError("一次最多 5,000 筆")
+    sv = body.get("set") or {}
+    if not isinstance(sv, dict) or not sv:
+        raise ApiError("請至少勾選一個要設定的欄位")
+    bad = [k for k in sv if k not in cfg["fields"]]
+    if bad:
+        raise ApiError("不可批次設定的欄位：%s" % "、".join(bad))
+    dry, resolve = bool(body.get("dry")), body.get("resolve") or {}
+    staff_ok = {r[0] for r in c.execute("SELECT name_zh FROM staff WHERE status!='left'")}
+    ct_tree, all_tree = case_type_tree(c), domain_tree(c)
+    out = {"total": len(ids), "change": 0, "unchanged": 0, "errors": [], "issues": {}, "updated": 0, "skipped": 0}
+    dom_keys = {"domain", "sub_domain", cfg["date"]} & set(sv)
+    for rid in ids:
+        try:
+            rid = int(rid)
+        except (TypeError, ValueError):
+            continue
+        if res == "payments":
+            r = c.execute("""SELECT p.*, o.project_no, o.customer, o.domain, o.sub_domain, o.open_date
+                             FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.id=?""", (rid,)).fetchone()
+        else:
+            r = c.execute("SELECT * FROM %s WHERE id=?" % cfg["table"], (rid,)).fetchone()
+        if not r:
+            out["errors"].append({"id": rid, "label": "#%d" % rid, "msg": "資料已不存在"})
+            continue
+        r, lbl = dict(r), batch_label(res, r)
+        try:
+            need_dom(scope, r["domain"], "edit", c, r["sub_domain"], r["open_date"] if res != "opportunities" else r["expected_month"])
+            new = dict(r)
+            new.update(sv)
+            if res == "orders":
+                o = fix_dom(c, clean_order(new))
+                fields = EDIT_FIELDS
+            elif res == "payments":
+                o = clean_payment(new)
+                fields = PAY_FIELDS
+            else:
+                o = fix_dom(c, clean_opp(new))
+                if "probability" in sv:                       # 洽談進度＝成案機率等級名稱
+                    lv = level_of(c, o["probability"]) if o["probability"] is not None else None
+                    o["stage"] = level_label(lv) if lv else None
+                fields = OPP_FIELDS
+        except ApiError as e:
+            out["errors"].append({"id": rid, "label": lbl, "msg": e.msg if hasattr(e, "msg") else str(e)})
+            continue
+        if all((o.get(k) or None) == (r.get(k) or None) for k in fields):
+            out["unchanged"] += 1
+            continue
+        found = []                                            # 本筆的衝突代碼
+        if res != "payments" and dom_keys:
+            y = year_of(o[cfg["date"]])
+            tree = domain_tree_year(c, y)
+            if o["domain"] and o["domain"] not in tree:
+                found.append(("dom_year", "%s 年度未設定「%s」" % (y, o["domain"])))
+            subs = tree.get(o["domain"]) if o["domain"] in tree else all_tree.get(o["domain"], [])
+            if o["sub_domain"] and o["sub_domain"] not in (subs or []):
+                found.append(("sub_mismatch", "第2階「%s」不在「%s」（%s 年度）底下" % (o["sub_domain"], o["domain"] or "未填", y)))
+        if res == "opportunities":
+            if ({"domain", "case_type"} & set(sv)) and o["case_type"] and o["case_type"] not in ct_tree.get(o["domain"], []):
+                found.append(("case_mismatch", "案件類型「%s」不在「%s」的清單中" % (o["case_type"], o["domain"] or "未填")))
+            if "probability" in sv and o["probability"] is not None and not r["converted_order_id"] and o["conv_status"] != CONV_DONE:
+                lv = level_of(c, o["probability"])
+                if lv and lv["mode"] == "done":
+                    found.append(("done_level", "成案機率 %s" % level_label(lv)))
+            if "conv_status" in sv and r["converted_order_id"] and o["conv_status"] != CONV_DONE:
+                found.append(("conv_locked", "已由系統轉為訂單"))
+        for k in ("owner", "sales"):
+            if k in sv and o.get(k) and o[k] not in staff_ok:
+                found.append(("staff_unknown", "%s「%s」" % (BATCH_LABELS[k], o[k])))
+        if res == "payments" and "pay_date" in sv and r["open_date"] and o["pay_date"] and o["pay_date"] < r["open_date"]:
+            found.append(("pay_before_open", "收款 %s／立案 %s" % (o["pay_date"], r["open_date"])))
+        skip = False
+        for code, msg in found:
+            g = out["issues"].setdefault(code, {"code": code, "title": BATCH_ISSUES[code][0], "desc": BATCH_ISSUES[code][1],
+                                                "options": [{"k": a, "t": t} for a, t in BATCH_ISSUES[code][2]], "items": []})
+            g["items"].append({"id": rid, "label": lbl, "msg": msg})
+            act = resolve.get(code, "skip")
+            if act == "skip" or act not in [a for a, _ in BATCH_ISSUES[code][2]]:
+                skip = True
+            elif act == "clear":
+                o["sub_domain" if code == "sub_mismatch" else "case_type"] = None
+            elif act == "keep":
+                o["conv_status"] = CONV_DONE
+        if res != "payments":
+            try:
+                need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o[cfg["date"]])
+                if res == "orders":
+                    check_order(c, o, rid)
+            except ApiError as e:
+                out["errors"].append({"id": rid, "label": lbl, "msg": e.msg if hasattr(e, "msg") else str(e)})
+                continue
+        out["change"] += 1
+        if dry:
+            continue
+        if skip:
+            out["skipped"] += 1
+            continue
+        if res == "opportunities" and r["converted_order_id"]:
+            o["conv_status"] = CONV_DONE
+        update(c, cfg["table"], fields, o, rid)
+        out["updated"] += 1
+        diff = "；".join("%s：%s → %s" % (BATCH_LABELS.get(k, k), batch_val_text(k, r.get(k)), batch_val_text(k, o.get(k)))
+                        for k in fields if (o.get(k) or None) != (r.get(k) or None) and k in BATCH_LABELS)
+        audit(c, user, "批次修改" + cfg["name"], lbl, diff)
+    out["issues"] = list(out["issues"].values())
+    if not dry:
+        audit(c, user, "批次設定", cfg["name"], "設定：%s；勾選 %d 筆，更新 %d 筆，略過 %d 筆，未變動 %d 筆，無法處理 %d 筆" % (
+            "、".join("%s＝%s" % (BATCH_LABELS.get(k, k), batch_val_text(k, v)) for k, v in sv.items()),
+            out["total"], out["updated"], out["skipped"], out["unchanged"], len(out["errors"])))
+    return out
+
+
+# ================================================================ 管理後台異動影響清單
+# 管理後台的設定異動（選單、應用領域年度設定、案件類型、成案機率等級、人員）若會改到既有訂單／案源，
+# 前端先以 X-Impact: preview 試跑（同一交易執行後比對差異再還原），列出受影響資料；正式執行時可指定逐筆保留原值。
+IMPACT_TABLES = {"orders": "已簽約訂單", "opportunities": "機會案源"}
+IMPACT_LABELS = dict(BATCH_LABELS, stage="洽談進度", project_no="專案編號", customer="客戶", project_name="專案名稱",
+                     open_date="立案日期", content="專案內容", status_note="目前狀態內容說明")
+
+
+def impact_snap(c):
+    out = {t: {r["id"]: dict(r) for r in c.execute("SELECT * FROM %s" % t)} for t in IMPACT_TABLES}
+    out["_targets"] = set(tuple(r) for r in c.execute("SELECT * FROM domain_targets"))
+    return out
+
+
+def impact_label(t, r):
+    if t == "orders":
+        return "%s｜%s｜%s" % (r.get("project_no") or "—", r.get("customer") or "", r.get("project_name") or "")
+    return "%s｜%s" % (r.get("customer") or "—", (r.get("content") or "")[:40])
+
+
+def impact_diff(before, after):
+    rows = []
+    for t in IMPACT_TABLES:
+        for rid, a in after[t].items():
+            b = before[t].get(rid)
+            if not b:
+                continue
+            ch = [{"col": k, "label": IMPACT_LABELS.get(k, k), "old": b[k], "new": a[k]}
+                  for k in a if k not in ("updated_at",) and (a[k] or None) != (b.get(k) or None)]
+            if ch:
+                rows.append({"table": t, "table_name": IMPACT_TABLES[t], "id": rid, "label": impact_label(t, b), "changes": ch})
+    tg = len(before["_targets"] - after["_targets"]) + len(after["_targets"] - before["_targets"])
+    return rows, tg
+
+# ================================================================ xlsx 讀取（內建模組）
+NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+RNS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def col_index(ref):
+    n = 0
+    for ch in re.match(r"[A-Z]+", ref).group(0):
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def read_xlsx(data, sheet=0):
+    z = zipfile.ZipFile(io.BytesIO(data))
+    shared = []
+    if "xl/sharedStrings.xml" in z.namelist():
+        for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", NS):
+            shared.append("".join(t.text or "" for t in si.iter("{%s}t" % NS["m"])))
+    shs = ET.fromstring(z.read("xl/workbook.xml")).findall("m:sheets/m:sheet", NS)
+    rid = shs[min(max(int(sheet or 0), 0), len(shs) - 1)].get(RNS)
+    target = next(r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels")) if r.get("Id") == rid)
+    path = target.lstrip("/") if target.startswith("/") else "xl/" + target
+    out = []
+    for row in ET.fromstring(z.read(path)).iter("{%s}row" % NS["m"]):
+        vals = {}
+        for cell in row.findall("m:c", NS):
+            t, v = cell.get("t"), cell.find("m:v", NS)
+            if t == "s" and v is not None:
+                val = shared[int(v.text)]
+            elif t == "inlineStr":
+                val = "".join(x.text or "" for x in cell.iter("{%s}t" % NS["m"]))
+            elif v is not None:
+                val = v.text
+                if t not in ("str", "e", "b"):
+                    try:
+                        f = float(val)
+                        val = int(f) if f.is_integer() else f
+                    except ValueError:
+                        pass
+            else:
+                val = None
+            vals[col_index(cell.get("r"))] = val
+        if vals:
+            out.append([vals.get(i) for i in range(max(vals) + 1)])
+    return out
+
+
+def excel_date(v):
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)):
+        return (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(v))).isoformat()
+    s = str(v).strip()
+    m = re.match(r"(\d{2,4})[/\-.年](\d{1,2})[/\-.月](\d{1,2})", s)
+    if m:
+        y = int(m.group(1))
+        y = y + 1911 if y < 1911 else y
+        return "%04d-%02d-%02d" % (y, int(m.group(2)), int(m.group(3)))
+    return s
+
+
+def to_month(v):
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)) and v > 1000:
+        d = datetime.date(1899, 12, 30) + datetime.timedelta(days=int(v))
+        return "%04d-%02d" % (d.year, d.month)
+    m = re.match(r"(\d{2,4})\D+(\d{1,2})", re.sub(r"\s", "", str(v)))
+    if m:
+        y = int(m.group(1))
+        y = y + 1911 if y < 1911 else y
+        return "%04d-%02d" % (y, int(m.group(2)))
+    return None
+
+
+def norm(h):
+    return re.sub(r"\s|\(|\)|（|）", "", str(h or ""))
+
+
+SUB_HEADS = {"第2階": "sub_domain", "應用領域第2階": "sub_domain", "第二階": "sub_domain", "應用領域第二階": "sub_domain",
+             "子領域": "sub_domain", "細項": "sub_domain"}
+ORDER_MAP = {**SUB_HEADS, "訂單類型": "order_type", "應用領域": "domain", "立案日期": "open_date", "專案編號": "project_no",
+             "客戶名稱": "customer", "客戶": "customer", "專案名稱": "project_name", "總金額未稅": "amount",
+             "收款達成率": "collect_rate", "收款金額": "collected", "業務": "sales", "備註": "note"}
+OPP_MAP = {**SUB_HEADS, "訂單類型": "order_type", "應用領域": "domain", "負責人": "owner", "客戶": "customer",
+           "客戶名稱": "customer", "專案內容或名稱": "content", "專案內容": "content", "專案名稱": "content",
+           "預估金額未稅": "est_amount", "預估金額含稅": "est_amount_tax", "預計簽約時間": "expected_month",
+           "成案機率": "probability", "洽談進度": "stage", "進度比例": "stage_ratio",
+           "目前狀態內容說明": "status_note", "主標單位": "lead_unit", "備註": "note",
+           "關係企業": "affiliate", "是否為關係企業": "affiliate", "關係企業相關": "affiliate",
+           "關係企業名稱": "affiliate_name", "案源狀態": "status", "狀態": "status", "案件狀態": "case_status",
+           "案件類型": "case_type", "案場位置": "site_location", "案場縣市": "site_location", "縣市": "site_location",
+           "轉訂單": "conv_status", "是否已轉訂單": "conv_status"}
+STAFF_FIELDS = ["name_zh", "name_en", "dept", "title", "manager", "roles", "email", "phone", "mobile", "status", "note"]
+STAFF_MAP = {"中文姓名": "name_zh", "姓名": "name_zh", "英文姓名": "name_en", "英文名": "name_en", "英文名稱": "name_en",
+             "所屬部門": "dept", "部門": "dept", "職稱": "title", "直屬主管": "manager", "主管": "manager", "角色": "roles",
+             "Email": "email", "email": "email", "電子郵件": "email", "公司信箱": "email", "電話": "phone", "電話／分機": "phone",
+             "分機": "ext", "手機": "mobile", "狀態": "status", "備註": "note"}
+STAFF_USES = [("orders", "sales", "已簽約訂單（業務）"), ("opportunities", "owner", "機會案源（負責人）")]
+
+
+def staff_text(o):
+    return "英文姓名：%s；部門：%s；職稱：%s；直屬主管：%s；角色：%s；狀態：%s" % (
+        o["name_en"] or "—", o["dept"] or "—", o["title"] or "—", o["manager"] or "—", "、".join(json.loads(o["roles"])) or "—",
+        "離職" if o["status"] == "left" else "在職")
+
+
+def clean_staff(c, d):
+    o = {k: d.get(k) for k in STAFF_FIELDS}
+    for k in ("name_zh", "name_en", "dept", "title", "manager", "email", "phone", "mobile", "note"):
+        o[k] = txt(o[k])
+    if o["name_en"]:
+        o["name_en"] = unicodedata.normalize("NFKC", o["name_en"])      # 全形英數轉半形
+    if o["email"]:
+        o["email"] = o["email"].lower()
+    if d.get("ext") not in (None, ""):                                  # 匯入時「電話」＋「分機」合併
+        ext = str(d["ext"]).strip().lstrip("#")
+        o["phone"] = "%s #%s" % (o["phone"], ext) if o["phone"] else "#" + ext
+    if not o["name_zh"] or len(o["name_zh"]) > 30:
+        raise ApiError("中文姓名必填，且不超過 30 字")
+    roles = o["roles"]
+    if isinstance(roles, str):
+        roles = [x for x in re.split(r"[、,，/／;；\s]+", roles) if x]
+    allowed = [r["value"] for r in c.execute("SELECT value FROM options WHERE category='staff_role' ORDER BY sort")]
+    bad = [x for x in roles or [] if x not in allowed]
+    if bad:
+        raise ApiError("角色「%s」不在人員角色選單中" % "、".join(bad))
+    o["roles"] = json.dumps([x for x in allowed if x in (roles or [])], ensure_ascii=False)
+    st = (o["status"] or "active")
+    o["status"] = "left" if st in ("left", "離職", "停用") else "active"
+    if o["email"] and not EMAIL_RE.match(o["email"]):
+        raise ApiError("Email 格式不正確")
+    return o
+
+
+PAY_MAP = {"客戶名稱": "customer", "客戶": "customer", "專案名稱": "project_name", "專案編號": "project_no", "收款日期": "pay_date", "日期": "pay_date", "收款金額": "amount",
+           "金額": "amount", "發票號碼": "invoice_no", "發票": "invoice_no", "備註": "note"}
+
+
+TARGET_DOMAIN_ALIASES = {"機電與樓宇智慧化": "智慧樓宇與機電", "研發處科專案": "科專與平台應用", "科專": "科專與平台應用"}
+
+
+def import_targets(c, data, add_subs=False):
+    """目標匯入：欄位 年度、月份（1-12 或「全年」）、應用領域（空白或「全公司」＝公司總目標）、第2階（可省略）、簽約目標、營收目標。
+    標題含「千元」時自動乘以 1,000；儲存格空白表示不變更；「全年」會平均分配到 12 個月（尾差放 12 月）。"""
+    table = read_table(data)
+    hdr_row = next((i for i, r in enumerate(table) if any(norm(h) in ("年度", "月份") for h in r)), None)
+    if hdr_row is None:
+        raise ApiError("找不到標題列（需含「年度」「月份」「應用領域」「簽約目標」「營收目標」）")
+    heads = [norm(h) for h in table[hdr_row]]
+    idx, scale = {}, {}
+    for i, h in enumerate(heads):
+        for key, names in (("sub", tuple(SUB_HEADS)), ("year", ("年度", "年")), ("month", ("月份", "月")),
+                           ("domain", ("應用領域", "領域")), ("sign", ("簽約目標",)), ("rev", ("營收目標",))):
+            if any(h == n or h.startswith(n) for n in names):
+                if key not in idx:
+                    idx[key] = i
+                    scale[key] = 1000 if "千" in h else (10000 if "萬" in h else 1)
+                break
+    if "year" not in idx or "month" not in idx or not ({"sign", "rev"} & set(idx)):
+        raise ApiError("欄位不足：需有「年度」「月份」，以及「簽約目標」或「營收目標」")
+    tree = domain_tree(c)
+    cells, errors, years, missing, added = 0, [], set(), {}, []
+    for ln, r in enumerate(table[hdr_row + 1:], start=hdr_row + 2):
+        g = lambda k: r[idx[k]] if k in idx and idx[k] < len(r) else None  # noqa: E731
+        if all(g(k) in (None, "") for k in idx):
+            continue
+        try:
+            y = int(num(g("year")))
+            y = y + 1911 if y < 1911 else y
+        except (TypeError, ValueError):
+            errors.append("第 %d 列：年度不正確" % ln)
+            continue
+        mv = str(g("month") or "").strip().replace("月", "")
+        months = list(range(1, 13)) if mv in ("全年", "年度", "") else ([int(num(mv))] if num(mv) and 1 <= num(mv) <= 12 else [])
+        if not months:
+            errors.append("第 %d 列：月份需為 1～12 或「全年」" % ln)
+            continue
+        dom = txt(g("domain"))
+        dom = TARGET_DOMAIN_ALIASES.get(dom, dom)
+        sub = None
+        if dom in (None, "全公司", "公司", "合計", "累積金額"):
+            dom = None
+        else:
+            dom, sub = split_dom(c, dom, g("sub"))
+            ty = domain_tree_year(c, y)
+            if dom in tree and dom not in ty:
+                errors.append("第 %d 列：「%s」未列入 %s 年度的應用領域，請先到管理後台 → 選單管理 → 年度應用領域設定啟用" % (ln, dom, y))
+                continue
+            if dom not in tree:
+                errors.append("第 %d 列：應用領域「%s」不在選單中" % (ln, dom))
+                continue
+            if sub and sub not in tree[dom]:
+                if add_subs and SUB_SEP not in sub and len(sub) <= 50:        # 管理者確認後自動新增第2階
+                    c.execute("INSERT OR IGNORE INTO domain_subs VALUES(?,?,?)", (dom, sub, len(tree[dom])))
+                    tree[dom].append(sub)
+                    added.append(dom + SUB_SEP + sub)
+                    if year_has(c, y):
+                        c.execute("INSERT OR IGNORE INTO domain_year_items VALUES(?,?,?,?)", (y, dom, sub, 999))
+                else:
+                    missing.setdefault(dom + SUB_SEP + sub, []).append(ln)
+                    continue
+            elif sub and sub not in ty.get(dom, []):
+                errors.append("第 %d 列：「%s%s%s」未列入 %s 年度的應用領域，請先到年度應用領域設定啟用" % (ln, dom, SUB_SEP, sub, y))
+                continue
+        vals = {}
+        for k in ("sign", "rev"):
+            v = num(g(k))
+            if v is not None:
+                total = v * scale.get(k, 1)
+                if len(months) == 12:
+                    each = round(total / 12)
+                    vals[k] = {m: (each if m < 12 else total - each * 11) for m in months}
+                else:
+                    vals[k] = {months[0]: total}
+        for m in months:
+            if dom is None:
+                c.execute("INSERT OR IGNORE INTO targets(year, month) VALUES(?,?)", (y, m))
+                tbl, where, args = "targets", "year=? AND month=?", (y, m)
+            else:
+                c.execute("INSERT OR IGNORE INTO domain_targets(year, domain, sub_domain, month) VALUES(?,?,?,?)", (y, dom, sub or "", m))
+                tbl, where, args = "domain_targets", "year=? AND domain=? AND sub_domain=? AND month=?", (y, dom, sub or "", m)
+            for k, col in (("sign", "sign_target"), ("rev", "revenue_target")):
+                if k in vals:
+                    c.execute("UPDATE %s SET %s=? WHERE %s" % (tbl, col, where), (vals[k][m],) + args)
+            cells += 1
+        years.add(y)
+    for k, lns in missing.items():
+        errors.insert(0, "第2階「%s」尚未在選單中建立（第 %s 列，共 %d 列）" % (
+            k, "、".join(map(str, lns[:6])) + ("…" if len(lns) > 6 else ""), len(lns)))
+    return {"cells": cells, "years": sorted(years), "errors": errors[:15], "missing_subs": list(missing), "added_subs": added}
+
+
+# ---------- 資料轉換：依比對欄位更新既有資料時可用的比對欄位（範本標題, 欄位）
+CONV_KINDS = ("orders", "opps", "payments")
+CONV_KEYS = {
+    "orders": [("專案編號", "project_no"), ("客戶名稱", "customer"), ("專案名稱", "project_name"), ("立案日期", "open_date")],
+    "opps": [("客戶名稱", "customer"), ("專案內容", "content"), ("負責人", "owner"), ("預計簽約時間", "expected_month")],
+    "payments": [("專案編號", "project_no"), ("收款日期", "pay_date"), ("收款金額", "amount"), ("發票號碼", "invoice_no")],
+}
+CONV_LABELS = dict(IMPACT_LABELS, amount="金額", est_amount="預估金額(未稅)", est_amount_tax="預估金額(含稅)", pay_date="收款日期",
+                   invoice_no="發票號碼", sales="業務", note="備註", order_type="訂單類型")
+
+
+def conv_val_text(k, v):
+    if k in ("amount", "est_amount", "est_amount_tax") and v not in (None, ""):
+        return fmt_num(v)
+    return batch_val_text(k, v)
+
+
+def conv_row_label(kind, o):
+    if kind == "orders":
+        return "%s｜%s" % (o.get("project_no") or "—", o.get("customer") or "")
+    if kind == "payments":
+        return "%s｜%s｜%s" % (o.get("project_no") or "—", o.get("pay_date") or "", fmt_num(o.get("amount")))
+    return "%s｜%s" % (o.get("customer") or "—", (o.get("content") or "")[:30])
+
+
+def fmt_num(v):
+    try:
+        return "{:,.0f}".format(float(v))
+    except (TypeError, ValueError):
+        return str(v or "")
+
+
+def conv_match(c, kind, keys, vals):
+    """依比對欄位找既有資料，回傳 id 清單；比對欄位全部空白時回傳 None"""
+    if not keys or all(vals.get(k) in (None, "") for k in keys):
+        return None
+    conds, args = [], []
+    for k in keys:
+        v = vals.get(k)
+        if kind == "payments":
+            col = "o.project_no" if k == "project_no" else "p." + k
+        else:
+            col = k
+        if k == "amount":
+            conds.append("ABS(COALESCE(%s,0) - ?) < 0.5" % col)
+            args.append(num(v) or 0)
+        else:
+            conds.append("COALESCE(%s,'') = ?" % col)
+            args.append("" if v is None else str(v))
+    if kind == "payments":
+        q = "SELECT p.id FROM payments p JOIN orders o ON o.id=p.order_id WHERE " + " AND ".join(conds)
+    else:
+        q = "SELECT id FROM %s WHERE %s" % ("orders" if kind == "orders" else "opportunities", " AND ".join(conds))
+    return [r[0] for r in c.execute(q, args).fetchall()]
+
+
+def conv_update(c, kind, rid, d, scope, user):
+    """以匯入列更新既有資料：只更新有對應且非空白的欄位（空白＝不變更）。回傳 (變更清單, 標籤)"""
+    present = {k for k, v in d.items() if v not in (None, "")}
+    if kind == "orders":
+        r = dict(c.execute("SELECT * FROM orders WHERE id=?", (rid,)).fetchone())
+        need_dom(scope, r["domain"], "edit", c, r["sub_domain"], r["open_date"])
+        new = dict(r)
+        for k in present & set(EDIT_FIELDS):
+            new[k] = d[k]
+        if "domain" in present and "sub_domain" not in present and split_dom(c, d["domain"])[0] != r["domain"]:
+            new["sub_domain"] = None                                    # 換了應用領域、來源沒有第2階：清除舊第2階
+        o = fix_dom(c, clean_order(new))
+        need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
+        check_order(c, o, rid)
+        fields, table = EDIT_FIELDS, "orders"
+    elif kind == "payments":
+        r = dict(c.execute("""SELECT p.*, o.project_no, o.customer, o.domain, o.sub_domain, o.open_date
+                              FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.id=?""", (rid,)).fetchone())
+        need_dom(scope, r["domain"], "edit", c, r["sub_domain"], r["open_date"])
+        new = dict(r)
+        for k in present & {"pay_date", "amount", "invoice_no", "note"}:
+            new[k] = d[k]
+        o = clean_payment(new)
+        o.update({k: r[k] for k in ("project_no", "customer")})
+        fields, table = PAY_FIELDS, "payments"
+    else:
+        r = dict(c.execute("SELECT * FROM opportunities WHERE id=?", (rid,)).fetchone())
+        need_dom(scope, r["domain"], "edit", c, r["sub_domain"], r["expected_month"])
+        new = dict(r)
+        for k in present & (set(OPP_FIELDS) - {"est_amount_tax"}):
+            new[k] = d[k]
+        if "domain" in present and "sub_domain" not in present and split_dom(c, d["domain"])[0] != r["domain"]:
+            new["sub_domain"] = None
+        o = fix_dom(c, clean_opp(new))
+        if "probability" in present and "stage" not in present:     # 洽談進度＝成案機率等級（與表單、匯入相同）
+            lv = level_of(c, o["probability"]) if o["probability"] is not None else None
+            o["stage"] = level_label(lv) if lv else o["stage"]
+        if r.get("converted_order_id"):                              # 系統轉入訂單的案源固定為已轉訂單
+            o["conv_status"] = CONV_DONE
+        need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["expected_month"])
+        fields, table = OPP_FIELDS, "opportunities"
+    changes = [{"col": k, "label": CONV_LABELS.get(k, k), "old": conv_val_text(k, r.get(k)), "new": conv_val_text(k, o.get(k))}
+               for k in fields if k not in ("order_id",) and (o.get(k) or None) != (r.get(k) or None)
+               and not (k in ("amount", "est_amount", "est_amount_tax", "probability") and num(o.get(k)) == num(r.get(k)))]
+    lbl = conv_row_label(kind, dict(r, **{k: o.get(k) for k in ("pay_date", "amount")}) if kind == "payments" else o)
+    if changes:
+        update(c, table, fields, o, rid)
+        if kind == "orders":
+            sync_collected(c, rid)
+        elif kind == "payments":
+            sync_collected(c, o["order_id"])
+        audit(c, user, "資料轉換更新" + {"orders": "訂單", "payments": "收款", "opps": "機會案源"}[kind], lbl,
+              "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in changes))
+    return changes, lbl
+
+
+def same_payment(c, o):
+    """收款重複：同一訂單、收款日期、收款金額、發票號碼都相同"""
+    return c.execute("""SELECT id FROM payments WHERE order_id=? AND COALESCE(pay_date,'')=? AND ABS(COALESCE(amount,0) - ?) < 0.005
+                        AND COALESCE(invoice_no,'')=?""",
+                     (o["order_id"], o.get("pay_date") or "", o.get("amount") or 0, o.get("invoice_no") or "")).fetchone()
+
+
+def same_opp(c, o):
+    return c.execute("""SELECT id FROM opportunities WHERE COALESCE(customer,'')=? AND COALESCE(content,'')=?
+                        AND COALESCE(est_amount,0)=? AND COALESCE(expected_month,'')=?""",
+                     (o["customer"] or "", o["content"] or "", o["est_amount"] or 0, o["expected_month"] or "")).fetchone()
+
+
+def import_rows(c, kind, data=None, scope=None, table=None, lns=None, upsert=None, user=None, dup_opps=False):
+    """匯入訂單／收款／案源／人員。table：已轉好的表（第一列＝範本標題）；upsert：{"keys": [欄位]} 依比對欄位更新既有資料；
+    回傳筆數統計、前 15 筆錯誤，以及逐列結果 rows（資料轉換預覽用）"""
+    scope = scope or ALL_DOMAINS
+    table = table if table is not None else read_table(data)
+    out = {"imported": 0, "updated": 0, "unchanged": 0, "skipped": 0, "errors": [], "rows": []}
+    if not table:
+        return out
+    mp = {"orders": ORDER_MAP, "opps": OPP_MAP, "payments": PAY_MAP, "staff": STAFF_MAP}[kind]
+    idx = {mp[h]: i for i, h in enumerate(norm(h) for h in table[0]) if h in mp}
+    keys = (upsert or {}).get("keys") or []
+    errors, detail = out["errors"], out["rows"]
+    seen = {}                                            # 更新模式：比對欄位值 → 第一次出現的列號（提醒來源重複）
+    for n, r in enumerate(table[1:]):
+        ln = lns[n] if lns else n + 2
+        d = {k: (r[i] if i < len(r) else None) for k, i in idx.items()}
+
+        def fail(msg, st="error", label=""):
+            errors.append(msg)
+            detail.append({"ln": ln, "st": st, "msg": msg, "label": label})
+            out["skipped"] += 1
+
+        def blank():
+            detail.append({"ln": ln, "st": "blank", "msg": "空白列（缺少必要欄位）", "label": ""})
+            out["skipped"] += 1
+
+        def upd(rid, lbl):
+            try:
+                ch, lb = conv_update(c, kind, rid, d, scope, user)
+            except ApiError as e:
+                return fail("第 %d 列 %s：%s" % (ln, lbl, e), label=lbl)
+            if ch:
+                out["updated"] += 1
+                detail.append({"ln": ln, "st": "update", "label": lb, "changes": ch})
+            else:
+                out["unchanged"] += 1
+                detail.append({"ln": ln, "st": "same", "label": lb, "msg": "與既有資料相同，不需更新"})
+
+        def matched(vals, lbl, name):
+            """依比對欄位找既有資料：回傳 (處理完畢?)"""
+            if not keys:
+                return False
+            kv = tuple(str(vals.get(k) if vals.get(k) is not None else "").strip().lower() for k in keys)
+            first = seen.setdefault(kv, ln)
+            n0 = len(detail)
+            m = conv_match(c, kind, keys, vals)
+            if m is None:
+                fail("第 %d 列 %s：比對欄位（%s）都是空白，無法比對既有資料" % (ln, lbl, "、".join(
+                    t for t, k in CONV_KEYS[kind] if k in keys)), label=lbl)
+                return True
+            if len(m) > 1:
+                fail("第 %d 列 %s：依比對欄位找到 %d 筆既有%s，無法判斷要更新哪一筆，請增加比對欄位" % (ln, lbl, len(m), name), label=lbl)
+                return True
+            if m:
+                upd(m[0], lbl)
+                if first != ln and len(detail) > n0:
+                    detail[-1]["warn"] = "來源重複：比對欄位與第 %d 列相同，以較下面的列為準" % first
+                    out["src_dup"] = out.get("src_dup", 0) + 1
+                return True
+            return False
+
+        if kind == "orders":
+            if not d.get("project_no") and not d.get("amount"):
+                blank()
+                continue
+            d["open_date"] = excel_date(d.get("open_date"))
+            o = fix_dom(c, clean_order(d))
+            lbl = conv_row_label(kind, o)
+            if matched(o, lbl, "訂單"):
+                continue
+            if not dom_ok(scope, "edit", o["domain"], c, o["sub_domain"], o["open_date"]):
+                fail("第 %d 列 %s：您沒有「%s」應用領域的編修權限" % (ln, o["project_no"] or "", o["domain"] or "（未填）"), label=lbl)
+                continue
+            if same_order(c, o):
+                fail("第 %d 列 %s %s：與既有訂單完全相同（可能重複匯入）" % (ln, o["project_no"] or "（無編號）", o["customer"] or ""), "dup", lbl)
+                continue
+            try:
+                check_order(c, o)
+            except ApiError as e:
+                if user is not None:                     # 資料轉換：必填檢查（一般匯入維持原行為）
+                    fail("第 %d 列 %s：%s" % (ln, lbl, e), label=lbl)
+                    continue
+            oid = insert(c, "orders", ORDER_FIELDS, o)
+            if o["collected"]:
+                c.execute("INSERT INTO payments(order_id,pay_date,amount,note,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                          (oid, o["open_date"], o["collected"], "期初收款（匯入，日期為立案日期，請修正）", now(), now()))
+            sync_collected(c, oid)
+        elif kind == "staff":
+            if not d.get("name_zh"):
+                blank()
+                continue
+            try:
+                o = clean_staff(c, d)
+            except ApiError as e:
+                fail("%s：%s" % (d.get("name_zh"), e))
+                continue
+            if c.execute("SELECT 1 FROM staff WHERE name_zh=?", (o["name_zh"],)).fetchone():
+                fail("%s 已存在" % o["name_zh"], "dup")
+                continue
+            insert(c, "staff", STAFF_FIELDS, o)
+            lbl = o["name_zh"]
+        elif kind == "payments":
+            if not d.get("project_no") and not d.get("amount"):
+                blank()
+                continue
+            pno = str(d.get("project_no") or "").strip()
+            d["pay_date"] = excel_date(d.get("pay_date"))
+            lbl = conv_row_label(kind, {"project_no": pno, "pay_date": d["pay_date"], "amount": d.get("amount")})
+            if matched({"project_no": pno, "pay_date": d["pay_date"], "amount": d.get("amount"), "invoice_no": txt(d.get("invoice_no"))}, lbl, "收款"):
+                continue
+            cand = c.execute("SELECT id, customer, project_name, domain, sub_domain, open_date FROM orders WHERE project_no=?", (pno,)).fetchall()
+            # 同一專案編號有多筆訂單時，以客戶名稱／專案名稱區分
+            for k, col in (("customer", "customer"), ("project_name", "project_name")):
+                v = txt(d.get(k))
+                if len(cand) > 1 and v:
+                    cand = [x for x in cand if (x[col] or "") == v] or cand
+            if not cand:
+                fail("第 %d 列：找不到專案編號 %s" % (ln, pno), label=lbl)
+                continue
+            if len(cand) > 1:
+                fail("第 %d 列：專案編號 %s 有 %d 筆訂單，請加填「客戶名稱」或「專案名稱」欄位以指定" % (ln, pno, len(cand)), label=lbl)
+                continue
+            od = cand[0]
+            if not dom_ok(scope, "edit", od["domain"], c, od["sub_domain"], od["open_date"]):
+                fail("第 %d 列：專案編號 %s 屬於「%s」應用領域，您沒有編修權限" % (ln, pno, od["domain"] or "（未填）"), label=lbl)
+                continue
+            d["order_id"] = od["id"]
+            try:
+                o = clean_payment(d)
+            except ApiError as e:
+                fail("%s：%s" % (d.get("project_no"), e), label=lbl)
+                continue
+            if same_payment(c, o):
+                fail("第 %d 列 %s：與既有收款的專案編號、收款日期、收款金額、發票號碼完全相同（可能重複匯入）" % (ln, lbl), "dup", lbl)
+                continue
+            insert(c, "payments", PAY_FIELDS, o)
+            sync_collected(c, od["id"])
+        else:
+            if not d.get("customer") and not d.get("content") and not d.get("est_amount"):
+                blank()
+                continue
+            d["expected_month"] = to_month(d.get("expected_month"))
+            if not d.get("stage") and d.get("stage_ratio"):
+                d["stage"] = d["stage_ratio"]
+            try:
+                o = clean_opp(dict(d))
+            except ApiError as e:
+                fail("第 %d 列 %s：%s" % (ln, d.get("customer") or "", e), label=txt(d.get("customer")) or "")
+                continue
+            o = fix_dom(c, o)
+            lbl = conv_row_label(kind, o)
+            if matched(o, lbl, "案源"):
+                continue
+            o = opp_def(c, o)
+            if not o.get("stage") and o.get("probability") is not None:      # 洽談進度依成案機率等級自動帶入
+                lv = level_of(c, o["probability"])
+                if lv:
+                    o["stage"] = level_label(lv)
+            if not dom_ok(scope, "edit", o["domain"], c, o["sub_domain"], o["expected_month"]):
+                fail("第 %d 列 %s：您沒有「%s」應用領域的編修權限" % (ln, o["customer"] or "", o["domain"] or "（未填）"), label=lbl)
+                continue
+            if dup_opps and same_opp(c, o):
+                fail("第 %d 列 %s：與既有案源的客戶、專案內容、預估金額、預計簽約時間完全相同（可能重複匯入）" % (ln, lbl), "dup", lbl)
+                continue
+            insert(c, "opportunities", OPP_FIELDS, o)
+        out["imported"] += 1
+        detail.append({"ln": ln, "st": "insert", "label": lbl})
+    out["errors"] = errors[:15]
+    out["error_count"] = len(errors)
+    return out
+
+
+# ================================================================ 資料轉換（外部清單 → 欄位對應 → 值轉換 → 預覽 → 匯入）
+CONV_MONEY = {"總金額(未稅)", "預估金額(未稅)", "收款金額"}
+CONV_FMTS = {"none": "原值", "tax2net": "含稅 → 未稅（÷1.05）", "wan": "單位為萬元（×10,000）", "thousand": "單位為千元（×1,000）"}
+CONV_BLANK = "__blank__"         # 值對照：改為空白
+CONV_MAX_ROWS = 20000
+
+
+def xlsx_sheets(data):
+    z = zipfile.ZipFile(io.BytesIO(data))
+    return [s.get("name") for s in ET.fromstring(z.read("xl/workbook.xml")).findall("m:sheets/m:sheet", NS)]
+
+
+def conv_source(data, sheet=0):
+    """解析上傳／貼上／Google 試算表的內容：回傳 {sheets, sheet, rows}"""
+    if not data:
+        raise ApiError("沒有資料")
+    if data[:2] == b"PK":
+        try:
+            names = xlsx_sheets(data)
+        except Exception:
+            raise ApiError("無法讀取此 Excel 檔")
+        sheet = min(max(int(sheet or 0), 0), len(names) - 1) if names else 0
+        rows_ = read_xlsx(data, sheet)
+    else:
+        names, sheet = ["（單一工作表）"], 0
+        rows_ = read_table(data)
+    if len(rows_) > CONV_MAX_ROWS + 50:
+        raise ApiError("資料超過 %s 列，請分批轉換" % "{:,}".format(CONV_MAX_ROWS))
+    width = min(max((len(r) for r in rows_), default=0), 200)
+    rows_ = [[(v if not isinstance(v, str) else v.strip()) for v in (r + [None] * width)[:width]] for r in rows_]
+    return {"sheets": names, "sheet": sheet, "rows": rows_}
+
+
+class GsheetError(ApiError):
+    """Google 試算表讀取失敗；kind 供前端顯示白話說明：bad_url／not_shared／not_found／network／http／too_big"""
+    def __init__(self, kind, msg):
+        super().__init__(msg)
+        self.kind = kind
+
+
+def gdrive_target(url):
+    """辨識 Google 網址：試算表（docs.google.com/spreadsheets/d/…）或雲端硬碟檔案（drive.google.com/file/d/…、open?id=…）"""
+    url = url or ""
+    m = re.search(r"/spreadsheets/d/([A-Za-z0-9_\-]{20,})", url)
+    if m:
+        return "sheet", m.group(1)
+    if re.search(r"(drive|docs)\.google\.com", url):
+        m = re.search(r"/file/d/([A-Za-z0-9_\-]{20,})", url) or re.search(r"[?&]id=([A-Za-z0-9_\-]{20,})", url)
+        if m:
+            return "file", m.group(1)
+    return None, None
+
+
+def _gfetch(u):
+    import urllib.request
+    import urllib.error
+    try:
+        with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as r:
+            b = r.read(30 * 1024 * 1024 + 1)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise GsheetError("not_shared", "檔案沒有開放讀取（HTTP %d）" % e.code)
+        if e.code == 404:
+            raise GsheetError("not_found", "找不到檔案（HTTP 404）")
+        raise GsheetError("http", "Google 回應錯誤（HTTP %d）" % e.code)
+    except Exception as e:
+        raise GsheetError("network", "無法連線到 Google（%s）" % e)
+    if len(b) > 30 * 1024 * 1024:
+        raise GsheetError("too_big", "檔案超過 30MB")
+    return b
+
+
+def _looks_html(b):
+    h = b[:600].lstrip().lower()
+    return h.startswith(b"<!doctype html") or h.startswith(b"<html") or b"<html" in h
+
+
+def gsheet_fetch(url):
+    """讀取 Google 試算表或雲端硬碟上的 Excel／CSV 檔：需設定為「知道連結的任何人都能檢視」。
+    試算表以 xlsx 格式下載（含所有工作表）；雲端硬碟檔案直接下載原檔（.xlsx／.csv）"""
+    kind, fid = gdrive_target(url)
+    if not kind:
+        raise GsheetError("bad_url", "網址不是 Google 試算表或雲端硬碟檔案的網址")
+    if kind == "sheet":
+        b = _gfetch("https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % fid)
+    else:
+        b = _gfetch("https://drive.google.com/uc?export=download&confirm=t&id=%s" % fid)
+        if b[:4] == b"\xd0\xcf\x11\xe0":
+            raise GsheetError("xls", "雲端硬碟上的檔案是舊版 Excel（.xls）格式")
+        if _looks_html(b):                    # 可能是 Google 試算表本身以雲端硬碟連結分享，改用試算表匯出
+            try:
+                b = _gfetch("https://docs.google.com/spreadsheets/d/%s/export?format=xlsx" % fid)
+            except GsheetError as e:
+                if e.kind == "network":
+                    raise
+                raise GsheetError("not_shared", "雲端硬碟檔案沒有開放讀取（回傳登入頁）")
+    if b[:2] == b"PK":
+        return b
+    if _looks_html(b):                        # 未公開的檔案會被導向 Google 登入頁
+        raise GsheetError("not_shared", "檔案沒有開放讀取（回傳登入頁）")
+    if kind == "file" and b.strip():          # 雲端硬碟上的 CSV／文字檔
+        return b
+    raise GsheetError("http", "Google 回傳的內容不是試算表")
+
+
+def conv_fields(kind):
+    """資料轉換可對應的系統欄位＝匯入範本欄位（收款另可填客戶名稱／專案名稱，用來區分同一專案編號的多筆訂單）"""
+    f = list(TEMPLATES[kind][1])
+    if kind == "payments":
+        f[1:1] = [("客戶名稱", "", "同一專案編號有多筆訂單時用來指定", ""), ("專案名稱", "", "同上", "")]
+    return f
+
+
+def conv_meta(c, kind):
+    """系統欄位定義、比對欄位、別名與下拉選單（供前端設定欄位對應與值對照）"""
+    L = menu_lists(c)
+    tree = live_tree(c)
+    L["應用領域"] = list(tree) + [d + SUB_SEP + s for d, subs in tree.items() for s in subs]
+    L["第2階"] = sorted({s for subs in tree.values() for s in subs})
+    L["案件類型"] = sorted({x for v in case_type_tree(c).values() for x in v})
+    L["成案機率"] = ["%d%%" % x["pct"] for x in prob_levels(c)]
+    mp = {"orders": ORDER_MAP, "opps": OPP_MAP, "payments": PAY_MAP}[kind]
+    fields = []
+    for t, req, desc, ex in conv_fields(kind):
+        key = mp.get(norm(t))
+        fields.append({"t": t, "req": req == "必填", "desc": desc, "ex": ex, "money": t in CONV_MONEY,
+                       "opts": [str(x) for x in (L.get(t) or [])] if isinstance(L.get(t), list) else [],
+                       "aliases": sorted({h for h, k in mp.items() if k == key and h != norm(t)})})
+    return {"kind": kind, "name": TEMPLATES[kind][0], "fields": fields, "keys": [t for t, _ in CONV_KEYS[kind]], "fmts": CONV_FMTS}
+
+
+def conv_number(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    s = re.sub(r"[,，\s元$＄]|NT|ＮＴ", "", str(v or ""))
+    mul = 1
+    if s.endswith("萬"):
+        s, mul = s[:-1], 10000
+    try:
+        return float(s) * mul
+    except ValueError:
+        return None
+
+
+def conv_apply(kind, header, rows_, cfg, first_ln=2):
+    """依設定把來源列轉成系統範本格式：回傳 (標題, 轉換後列, 來源列號)"""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    mp, fmts, vmap = cfg.get("map") or {}, cfg.get("fmt") or {}, cfg.get("vmap") or {}
+    hd = [str(h).strip() if h is not None else "" for h in header]
+    pos = {}
+    for i, h in enumerate(hd):
+        pos.setdefault(h, i)
+        pos.setdefault("#%d" % (i + 1), i)                      # 沒有標題的欄位以「#欄號」表示
+    titles = [t for t, _, _, _ in conv_fields(kind) if isinstance(mp.get(t), dict) and (mp[t].get("src") or mp[t].get("fixed") not in (None, ""))]
+    if not titles:
+        raise ApiError("請至少設定一個欄位對應")
+    out, lns = [], []
+    for n, r in enumerate(rows_[:CONV_MAX_ROWS]):
+        row = []
+        for t in titles:
+            m = mp[t]
+            if m.get("src"):
+                i = pos.get(str(m["src"]).strip())
+                v = r[i] if i is not None and i < len(r) else None
+            else:
+                v = m.get("fixed")
+            if isinstance(v, str):
+                v = v.strip() or None
+            vm = vmap.get(t) or {}
+            k = "" if v is None else (str(int(v)) if isinstance(v, float) and v.is_integer() else str(v))
+            if k in vm:
+                v = None if vm[k] in (CONV_BLANK, "") else vm[k]
+            f = fmts.get(t) or "none"
+            if t in CONV_MONEY and v not in (None, ""):
+                x = conv_number(v)
+                if x is not None:
+                    x = x / 1.05 if f == "tax2net" else x * 10000 if f == "wan" else x * 1000 if f == "thousand" else x
+                    v = int(round(x)) if t != "收款金額" or abs(x - round(x)) < 0.005 else round(x, 2)
+            row.append(v)
+        if all(v in (None, "") for v in row):
+            continue
+        out.append(row)
+        lns.append(first_ln + n)
+    return titles, out, lns
+
+
+def conv_upsert(cfg, kind):
+    if (cfg or {}).get("mode") != "upsert":
+        return None
+    keys = [k for t, k in CONV_KEYS[kind] if t in ((cfg or {}).get("keys") or [])]
+    if not keys:
+        raise ApiError("「依比對欄位更新既有資料」至少要勾選一個比對欄位")
+    miss = [t for t, k in CONV_KEYS[kind] if k in keys and not isinstance(((cfg.get("map") or {}).get(t)), dict)]
+    if miss:
+        raise ApiError("比對欄位「%s」沒有設定欄位對應" % "、".join(miss))
+    return {"keys": keys}
+
+
+def conv_tpl_clean(d):
+    name = txt(d.get("name"))
+    if not name or len(name) > 60:
+        raise ApiError("範本名稱必填，且不超過 60 字")
+    kind = d.get("kind")
+    if kind not in CONV_KINDS:
+        raise ApiError("目標資料不正確")
+    cfg = d.get("cfg") if isinstance(d.get("cfg"), dict) else {}
+    src = d.get("src_headers") if isinstance(d.get("src_headers"), list) else []
+    cfg_json = json.dumps(cfg, ensure_ascii=False)
+    if len(cfg_json) > 500000:
+        raise ApiError("範本內容過大")
+    return name, kind, cfg_json, json.dumps([str(x)[:200] for x in src[:300]], ensure_ascii=False)
+
+
+# ================================================================ HTTP
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    # ---------- 回應
+    def send_json(self, obj, code=200, cookie=None):
+        b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(b)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 30 * 1024 * 1024:
+            raise ApiError("檔案過大")
+        return self.rfile.read(n) if n else b""
+
+    def jbody(self):
+        b = self.body()
+        try:
+            return json.loads(b.decode("utf-8")) if b else {}
+        except ValueError:
+            raise ApiError("資料格式錯誤")
+
+    def cookie(self, token, max_age):
+        return "sid=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (token, max_age)
+
+    # ---------- 路由
+    def route(self, method):
+        u = urlparse(self.path)
+        p = u.path.rstrip("/") or "/"
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        try:
+            if p.startswith("/api/"):
+                # 防止跨站請求：非 GET 一律要求自訂標頭
+                if method != "GET" and self.headers.get("X-Req") != "1":
+                    raise ApiError("不允許的請求", 403)
+                self.query = q
+                return self.api(method, p[5:].split("/"), q)
+            if method != "GET":
+                raise ApiError("not found", 404)
+            return self.static(p)
+        except ApiError as e:
+            self.send_json({"error": str(e)}, e.code)
+        except Exception as e:  # noqa
+            print("[錯誤]", repr(e))
+            self.send_json({"error": "伺服器錯誤：%s" % e}, 500)
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+    def do_PUT(self):
+        self.route("PUT")
+
+    def do_DELETE(self):
+        self.route("DELETE")
+
+    def static(self, p):
+        if p == "/":
+            p = "/index.html"
+        f = os.path.normpath(os.path.join(STATIC, p.lstrip("/")))
+        if not f.startswith(STATIC) or not os.path.isfile(f):
+            raise ApiError("not found", 404)
+        ctype = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                 ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}.get(os.path.splitext(f)[1], "application/octet-stream")
+        with open(f, "rb") as fh:
+            b = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    # ---------- 身分
+    def current_user(self, c):
+        ck = SimpleCookie(self.headers.get("Cookie") or "")
+        tok = ck["sid"].value if "sid" in ck else None
+        if not tok:
+            return None
+        r = c.execute("""SELECT u.*, s.log_id AS _log_id, s.expires AS _expires FROM sessions s
+                         JOIN users u ON u.id=s.user_id WHERE s.token=?""", (tok,)).fetchone()
+        if not r:
+            return None
+        if r["_expires"] < now():
+            c.execute("""UPDATE session_log SET logout_at=COALESCE(last_seen, login_at), logout_type='逾時'
+                         WHERE id=? AND logout_at IS NULL""", (r["_log_id"],))
+            c.execute("DELETE FROM sessions WHERE token=?", (tok,))
+            return None
+        if r["status"] != "active" or is_expired(r):
+            end_sessions(c, "帳號到期" if is_expired(r) else "帳號停用", token=tok)
+            return None
+        c.execute("UPDATE sessions SET expires=? WHERE token=?", (later(hours=SESSION_HOURS), tok))
+        if r["_log_id"]:
+            c.execute("UPDATE session_log SET last_seen=? WHERE id=?", (now(), r["_log_id"]))
+        REQ.sid = r["_log_id"]
+        return dict(r)
+
+    @staticmethod
+    def need(user, page, act="view"):
+        if not user:
+            raise ApiError("請先登入", 401)
+        if not user_perms(user)[page].get(act):
+            raise ApiError("您沒有此功能的權限，請洽系統管理者", 403)
+
+    @staticmethod
+    def need_admin(user):
+        if not user:
+            raise ApiError("請先登入", 401)
+        if user["role"] != "admin":
+            raise ApiError("僅限系統管理者", 403)
+
+    # ---------- API
+    def api(self, method, parts, q):
+        REQ.sid, REQ.ip = None, self.client_address[0]
+        try:
+            return self._api(method, parts, q)
+        except ApiError as e:
+            if e.code == 403 and getattr(REQ, "user", None):      # 記錄越權嘗試
+                with tx() as c:
+                    audit(c, REQ.user, "權限不足", "%s /%s" % (method, "/".join(parts)), str(e))
+            raise
+
+    def _api(self, method, parts, q):
+        REQ.user = None
+        with tx() as c:
+            user = self.current_user(c)
+            REQ.user = user
+            res = parts[0]
+            if res == "auth":
+                return self.api_auth(c, user, method, parts[1] if len(parts) > 1 else "")
+            if res == "admin":
+                self.need_admin(user)
+                if user.get("must_change_pw"):
+                    raise ApiError("請先變更初始密碼", 428)
+                imp = self.headers.get("X-Impact")
+                if imp and method in ("POST", "PUT", "DELETE"):
+                    return self.admin_impact(c, user, method, parts[1:], imp)
+                return self.api_admin(c, user, method, parts[1:])
+            if not user:
+                raise ApiError("請先登入", 401)
+            rid = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+            sub = parts[2] if len(parts) > 2 else None
+            if user.get("must_change_pw"):
+                raise ApiError("請先變更初始密碼", 428)
+            return self.api_data(c, user, method, res, rid, sub, parts)
+
+    def admin_impact(self, c, user, method, parts, imp):
+        """執行管理後台異動並比對對既有資料的影響：preview＝只回傳影響清單並還原；否則依指定逐筆保留原值後寫入"""
+        before, cap = impact_snap(c), {}
+        self.send_json = lambda obj, code=200, cookie=None: cap.update(obj=obj, code=code, cookie=cookie)
+        try:
+            self.api_admin(c, user, method, parts)
+        finally:
+            del self.send_json
+        after = impact_snap(c)
+        rows, tg = impact_diff(before, after)
+        if imp == "preview":
+            c.rollback()
+            return self.send_json({"_impact": {"rows": rows, "targets": tg}})
+        try:
+            keep = json.loads(imp)
+        except ValueError:
+            keep = {}
+        kept = []
+        for t in IMPACT_TABLES:
+            for rid in (keep.get(t) or []) if isinstance(keep, dict) else []:
+                b, a = before[t].get(rid), after[t].get(rid)
+                if not b or not a:
+                    continue
+                cols = [k for k in a if k != "updated_at" and (a[k] or None) != (b.get(k) or None)]
+                if cols:
+                    c.execute("UPDATE %s SET %s WHERE id=?" % (t, ",".join(k + "=?" for k in cols)), [b[k] for k in cols] + [rid])
+                    kept.append("%s %s" % (IMPACT_TABLES[t], impact_label(t, b)))
+        if rows:
+            audit(c, user, "管理後台異動影響", "/".join(str(x) for x in parts),
+                  "影響 %d 筆既有資料：套用 %d 筆、保留原值 %d 筆%s" % (len(rows), len(rows) - len(kept), len(kept),
+                                                             ("；保留：" + "、".join(kept[:20]) + ("…" if len(kept) > 20 else "")) if kept else ""))
+        obj = cap.get("obj")
+        if isinstance(obj, dict):
+            obj = dict(obj, _kept=len(kept), _affected=len(rows))
+            if isinstance(obj.get("updated"), int):           # 回報筆數扣除保留原值的資料
+                obj["updated"] = max(0, obj["updated"] - len(kept))
+        return self.send_json(obj if obj is not None else {"ok": True}, cap.get("code", 200), cap.get("cookie"))
+
+    # ----- 帳號：申請、驗證、登入
+    def api_auth(self, c, user, method, act):
+        n_users = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        if method == "GET" and act == "state":
+            return self.send_json({"setup_needed": n_users == 0, "user": public_user(user) if user else None,
+                                   "version": APP_VERSION, "stage": APP_STAGE,
+                                   "smtp": bool(smtp_conf(c).get("host")),
+                                   "domains": get_setting(c, "allowed_domains", [])})
+        if method != "POST":
+            raise ApiError("not found", 404)
+        d = self.jbody()
+
+        if act == "setup":                                     # 第一次使用：建立管理者
+            if n_users:
+                raise ApiError("系統已完成初始設定", 403)
+            email = norm_email(d.get("email"))
+            check_pw_rule(d.get("password"))
+            c.execute("""INSERT INTO users(email,name,dept,pw_hash,role,status,perms,created_at,verified_at,approved_at,approved_by)
+                         VALUES(?,?,?,?, 'admin','active','{}',?,?,?, '初始設定')""",
+                      (email, txt(d.get("name")) or email, txt(d.get("dept")), hash_pw(d["password"]), now(), now(), now()))
+            audit(c, {"email": email}, "初始設定", email, "建立系統管理者")
+            return self.send_json({"ok": True})
+
+        if act == "register":
+            email = norm_email(d.get("email"))
+            domains = get_setting(c, "allowed_domains", [])
+            if domains and email.split("@")[1] not in domains:
+                raise ApiError("僅接受以下網域的 Email 申請：" + "、".join(domains))
+            if not txt(d.get("name")):
+                raise ApiError("請填寫姓名")
+            check_pw_rule(d.get("password"))
+            old = c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            if old and old["status"] != "unverified":
+                raise ApiError("此 Email 已申請過帳號；如忘記密碼請使用「忘記密碼」")
+            if old:
+                c.execute("UPDATE users SET name=?, dept=?, pw_hash=? WHERE id=?",
+                          (txt(d.get("name")), txt(d.get("dept")), hash_pw(d["password"]), old["id"]))
+            else:
+                c.execute("INSERT INTO users(email,name,dept,pw_hash,created_at) VALUES(?,?,?,?,?)",
+                          (email, txt(d.get("name")), txt(d.get("dept")), hash_pw(d["password"]), now()))
+            audit(c, {"email": email}, "申請帳號", email)
+            sent, msg = issue_code(c, email, "verify")
+            return self.send_json({"ok": True, "sent": sent, "message": msg})
+
+        if act == "resend":
+            email = norm_email(d.get("email"))
+            purpose = "reset" if d.get("purpose") == "reset" else "verify"
+            u = c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            if not u or (purpose == "verify" and u["status"] != "unverified"):
+                raise ApiError("找不到待驗證的申請")
+            sent, msg = issue_code(c, email, purpose)
+            return self.send_json({"ok": True, "sent": sent, "message": msg})
+
+        if act == "verify":
+            email = norm_email(d.get("email"))
+            u = c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            if not u or u["status"] != "unverified":
+                raise ApiError("找不到待驗證的申請")
+            check_code(c, email, "verify", d.get("code"))
+            c.execute("UPDATE users SET status='pending', verified_at=? WHERE id=?", (now(), u["id"]))
+            audit(c, {"email": email}, "完成 Email 驗證", email)
+            admins = [r["email"] for r in c.execute("SELECT email FROM users WHERE role='admin' AND status='active'")]
+            notify_bg(smtp_conf(c), admins, "【業績管理系統】新帳號待授權：%s" % email,
+                      "%s（%s %s）已完成 Email 驗證，請登入管理後台設定權限並授權。" % (email, u["name"] or "", u["dept"] or ""))
+            return self.send_json({"ok": True})
+
+        if act == "login":
+            email = (d.get("email") or "").strip().lower()
+            u = c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            if u and u["locked_until"] and u["locked_until"] > now():
+                raise ApiError("登入失敗次數過多，請 %d 分鐘後再試" % LOCK_MINUTES, 429)
+            if not u or not check_pw(d.get("password") or "", u["pw_hash"]):
+                if u:
+                    f = (u["failed"] or 0) + 1
+                    c.execute("UPDATE users SET failed=?, locked_until=? WHERE id=?",
+                              (f % MAX_FAIL, later(minutes=LOCK_MINUTES) if f >= MAX_FAIL else None, u["id"]))
+                    audit(c, {"email": email}, "登入失敗", email, "鎖定 %d 分鐘" % LOCK_MINUTES if f >= MAX_FAIL else "第 %d 次" % f)
+                raise ApiError("Email 或密碼錯誤", 401, commit=True)
+            msg = {"unverified": "此帳號尚未完成 Email 驗證", "pending": "帳號已驗證，正在等待管理者授權",
+                   "disabled": "此帳號已停用，請洽系統管理者", "rejected": "此帳號申請未通過，請洽系統管理者"}.get(u["status"])
+            if msg:
+                return self.send_json({"error": msg, "status": u["status"]}, 403)
+            if is_expired(u):
+                audit(c, u, "登入失敗", email, "帳號已於 %s 到期" % u["expires_at"])
+                return self.send_json({"error": "此帳號已於 %s 到期，請洽系統管理者" % u["expires_at"], "status": "expired"}, 403)
+            tok = secrets.token_urlsafe(32)
+            ua = self.headers.get("User-Agent", "")
+            lid = c.execute("INSERT INTO session_log(user_id,email,login_at,last_seen,ip,ua) VALUES(?,?,?,?,?,?)",
+                            (u["id"], u["email"], now(), now(), REQ.ip, ua_short(ua))).lastrowid
+            c.execute("INSERT INTO sessions(token,user_id,expires,log_id) VALUES(?,?,?,?)", (tok, u["id"], later(hours=SESSION_HOURS), lid))
+            REQ.sid = lid
+            c.execute("UPDATE users SET failed=0, locked_until=NULL, last_login=?, reset_requested_at=NULL WHERE id=?", (now(), u["id"]))
+            audit(c, u, "登入")
+            return self.send_json({"user": public_user(u)}, cookie=self.cookie(tok, SESSION_HOURS * 3600))
+
+        if act == "logout":
+            ck = SimpleCookie(self.headers.get("Cookie") or "")
+            if "sid" in ck:
+                if user:
+                    audit(c, user, "登出")
+                end_sessions(c, "登出", token=ck["sid"].value)
+            return self.send_json({"ok": True}, cookie=self.cookie("", 0))
+
+        if act == "forgot":
+            # 不論帳號是否存在，回覆內容都相同，避免被用來查詢哪些 Email 有帳號
+            email = norm_email(d.get("email"))
+            if not email or "@" not in email:
+                raise ApiError("請輸入正確的 Email")
+            u = c.execute("SELECT * FROM users WHERE email=? AND status='active'", (email,)).fetchone()
+            sent = False
+            if smtp_conf(c).get("host"):
+                sent = True                                                # 無此帳號時不寄信，但回覆相同
+                if u:
+                    try:
+                        sent = issue_code(c, email, "reset")[0]
+                    except ApiError:                                       # 1 分鐘內重複申請：沿用剛寄出的驗證碼
+                        sent = True
+                if sent:
+                    return self.send_json({"ok": True, "sent": True, "message":
+                                           "若 %s 為啟用中的帳號，重設密碼驗證碼已寄出，請至信箱收信（%d 分鐘內有效）" % (email, CODE_MINUTES)})
+            # 未設定寄信伺服器或寄信失敗：改為送出「密碼重設申請」，由系統管理者設定臨時密碼
+            # （同時產生驗證碼顯示在伺服器視窗，管理者也可直接把驗證碼告知本人）
+            if u:
+                if not smtp_conf(c).get("host"):
+                    try:
+                        issue_code(c, email, "reset")
+                    except ApiError:
+                        pass
+                last = u["reset_requested_at"]
+                if not last or last < (datetime.datetime.now() - datetime.timedelta(seconds=60)).strftime("%Y-%m-%d %H:%M:%S"):
+                    c.execute("UPDATE users SET reset_requested_at=? WHERE id=?", (now(), u["id"]))
+                    audit(c, {"email": email}, "申請重設密碼", email, "等候系統管理者設定臨時密碼")
+                    admins = [r["email"] for r in c.execute("SELECT email FROM users WHERE role='admin' AND status='active'")]
+                    notify_bg(smtp_conf(c), admins, "【業績管理系統】密碼重設申請",
+                              "您好：\n\n%s 申請重設密碼，請至「管理後台 → 帳號管理」為其設定臨時密碼。" % email)
+            return self.send_json({"ok": True, "sent": False, "requested": True, "message":
+                                   "已送出密碼重設申請。系統管理者處理後會提供您臨時密碼，以臨時密碼登入後須先設定新密碼。"
+                                   "（若 %s 不是啟用中的帳號，申請不會成立）" % email})
+
+        if act == "reset":
+            email = norm_email(d.get("email"))
+            check_pw_rule(d.get("password"))
+            check_code(c, email, "reset", d.get("code"))
+            c.execute("""UPDATE users SET pw_hash=?, failed=0, locked_until=NULL, must_change_pw=0, reset_requested_at=NULL
+                         WHERE email=?""", (hash_pw(d["password"]), email))
+            r = c.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
+            if r:
+                end_sessions(c, "重設密碼", user_id=r["id"])
+            audit(c, {"email": email}, "重設密碼", email)
+            return self.send_json({"ok": True})
+
+        if act == "prefs":
+            if not user:
+                raise ApiError("請先登入", 401)
+            prefs = d.get("prefs") if isinstance(d.get("prefs"), dict) else {}
+            b = json.dumps(prefs, ensure_ascii=False)
+            if len(b) > 20000:
+                raise ApiError("設定內容過大")
+            c.execute("UPDATE users SET prefs=? WHERE id=?", (b, user["id"]))
+            return self.send_json({"ok": True})
+
+        if act == "password":
+            if not user:
+                raise ApiError("請先登入", 401)
+            if not check_pw(d.get("old") or "", user["pw_hash"]):
+                raise ApiError("目前密碼錯誤")
+            check_pw_rule(d.get("new"))
+            if d.get("new") == d.get("old"):
+                raise ApiError("新密碼不可與目前密碼相同")
+            c.execute("UPDATE users SET pw_hash=?, must_change_pw=0 WHERE id=?", (hash_pw(d["new"]), user["id"]))
+            first = bool(user.get("must_change_pw"))
+            audit(c, user, "變更密碼", "", "首次登入變更初始密碼，須以新密碼重新登入" if first else "")
+            if first:      # 變更初始（臨時）密碼後結束本次登入，須以新密碼重新登入
+                end_sessions(c, "變更初始密碼", user_id=user["id"])
+            return self.send_json({"ok": True, "relogin": first})
+        raise ApiError("not found", 404)
+
+    # ----- 管理後台
+    def api_admin(self, c, user, method, parts):
+        res = parts[0] if parts else ""
+        rid = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+        sub = parts[2] if len(parts) > 2 else None
+
+        if res == "users" and method == "POST" and rid is None:
+            d = self.jbody()
+            email = norm_email(d.get("email"))
+            if not txt(d.get("name")):
+                raise ApiError("請填寫姓名")
+            if c.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
+                raise ApiError("此 Email 已有帳號")
+            check_pw_rule(d.get("password"))
+            role = "admin" if d.get("role") == "admin" else "user"
+            exp = clean_expiry(d.get("expires_at"))
+            cp = clean_perms(d.get("perms") or {})
+            if role == "user" and not any(p["view"] for p in cp.values()):
+                raise ApiError("請至少勾選一個頁面的「檢視」權限")
+            dp = clean_dom_perms(d.get("domain_perms"))
+            must = 1 if d.get("must_change", True) else 0
+            uid = c.execute("""INSERT INTO users(email,name,dept,pw_hash,role,status,perms,created_at,verified_at,approved_at,
+                               approved_by,expires_at,must_change_pw,created_by,domain_perms) VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?)""",
+                            (email, txt(d.get("name")), txt(d.get("dept")), hash_pw(d["password"]), role,
+                             json.dumps(cp, ensure_ascii=False), now(), "（管理者建立）", now(), user["email"], exp, must,
+                             user["email"], json.dumps(dp, ensure_ascii=False))).lastrowid
+            audit(c, user, "新增帳號", email, "姓名：%s；部門：%s；角色：%s；有效期限：%s；首次登入須改密碼：%s；權限：%s；應用領域：%s" % (
+                txt(d.get("name")), txt(d.get("dept")) or "—", "管理者" if role == "admin" else "一般使用者", exp or "永久",
+                "是" if must else "否", "全部" if role == "admin" else perm_text(cp), "全部" if role == "admin" else dom_text(dp)))
+            mailed = False
+            if d.get("notify"):
+                try:
+                    mailed = send_mail(smtp_conf(c), email, "【業績管理系統】帳號已建立",
+                                       "您好 %s：\n\n系統管理者已為您建立業績管理系統帳號。\n\n帳號：%s\n初始密碼：%s\n%s%s\n業績管理系統" % (
+                                           txt(d.get("name")), email, d["password"],
+                                           "首次登入後請立即變更密碼。\n" if must else "",
+                                           "帳號有效期限至 %s。\n" % exp if exp else ""))
+                except Exception as e:
+                    print("[寄信失敗] %s：%s" % (email, e))
+            return self.send_json({"id": uid, "mailed": mailed})
+
+        if res == "staff":
+            if method == "GET":
+                out = rows(c.execute("SELECT * FROM staff ORDER BY status, dept, name_zh"))
+                for r in out:
+                    r["roles"] = json.loads(r["roles"] or "[]")
+                    r["usage"] = opt_usage(c, STAFF_USES, r["name_zh"])
+                names = {r["name_zh"] for r in out}
+                others = [{"value": v, "usage": opt_usage(c, STAFF_USES, v)} for v in sorted(opt_distinct(c, STAFF_USES) - names)]
+                return self.send_json({"rows": out, "others": others, "tables": [n for _, _, n in STAFF_USES]})
+            if method == "POST" and len(parts) > 1 and parts[1] == "import":
+                data = self.body()
+                r = import_rows(c, "staff", data)
+                audit(c, user, "新增人員", "匯入 Excel", "匯入 %d 筆，略過 %d 筆" % (r["imported"], r["skipped"]))
+                return self.send_json(r)
+            d = self.jbody()
+            if method == "POST":
+                o = clean_staff(c, d)
+                if c.execute("SELECT 1 FROM staff WHERE name_zh=?", (o["name_zh"],)).fetchone():
+                    raise ApiError("「%s」已存在，同名人員請加註區別（例如：王小明A）" % o["name_zh"])
+                sid = insert(c, "staff", STAFF_FIELDS, o)
+                audit(c, user, "新增人員", o["name_zh"], staff_text(o))
+                return self.send_json({"id": sid})
+            old = c.execute("SELECT * FROM staff WHERE id=?", (rid,)).fetchone() if rid else None
+            if not old:
+                raise ApiError("找不到人員", 404)
+            if method == "PUT":
+                o = clean_staff(c, d)
+                if c.execute("SELECT 1 FROM staff WHERE name_zh=? AND id<>?", (o["name_zh"], rid)).fetchone():
+                    raise ApiError("「%s」已存在" % o["name_zh"])
+                update(c, "staff", STAFF_FIELDS, o, rid)
+                n = 0
+                if o["name_zh"] != old["name_zh"]:
+                    c.execute("UPDATE staff SET manager=? WHERE manager=?", (o["name_zh"], old["name_zh"]))
+                    if d.get("cascade", True):
+                        n = opt_replace(c, STAFF_USES, old["name_zh"], o["name_zh"])
+                audit(c, user, "修改人員", o["name_zh"], staff_text(o) + (
+                    "；姓名由「%s」改為「%s」，同步更新資料 %d 筆" % (old["name_zh"], o["name_zh"], n) if o["name_zh"] != old["name_zh"] else ""))
+                return self.send_json({"ok": True, "updated": n})
+            if method == "DELETE":
+                used = sum(opt_usage(c, STAFF_USES, old["name_zh"]).values())
+                if used and not d.get("force"):
+                    raise ApiError("此人員已有 %d 筆訂單／案源使用，建議改為「離職」；若仍要刪除，資料上的姓名會保留" % used)
+                c.execute("DELETE FROM staff WHERE id=?", (rid,))
+                audit(c, user, "刪除人員", old["name_zh"], "已使用的 %d 筆資料保留原姓名" % used if used else "")
+                return self.send_json({"ok": True})
+
+        # ---------- 成案機率等級：/api/admin/prob-levels
+        if res == "prob-levels" and method == "PUT":
+            d = self.jbody()
+            old = {x["pct"]: x for x in prob_levels(c)}
+            new, seen = [], set()
+            for i, x in enumerate(d.get("levels") or []):
+                try:
+                    pct = int(str(x.get("pct")).strip().rstrip("%"))
+                except (TypeError, ValueError):
+                    raise ApiError("第 %d 列：成案機率請填 0～100 的整數" % (i + 1))
+                name, meaning, mode = txt(x.get("name")), txt(x.get("meaning")) or "", x.get("mode") or "weighted"
+                if not 0 <= pct <= 100:
+                    raise ApiError("第 %d 列：成案機率請填 0～100 的整數" % (i + 1))
+                if pct in seen:
+                    raise ApiError("成案機率 %d%% 重複" % pct)
+                if not name or len(name) > 30:
+                    raise ApiError("%d%% 的等級名稱必填，且不超過 30 字" % pct)
+                if len(meaning) > 200:
+                    raise ApiError("%d%% 的代表意義不超過 200 字" % pct)
+                if mode not in PROB_MODES:
+                    raise ApiError("統計方式不正確")
+                seen.add(pct)
+                new.append({"pct": pct, "name": name, "meaning": meaning, "mode": mode})
+            if not new:
+                raise ApiError("請至少設定一個成案機率等級")
+            c.execute("DELETE FROM prob_levels")
+            for x in new:
+                c.execute("INSERT INTO prob_levels VALUES(?,?,?,?)", (x["pct"], x["name"], x["meaning"], x["mode"]))
+            # 同一機率的等級改名時，案源的「洽談進度」一併改為新名稱
+            n = 0
+            for x in new:
+                o = old.get(x["pct"])
+                if o and o["name"] != x["name"]:
+                    n += c.execute("UPDATE opportunities SET stage=? WHERE stage=?", (level_label(x), level_label(o))).rowcount
+            audit(c, user, "設定成案機率等級", "", "；".join("%d%% %s（%s）" % (x["pct"], x["name"], PROB_MODES[x["mode"]].split("（")[0]) for x in sorted(new, key=lambda x: -x["pct"]))
+                  + ("；更新案源洽談進度 %d 筆" % n if n else ""))
+            return self.send_json({"ok": True, "updated": n})
+
+        # ---------- 年度應用領域設定：/api/admin/domain-years/{年度}[/動作]
+        if res == "domain-years" and rid:
+            y = rid if rid > 1911 else rid + 1911
+            if not 2000 <= y <= 2100:
+                raise ApiError("年度不正確")
+            act = parts[2] if len(parts) > 2 else ""
+            d = self.jbody() if method in ("POST", "PUT", "DELETE") else {}
+            lbl = "%d 年應用領域" % y
+            K = lambda dn, sv="": dn + (SUB_SEP + sv if sv else "")  # noqa: E731
+
+            def put_items(tree):
+                c.execute("DELETE FROM domain_year_items WHERE year=?", (y,))
+                for i, (dn, subs) in enumerate(tree.items()):
+                    ensure_master(c, dn)
+                    c.execute("INSERT INTO domain_year_items VALUES(?,?,'',?)", (y, dn, i))
+                    for j, sv in enumerate(subs):
+                        ensure_master(c, dn, sv)
+                        c.execute("INSERT INTO domain_year_items VALUES(?,?,?,?)", (y, dn, sv, j))
+
+            def need_year():
+                if not year_has(c, y):
+                    raise ApiError("%d 年尚未建立應用領域設定" % y)
+                return year_tree_cfg(c, y)
+
+            def ok_name(x):
+                if not x or len(x) > 50 or SUB_SEP in x:
+                    raise ApiError("名稱必填、不超過 50 字，且不可含「%s」" % SUB_SEP)
+
+            if method == "GET" and act == "usage":           # 該年度各分類的訂單／案源筆數
+                cnt = {}
+                for t, col in YEAR_DATE_COL.items():
+                    for r in c.execute("SELECT domain, COALESCE(sub_domain,'') AS s, COUNT(*) AS n FROM %s WHERE substr(%s,1,4)=? AND COALESCE(domain,'')<>'' GROUP BY 1,2" % (t, col), (str(y),)):
+                        x = cnt.setdefault(r["domain"] + "\t" + r["s"], {"domain": r["domain"], "sub": r["s"], "orders": 0, "opportunities": 0})
+                        x[t] = r["n"]
+                for r in c.execute("SELECT domain, COALESCE(sub_domain,'') AS s, COUNT(*) AS n FROM domain_targets WHERE year=? GROUP BY 1,2", (y,)):
+                    x = cnt.setdefault(r["domain"] + "\t" + r["s"], {"domain": r["domain"], "sub": r["s"], "orders": 0, "opportunities": 0})
+                    x["targets"] = r["n"]
+                return self.send_json({"rows": list(cnt.values())})
+
+            if method == "POST" and act == "create":
+                if year_has(c, y):
+                    raise ApiError("%d 年已經有設定" % y)
+                src = d.get("copy_from")
+                if src == "master":
+                    tree, maps = domain_tree(c), []
+                elif src in (None, "", "blank"):
+                    tree, maps = {}, []
+                else:
+                    sy = int(src)
+                    if not year_has(c, sy):
+                        raise ApiError("%s 年沒有設定可複製" % src)
+                    tree = year_tree_cfg(c, sy)
+                    maps = c.execute("SELECT from_domain, from_sub, to_domain, to_sub FROM domain_year_map WHERE year=?", (sy,)).fetchall()
+                c.execute("INSERT INTO domain_year_meta VALUES(?,?,?)", (y, now(), str(src or "blank")))
+                put_items(tree)
+                for m in maps:
+                    c.execute("INSERT OR IGNORE INTO domain_year_map VALUES(?,?,?,?,?)", (y, *m))
+                audit(c, user, "建立年度應用領域", lbl, {"master": "以目前所有應用領域建立", "blank": "空白建立"}.get(str(src or "blank"), "複製 %s 年設定" % src))
+                return self.send_json({"ok": True})
+
+            if method == "DELETE" and not act:
+                c.execute("DELETE FROM domain_year_items WHERE year=?", (y,))
+                c.execute("DELETE FROM domain_year_map WHERE year=?", (y,))
+                c.execute("DELETE FROM domain_year_meta WHERE year=?", (y,))
+                audit(c, user, "取消年度應用領域設定", lbl, "恢復為所有應用領域")
+                return self.send_json({"ok": True})
+
+            if method == "PUT" and not act:            # 一次儲存：啟用項目＋統計對應（相容舊版）
+                master = domain_tree(c)
+                tree = {}
+                for it in d.get("items") or []:
+                    dn, sv = txt(it[0]), txt(it[1]) if len(it) > 1 else None
+                    if dn not in master or (sv and sv not in master[dn]):
+                        raise ApiError("「%s」不在選單中" % K(dn, sv or ""))
+                    tree.setdefault(dn, [])
+                    if sv and sv not in tree[dn]:
+                        tree[dn].append(sv)
+                if not tree:
+                    raise ApiError("請至少啟用一個應用領域")
+                tree = {dn: [x for x in master[dn] if x in tree[dn]] for dn in master if dn in tree}
+                maps = {}
+                for m in d.get("maps") or []:
+                    fd, fs, td, ts = (txt(x) for x in (list(m) + [None] * 4)[:4])
+                    if not fd or not td:
+                        continue
+                    if td not in tree or (ts and ts not in tree[td]):
+                        raise ApiError("對應目標「%s」不是 %d 年度啟用的應用領域" % (K(td, ts or ""), y))
+                    if (fd, fs or "") != (td, ts or ""):
+                        maps[(fd, fs or "")] = (td, ts or "")
+                c.execute("INSERT OR IGNORE INTO domain_year_meta VALUES(?,?,?)", (y, now(), "manual"))
+                put_items(tree)
+                c.execute("DELETE FROM domain_year_map WHERE year=?", (y,))
+                for (fd, fs), (td, ts) in maps.items():
+                    c.execute("INSERT INTO domain_year_map VALUES(?,?,?,?,?)", (y, fd, fs, td, ts))
+                audit(c, user, "設定年度應用領域", lbl, "啟用：%s；統計對應：%s" % (
+                    "、".join(dn + ("（%s）" % "、".join(sub) if sub else "") for dn, sub in tree.items()),
+                    "、".join("%s→%s" % (K(*f), K(*t)) for f, t in maps.items()) or "無"))
+                return self.send_json({"ok": True})
+
+            if method == "PUT" and act == "maps":
+                tree = need_year()
+                c.execute("DELETE FROM domain_year_map WHERE year=?", (y,))
+                out = []
+                for m in d.get("maps") or []:
+                    fd, fs, td, ts = (txt(x) for x in (list(m) + [None] * 4)[:4])
+                    if not fd or not td:
+                        continue
+                    if td not in tree or (ts and ts not in tree[td]):
+                        raise ApiError("歸入的項目「%s」不是 %d 年度的應用領域" % (K(td, ts or ""), y))
+                    if (fd, fs or "") != (td, ts or ""):
+                        c.execute("INSERT OR REPLACE INTO domain_year_map VALUES(?,?,?,?,?)", (y, fd, fs or "", td, ts or ""))
+                        out.append("%s→%s" % (K(fd, fs or ""), K(td, ts or "")))
+                audit(c, user, "設定年度應用領域", lbl, "統計歸入：" + ("、".join(out) or "無"))
+                return self.send_json({"ok": True})
+
+            tree = need_year()
+            dn, sv = txt(d.get("domain")), txt(d.get("sub"))
+
+            if method == "POST" and act == "item":           # 新增第1階或第2階
+                if sv:
+                    ok_name(sv)
+                    if dn not in tree:
+                        raise ApiError("%d 年沒有「%s」" % (y, dn))
+                    if sv in tree[dn]:
+                        raise ApiError("「%s」底下已有「%s」" % (dn, sv))
+                    tree[dn].append(sv)
+                else:
+                    ok_name(dn)
+                    if dn in tree:
+                        raise ApiError("%d 年已有「%s」" % (y, dn))
+                    tree[dn] = []
+                put_items(tree)
+                c.execute("DELETE FROM domain_year_map WHERE year=? AND from_domain=? AND from_sub=?", (y, dn, sv or ""))
+                audit(c, user, "新增選單項目", lbl, K(dn, sv or ""))
+                return self.send_json({"ok": True})
+
+            if method == "PUT" and act == "order":
+                vals = [str(x) for x in d.get("values") or []]
+                cur = tree[dn] if dn else list(tree)
+                if sorted(vals) != sorted(cur):
+                    raise ApiError("項目清單已變更，請重新整理後再試")
+                if dn:
+                    tree[dn] = vals
+                else:
+                    tree = {k: tree[k] for k in vals}
+                put_items(tree)
+                audit(c, user, "調整選單順序", lbl, (dn + "：" if dn else "") + "、".join(vals))
+                return self.send_json({"ok": True})
+
+            if method == "PUT" and act == "rename":
+                v = txt(d.get("value"))
+                ok_name(v)
+                if dn not in tree or (sv and sv not in tree[dn]):
+                    raise ApiError("找不到「%s」" % K(dn, sv or ""))
+                n = 0
+                if sv:
+                    if v != sv and v in tree[dn]:
+                        raise ApiError("「%s」底下已有「%s」" % (dn, v))
+                    tree[dn] = [v if x == sv else x for x in tree[dn]]
+                    put_items(tree)
+                    if d.get("data", True):
+                        n = year_data_move(c, y, dn, sv, dn, v)
+                    else:                                       # 不同步資料時，該年度目標仍跟著改名（目標不能留在已不存在的名稱下）
+                        move_targets(c, dn, sv, dn, v, year=y)
+                    c.execute("UPDATE OR IGNORE domain_year_map SET to_sub=? WHERE year=? AND to_domain=? AND to_sub=?", (v, y, dn, sv))
+                    gc_master(c, dn, sv)
+                else:
+                    if v != dn and v in tree:
+                        raise ApiError("%d 年已有「%s」" % (y, v))
+                    tree = {(v if k == dn else k): subs for k, subs in tree.items()}
+                    put_items(tree)
+                    if d.get("data", True):
+                        n = year_data_move(c, y, dn, None, v, None)
+                    else:
+                        move_targets(c, dn, None, v, None, year=y)
+                    c.execute("UPDATE OR IGNORE domain_year_map SET to_domain=? WHERE year=? AND to_domain=?", (v, y, dn))
+                    if v != dn:
+                        for x in [r[0] for r in c.execute("SELECT value FROM domain_subs WHERE domain=?", (dn,))]:
+                            gc_master(c, dn, x)
+                        gc_master(c, dn)
+                audit(c, user, "修改選單項目", lbl, "「%s」改為「%s」；更新 %d 年資料 %d 筆" % (K(dn, sv or ""), K(dn, v) if sv else v, y, n))
+                return self.send_json({"ok": True, "updated": n})
+
+            if method == "DELETE" and act == "item":
+                mode, to = d.get("mode") or "keep", txt(d.get("to"))
+                if dn not in tree or (sv and sv not in tree[dn]):
+                    raise ApiError("找不到「%s」" % K(dn, sv or ""))
+                td, ts = (to.split(SUB_SEP, 1) + [""])[:2] if to else (None, "")
+                if mode in ("map", "move"):
+                    if not td or td not in tree or (ts and ts not in tree.get(td, [])) or (td, ts) == (dn, sv or ""):
+                        raise ApiError("請選擇 %d 年度要歸入的項目" % y)
+                    if not sv and td == dn:
+                        raise ApiError("不可歸入自己底下的第2階")
+                if sv:
+                    tree[dn] = [x for x in tree[dn] if x != sv]
+                else:
+                    tree.pop(dn)
+                put_items(tree)
+                n = 0
+                if mode == "map":
+                    c.execute("INSERT OR REPLACE INTO domain_year_map VALUES(?,?,?,?,?)", (y, dn, sv or "", td, ts))
+                elif mode == "move":
+                    n = year_data_move(c, y, dn, sv if sv else None, td, ts if (sv or ts) else None)
+                c.execute("DELETE FROM domain_year_map WHERE year=? AND to_domain=?" + (" AND to_sub=?" if sv else ""), (y, dn) + ((sv,) if sv else ()))
+                if mode == "move":
+                    gc_master(c, dn, sv) if sv else gc_master(c, dn)
+                audit(c, user, "刪除選單項目", lbl, "移除「%s」；%s" % (K(dn, sv or ""), {
+                    "map": "本年度統計歸入「%s」" % to, "move": "本年度資料 %d 筆改為「%s」" % (n, to)}.get(mode, "資料保留原分類")))
+                return self.send_json({"ok": True, "updated": n})
+
+            if method == "POST" and act == "move":            # 第2階移到本年度另一個第1階底下（拖拉）
+                td, before, mode = txt(d.get("to_domain")), txt(d.get("before")), d.get("mode") or "move"
+                if dn not in tree or not sv or sv not in tree[dn]:
+                    raise ApiError("找不到「%s」" % K(dn, sv or ""))
+                if td not in tree:
+                    raise ApiError("%d 年沒有「%s」" % (y, td))
+                if td == dn:
+                    raise ApiError("已在「%s」底下" % td)
+                merged = sv in tree[td]
+                tree[dn] = [x for x in tree[dn] if x != sv]
+                if not merged:
+                    pos = tree[td].index(before) if before in tree[td] else len(tree[td])
+                    tree[td].insert(pos, sv)
+                put_items(tree)
+                n = 0
+                if mode == "map":
+                    c.execute("INSERT OR REPLACE INTO domain_year_map VALUES(?,?,?,?,?)", (y, dn, sv, td, sv))
+                else:
+                    n = year_data_move(c, y, dn, sv, td, sv)
+                    c.execute("DELETE FROM domain_year_map WHERE year=? AND from_domain=? AND from_sub=?", (y, dn, sv))
+                c.execute("UPDATE OR REPLACE domain_year_map SET to_domain=? WHERE year=? AND to_domain=? AND to_sub=?", (td, y, dn, sv))
+                c.execute("DELETE FROM domain_year_map WHERE year=? AND from_domain=? AND from_sub=?", (y, td, sv))
+                if mode != "map":
+                    gc_master(c, dn, sv)
+                audit(c, user, "移動第2階", lbl, "「%s」移到「%s」底下%s；%s" % (
+                    K(dn, sv), td, "（與既有項目合併）" if merged else "",
+                    "本年度資料 %d 筆一併搬移" % n if mode != "map" else "資料不變，統計歸入「%s」" % K(td, sv)))
+                return self.send_json({"ok": True, "updated": n, "merged": merged})
+
+            if method == "POST" and act == "demote":          # 第1階轉為本年度另一個第1階底下的第2階
+                v, parent, child = txt(d.get("value")), txt(d.get("parent")), txt(d.get("child"))
+                if v not in tree:
+                    raise ApiError("%d 年沒有「%s」" % (y, v))
+                ok_name(parent)
+                ok_name(child)
+                if parent == v:
+                    raise ApiError("請選擇其他第1階")
+                if tree[v]:
+                    raise ApiError("「%s」底下已有第2階，無法再轉為第2階" % v)
+                new = {}
+                for k, subs in tree.items():
+                    if k == v:
+                        new.setdefault(parent, tree.get(parent, []))
+                    elif k == parent:
+                        new[k] = subs
+                    else:
+                        new[k] = subs
+                new.setdefault(parent, [])
+                if child not in new[parent]:
+                    new[parent].append(child)
+                put_items(new)
+                n = year_data_move(c, y, v, None, parent, child)
+                c.execute("UPDATE OR IGNORE domain_year_map SET to_domain=?, to_sub=? WHERE year=? AND to_domain=?", (parent, child, y, v))
+                gc_master(c, v)
+                audit(c, user, "轉為第2階", lbl, "「%s」改為「%s」；更新 %d 年資料 %d 筆" % (v, K(parent, child), y, n))
+                return self.send_json({"ok": True, "updated": n})
+
+            raise ApiError("不支援的操作", 405)
+
+        if res == "options" and len(parts) > 1 and parts[1] == "case_type":
+            return self.admin_case_type(c, user, parts, method)
+
+        if res == "options":
+            cat = parts[1] if len(parts) > 1 else ""
+            if cat not in ADMIN_OPTIONS:
+                raise ApiError("不明的選單類別", 404)
+            label, uses = ADMIN_OPTIONS[cat]
+            vals = [r["value"] for r in c.execute("SELECT value FROM options WHERE category=? ORDER BY sort", (cat,))]
+
+            def usage(v):
+                return opt_usage(c, uses, v)
+
+            def save(lst):
+                c.execute("DELETE FROM options WHERE category=?", (cat,))
+                for i, v in enumerate(lst):
+                    c.execute("INSERT INTO options VALUES(?,?,?)", (cat, v, i))
+
+            # ---- 應用領域第2階：/api/admin/options/domain/sub[/order]、/domain/demote（第1階轉為其他領域的第2階）
+            if cat == "domain" and len(parts) > 2 and parts[2] in ("sub", "demote"):
+                d = self.jbody()
+                tree = domain_tree(c)
+                lbl = "應用領域第2階"
+
+                def save_subs(dn, lst):
+                    c.execute("DELETE FROM domain_subs WHERE domain=?", (dn,))
+                    for i, x in enumerate(lst):
+                        c.execute("INSERT INTO domain_subs VALUES(?,?,?)", (dn, x, i))
+
+                def ok_name(x):
+                    if not x or len(x) > 50 or SUB_SEP in x:
+                        raise ApiError("第2階名稱必填、不超過 50 字，且不可含「%s」" % SUB_SEP)
+
+                if parts[2] == "demote" and method == "POST":
+                    v, parent, child = txt(d.get("value")), txt(d.get("parent")), txt(d.get("child"))
+                    if v not in vals:
+                        raise ApiError("找不到「%s」" % v)
+                    if not parent or parent == v or SUB_SEP in parent or len(parent) > 50:
+                        raise ApiError("請選擇或輸入要併入的第1階應用領域（不可與原項目相同）")
+                    ok_name(child)
+                    if tree.get(v) or any(c.execute("SELECT 1 FROM %s WHERE domain=? AND COALESCE(sub_domain,'')<>''" % t, (v,)).fetchone()
+                                          for t, _ in SUB_TABLES):
+                        raise ApiError("「%s」底下已有第2階項目或資料，無法再轉為第2階" % v)
+                    save([parent if x == v else x for x in vals] if parent not in vals else [x for x in vals if x != v])
+                    subs = tree.get(parent, [])
+                    if child not in subs:
+                        save_subs(parent, subs + [child])
+                    n = sum(c.execute("UPDATE %s SET domain=?, sub_domain=? WHERE domain=?" % t, (parent, child, v)).rowcount for t, _ in SUB_TABLES)
+                    move_targets(c, v, None, parent, child)
+                    case_types_move(c, v, parent)
+                    f = lambda a, b: (parent, child) if a == v else (a, b)  # noqa: E731
+                    year_rewrite(c, f)
+                    audit(c, user, "轉為第2階", label, "「%s」改為「%s%s%s」%s；同步更新資料 %d 筆與應用領域目標" % (
+                        v, parent, SUB_SEP, child, "（新增第1階「%s」）" % parent if parent not in vals else "", n))
+                    return self.send_json({"ok": True, "updated": n})
+
+                dn = txt(d.get("domain"))
+                if dn not in tree:
+                    raise ApiError("找不到第1階應用領域「%s」" % dn)
+                subs = tree[dn]
+                if method == "POST":
+                    v = txt(d.get("value"))
+                    ok_name(v)
+                    if v in subs:
+                        raise ApiError("「%s」底下已有「%s」" % (dn, v))
+                    save_subs(dn, subs + [v])
+                    audit(c, user, "新增選單項目", lbl, dn + SUB_SEP + v)
+                    return self.send_json({"ok": True})
+                if method == "PUT" and len(parts) > 3 and parts[3] == "order":
+                    new = [str(x) for x in d.get("values") or []]
+                    if sorted(new) != sorted(subs):
+                        raise ApiError("項目清單已變更，請重新整理後再試")
+                    save_subs(dn, new)
+                    audit(c, user, "調整選單順序", lbl, dn + "：" + "、".join(new))
+                    return self.send_json({"ok": True})
+                if method == "PUT":
+                    old, v = txt(d.get("old")), txt(d.get("value"))
+                    if old not in subs:
+                        raise ApiError("找不到「%s」" % old)
+                    ok_name(v)
+                    if v != old and v in subs:
+                        raise ApiError("「%s」底下已有「%s」" % (dn, v))
+                    save_subs(dn, [v if x == old else x for x in subs])
+                    n = 0
+                    if d.get("cascade", True) and v != old:
+                        n = sum(c.execute("UPDATE %s SET sub_domain=? WHERE domain=? AND sub_domain=?" % t, (v, dn, old)).rowcount for t, _ in SUB_TABLES)
+                        move_targets(c, dn, old, dn, v)
+                    if v != old:
+                        year_rewrite(c, lambda a, b: (dn, v) if (a, b) == (dn, old) else (a, b))
+                    audit(c, user, "修改選單項目", lbl, "%s：「%s」改為「%s」；同步更新資料 %d 筆" % (dn, old, v, n))
+                    return self.send_json({"ok": True, "updated": n})
+                if method == "DELETE":
+                    v, mode, to = txt(d.get("value")), d.get("mode") or "keep", txt(d.get("replace"))
+                    if v not in subs:
+                        raise ApiError("找不到「%s」" % v)
+                    if mode == "replace" and (to not in subs or to == v):
+                        raise ApiError("替換的項目不正確")
+                    save_subs(dn, [x for x in subs if x != v])
+                    n = 0
+                    if mode in ("replace", "clear"):
+                        nv = to if mode == "replace" else None
+                        n = sum(c.execute("UPDATE %s SET sub_domain=? WHERE domain=? AND sub_domain=?" % t, (nv, dn, v)).rowcount for t, _ in SUB_TABLES)
+                        move_targets(c, dn, v, dn, nv or "")
+                    hit = lambda a, b: (a, b) == (dn, v)  # noqa: E731
+                    if mode == "replace":
+                        year_rewrite(c, lambda a, b: (dn, to) if hit(a, b) else (a, b))
+                    else:
+                        year_rewrite(c, lambda a, b: None if hit(a, b) else (a, b),
+                                     f_from=(lambda a, b: (dn, "") if hit(a, b) else (a, b)) if mode == "clear" else None,
+                                     f_to=lambda a, b: (dn, "") if hit(a, b) else (a, b))
+                    audit(c, user, "刪除選單項目", lbl, "%s：刪除「%s」；%s" % (dn, v, {
+                        "replace": "已使用的 %d 筆改為「%s」" % (n, to), "clear": "已使用的 %d 筆改為不分第2階" % n}.get(mode, "已使用的資料保留原值")))
+                    return self.send_json({"ok": True, "updated": n})
+                raise ApiError("不支援的操作", 405)
+
+            # ---- 案件狀態預設值：PUT /api/admin/options/case_status/default {value}（空白＝不設預設）
+            if cat == "case_status" and len(parts) > 2 and parts[2] == "default" and method == "PUT":
+                v = txt(self.jbody().get("value")) or ""
+                if v and v not in vals:
+                    raise ApiError("「%s」不在案件狀態選單中" % v)
+                set_setting(c, "case_status_default", v)
+                audit(c, user, "設定預設值", label, "預設值改為「%s」" % (v or "（不設預設）"))
+                return self.send_json({"ok": True})
+            if method == "GET" and len(parts) <= 2:
+                items = [{"value": v, "usage": usage(v)} for v in vals]
+                if cat == "domain":
+                    tree = domain_tree(c)
+                    for it in items:
+                        dn = it["value"]
+                        it["subs"] = [{"value": sv, "usage": sub_usage(c, dn, sv)} for sv in tree.get(dn, [])]
+                        used = set()
+                        for t, _ in SUB_TABLES:
+                            used |= {r[0] for r in c.execute("SELECT DISTINCT sub_domain FROM %s WHERE domain=? AND COALESCE(sub_domain,'')<>''" % t, (dn,))}
+                        it["sub_others"] = [{"value": sv, "usage": sub_usage(c, dn, sv)} for sv in sorted(used - set(tree.get(dn, [])))]
+                        it["nosub"] = sub_usage(c, dn, "")
+                # 資料中有使用、但不在選單內的值（例如匯入的舊資料）
+                extra = opt_distinct(c, uses)
+                others = [{"value": v, "usage": usage(v)} for v in sorted(extra - set(vals))]
+                out = {"label": label, "items": items, "others": others, "tables": [n for _, _, n in uses]}
+                if cat == "case_status":
+                    out["default"] = case_status_default(c)
+                return self.send_json(out)
+            # ---- 重新分類：列出使用某項目的資料、逐筆／批次改為其他項目、以 Excel 帶入建議
+            if len(parts) > 2 and parts[2] in ("usage", "reassign", "suggest"):
+                if any((t, col) in JSON_COLS for t, col, _ in uses):
+                    raise ApiError("此選單不支援重新分類")
+                if parts[2] == "usage" and method == "GET":
+                    v = self.query.get("value") or ""
+                    qy = int(self.query.get("year") or 0) if (self.query.get("year") or "").isdigit() else 0
+                    qs = self.query.get("sub")
+                    out = []
+                    for t, col, name in uses:
+                        extra, args = "", [v]
+                        if qy and cat == "domain":
+                            extra += " AND substr(%s,1,4)=?" % YEAR_DATE_COL[t]
+                            args.append(str(qy))
+                        if qs is not None and cat == "domain":
+                            extra += " AND COALESCE(sub_domain,'')=?"
+                            args.append(qs)
+                        if t == "orders":
+                            q = """SELECT id, open_date AS date, project_no, customer, project_name AS name, amount, order_type, domain, sub_domain, sales
+                                   FROM orders WHERE %s=?%s ORDER BY open_date, id""" % (col, extra)
+                        else:
+                            q = """SELECT id, expected_month AS date, NULL AS project_no, customer, content AS name, est_amount AS amount,
+                                   order_type, domain, sub_domain, owner AS sales FROM opportunities WHERE %s=?%s ORDER BY expected_month, id""" % (col, extra)
+                        for r in c.execute(q, args):
+                            x = dict(r)
+                            x["table"], x["source"] = t, name
+                            out.append(x)
+                    if cat == "domain":
+                        tree = domain_tree_year(c, qy) if qy else domain_tree(c)
+                        vals2 = []
+                        for x in tree:
+                            vals2 += [x] + [x + SUB_SEP + sv for sv in tree.get(x, [])]
+                        return self.send_json({"rows": out, "values": vals2})
+                    return self.send_json({"rows": out, "values": vals})
+                if parts[2] == "reassign" and method == "PUT":
+                    d = self.jbody()
+                    tables = {t: col for t, col, _ in uses}
+                    cnt = collections.Counter()
+                    tree = domain_tree(c) if cat == "domain" else {}
+                    for ch in d.get("changes") or []:
+                        t, v = ch.get("table"), txt(ch.get("value"))
+                        if t not in tables:
+                            raise ApiError("資料來源不正確")
+                        if cat == "domain":
+                            dn, sv = split_dom(c, v)
+                            if dn not in vals or (sv and sv not in tree.get(dn, [])):
+                                raise ApiError("「%s」不在%s選單中" % (v, label))
+                            n = c.execute("UPDATE %s SET domain=?, sub_domain=? WHERE id=?" % t, (dn, sv, int(ch["id"]))).rowcount
+                        else:
+                            if v not in vals:
+                                raise ApiError("「%s」不在%s選單中" % (v, label))
+                            n = c.execute("UPDATE %s SET %s=? WHERE id=?" % (t, tables[t]), (v, int(ch["id"]))).rowcount
+                        cnt[v] += n
+                    audit(c, user, "重新分類", label, "「%s」共 %d 筆：%s" % (
+                        d.get("from") or "", sum(cnt.values()), "、".join("改為「%s」%d 筆" % kv for kv in cnt.items())))
+                    return self.send_json({"ok": True, "updated": sum(cnt.values())})
+                if parts[2] == "suggest" and method == "POST":
+                    data = self.body()
+                    table = read_table(data)
+                    hr = next((i for i, r in enumerate(table) if "系統編號" in [norm(h) for h in r]), None)
+                    if hr is None:
+                        raise ApiError("找不到「系統編號」欄位")
+                    hs = [norm(h) for h in table[hr]]
+                    ci = hs.index("系統編號")
+                    vi = next((i for i, h in enumerate(hs) if h in ("新分類", "建議分類", "新應用領域", "新訂單類型", "改為")), None)
+                    ti = next((i for i, h in enumerate(hs) if h in ("資料來源", "來源")), None)
+                    if vi is None:
+                        raise ApiError("找不到「建議分類」或「新分類」欄位")
+                    out, bad = {}, []
+                    for r in table[hr + 1:]:
+                        if ci >= len(r) or r[ci] in (None, ""):
+                            continue
+                        v = txt(r[vi] if vi < len(r) else None)
+                        src = "opportunities" if ti is not None and ti < len(r) and "案源" in str(r[ti] or "") else "orders"
+                        ok = v in vals
+                        if v and cat == "domain":
+                            dn, sv = split_dom(c, v)
+                            if dn in vals and (not sv or sv in domain_tree(c).get(dn, [])):
+                                v, ok = dn + (SUB_SEP + sv if sv else ""), True
+                        if v and not ok:
+                            bad.append(v)
+                            continue
+                        if v:
+                            out["%s:%d" % (src, int(num(r[ci])))] = v
+                    return self.send_json({"map": out, "unknown": sorted(set(bad))})
+
+            d = self.jbody()
+            if method == "POST":
+                v = txt(d.get("value"))
+                if not v or len(v) > 50:
+                    raise ApiError("項目名稱必填，且不超過 50 字")
+                if v in vals:
+                    raise ApiError("「%s」已存在" % v)
+                save(vals + [v])
+                audit(c, user, "新增選單項目", label, v)
+                return self.send_json({"ok": True})
+            if method == "PUT" and len(parts) > 2 and parts[2] == "order":
+                new = [str(x) for x in d.get("values") or []]
+                if sorted(new) != sorted(vals):
+                    raise ApiError("項目清單已變更，請重新整理後再試")
+                save(new)
+                audit(c, user, "調整選單順序", label, "、".join(new))
+                return self.send_json({"ok": True})
+            if method == "PUT":
+                old, v = txt(d.get("old")), txt(d.get("value"))
+                if old not in vals:
+                    raise ApiError("找不到「%s」" % old)
+                if not v or len(v) > 50:
+                    raise ApiError("項目名稱必填，且不超過 50 字")
+                if v != old and v in vals:
+                    raise ApiError("「%s」已存在" % v)
+                save([v if x == old else x for x in vals])
+                n = 0
+                if cat == "case_status" and v != old and get_setting(c, "case_status_default", CASE_STATUS_DEFAULT) == old:
+                    set_setting(c, "case_status_default", v)        # 預設值跟著改名
+                if cat == "domain" and v != old:
+                    c.execute("UPDATE domain_subs SET domain=? WHERE domain=?", (v, old))
+                    case_types_move(c, old, v)
+                    year_rewrite(c, lambda a, b: (v, b) if a == old else (a, b))
+                if d.get("cascade", True) and v != old:
+                    n = opt_replace(c, uses, old, v)
+                    if cat == "domain":
+                        move_targets(c, old, None, v, None)
+                audit(c, user, "修改選單項目", label, "「%s」改為「%s」；同步更新資料 %d 筆" % (old, v, n))
+                return self.send_json({"ok": True, "updated": n})
+            if method == "DELETE":
+                v, rep_to = txt(d.get("value")), txt(d.get("replace"))
+                if v not in vals:
+                    raise ApiError("找不到「%s」" % v)
+                if rep_to and (rep_to not in vals or rep_to == v):
+                    raise ApiError("替換的項目不正確")
+                save([x for x in vals if x != v])
+                n = 0
+                if cat == "domain":
+                    tree = collections.defaultdict(list)
+                    for r in c.execute("SELECT domain, value FROM domain_subs ORDER BY sort"):
+                        tree[r["domain"]].append(r["value"])
+                    if rep_to:          # 第2階一併移到替換的項目底下
+                        merged = tree.get(rep_to, []) + [x for x in tree.get(v, []) if x not in tree.get(rep_to, [])]
+                        c.execute("DELETE FROM domain_subs WHERE domain=?", (rep_to,))
+                        for i, x in enumerate(merged):
+                            c.execute("INSERT INTO domain_subs VALUES(?,?,?)", (rep_to, x, i))
+                        move_targets(c, v, None, rep_to, None)
+                        year_rewrite(c, lambda a, b: (rep_to, b) if a == v else (a, b))
+                    else:
+                        year_rewrite(c, lambda a, b: None if a == v else (a, b), f_from=lambda a, b: (a, b),
+                                     f_to=lambda a, b: None if a == v else (a, b))
+                    c.execute("DELETE FROM domain_subs WHERE domain=?", (v,))
+                    if rep_to:
+                        case_types_move(c, v, rep_to)
+                    else:
+                        c.execute("DELETE FROM case_types WHERE domain=?", (v,))
+                if rep_to:
+                    n = opt_replace(c, uses, v, rep_to)
+                elif cat == "staff_role":          # 角色被刪除：從人員身上移除該角色
+                    n = opt_replace(c, uses, v, None)
+                total = sum(usage(v).values())
+                audit(c, user, "刪除選單項目", label, "刪除「%s」；%s" % (
+                    v, "已使用的 %d 筆改為「%s」" % (n, rep_to) if rep_to else "已使用的 %d 筆保留原值" % total))
+                return self.send_json({"ok": True, "updated": n})
+
+        if res == "users":
+            if method == "GET":
+                us = rows(c.execute("""SELECT id,email,name,dept,role,status,perms,domain_perms,created_at,verified_at,
+                                       approved_at,approved_by,last_login,locked_until,expires_at,must_change_pw,created_by,
+                                       reset_requested_at FROM users ORDER BY
+                                       CASE WHEN reset_requested_at IS NOT NULL THEN 0 ELSE 1 END,
+                                       CASE status WHEN 'pending' THEN 0 WHEN 'unverified' THEN 1
+                                       WHEN 'active' THEN 2 ELSE 3 END, id"""))
+                for u in us:
+                    u["perms"] = user_perms(u)
+                    u["domain_perms"] = dom_scope(u)
+                return self.send_json({"users": us, "pages": PAGES})
+            u = c.execute("SELECT * FROM users WHERE id=?", (rid,)).fetchone() if rid else None
+            if not u:
+                raise ApiError("找不到帳號", 404)
+            n_admin = c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND status='active'").fetchone()[0]
+            if method == "PUT" and not sub:
+                d = self.jbody()
+                role = d.get("role") if d.get("role") in ("admin", "user") else u["role"]
+                status = d.get("status") if d.get("status") in ("unverified", "pending", "active", "disabled", "rejected") else u["status"]
+                if u["id"] == user["id"] and (role != "admin" or status != "active"):
+                    raise ApiError("不能停用或降級自己的管理者帳號")
+                if u["role"] == "admin" and u["status"] == "active" and (role != "admin" or status != "active") and n_admin <= 1:
+                    raise ApiError("系統至少需保留一位啟用中的管理者")
+                exp = clean_expiry(d.get("expires_at")) if "expires_at" in d else u["expires_at"]
+                if u["id"] == user["id"] and exp != u["expires_at"]:
+                    raise ApiError("不能變更自己帳號的有效期限")
+                if role == "admin" and status == "active" and exp and exp < today_str() and u["role"] == "admin" and n_admin <= 1:
+                    raise ApiError("系統至少需保留一位有效的管理者")
+                cp = clean_perms(d.get("perms") or {})
+                perms = json.dumps(cp, ensure_ascii=False)
+                dp = clean_dom_perms(d["domain_perms"]) if "domain_perms" in d else dom_scope(dict(u, role="user"))
+                c.execute("UPDATE users SET domain_perms=? WHERE id=?", (json.dumps(dp, ensure_ascii=False), u["id"]))
+                newly = status == "active" and u["status"] != "active"
+                c.execute("UPDATE users SET expires_at=? WHERE id=?", (exp, u["id"]))
+                c.execute("""UPDATE users SET name=?, dept=?, role=?, status=?, perms=?,
+                             approved_at=COALESCE(CASE WHEN ? THEN ? END, approved_at),
+                             approved_by=COALESCE(CASE WHEN ? THEN ? END, approved_by) WHERE id=?""",
+                          (txt(d.get("name")) or u["name"], txt(d.get("dept")), role, status, perms,
+                           newly, now(), newly, user["email"], u["id"]))
+                if status != "active":
+                    end_sessions(c, "管理者停用帳號", user_id=u["id"])
+                elif exp and exp < today_str():
+                    end_sessions(c, "帳號到期", user_id=u["id"])
+                if newly and u["status"] == "unverified":
+                    c.execute("UPDATE users SET verified_at=? WHERE id=?", (now() + "（管理者確認）", u["id"]))
+                st_name = {"unverified": "待 Email 驗證", "pending": "待授權", "active": "啟用", "disabled": "停用", "rejected": "已駁回"}
+                audit(c, user, "授權開通" if newly else "設定帳號", u["email"], "角色：%s；狀態：%s；有效期限：%s；權限：%s；應用領域：%s" % (
+                    "管理者" if role == "admin" else "一般使用者", st_name[status], exp or "永久",
+                    "全部" if role == "admin" else perm_text(cp), "全部" if role == "admin" else dom_text(dp)))
+                if newly:
+                    notify_bg(smtp_conf(c), [u["email"]], "【業績管理系統】帳號已開通",
+                              "您好：\n\n您申請的業績管理系統帳號（%s）已由管理者授權開通，請登入使用。%s" % (
+                                  u["email"], "\n帳號有效期限至 %s。" % exp if exp else ""))
+                return self.send_json({"ok": True})
+            if method == "POST" and sub == "password":
+                d = self.jbody()
+                check_pw_rule(d.get("password"))
+                must = 1 if d.get("must_change", True) else 0
+                c.execute("UPDATE users SET pw_hash=?, failed=0, locked_until=NULL, must_change_pw=?, reset_requested_at=NULL WHERE id=?",
+                          (hash_pw(d["password"]), must, u["id"]))
+                end_sessions(c, "管理者重設密碼", user_id=u["id"])
+                audit(c, user, "重設他人密碼", u["email"], "；".join(x for x in (
+                    "處理密碼重設申請" if u["reset_requested_at"] else "", "下次登入須變更密碼" if must else "") if x))
+                return self.send_json({"ok": True})
+            if method == "POST" and sub == "reset-dismiss":
+                c.execute("UPDATE users SET reset_requested_at=NULL WHERE id=?", (u["id"],))
+                audit(c, user, "取消密碼重設申請", u["email"])
+                return self.send_json({"ok": True})
+            if method == "POST" and sub == "unlock":
+                c.execute("UPDATE users SET failed=0, locked_until=NULL WHERE id=?", (u["id"],))
+                audit(c, user, "解除鎖定", u["email"])
+                return self.send_json({"ok": True})
+            if method == "DELETE":
+                if u["id"] == user["id"]:
+                    raise ApiError("不能刪除自己的帳號")
+                if u["role"] == "admin" and u["status"] == "active" and n_admin <= 1:
+                    raise ApiError("系統至少需保留一位啟用中的管理者")
+                end_sessions(c, "帳號刪除", user_id=u["id"])
+                c.execute("DELETE FROM users WHERE id=?", (u["id"],))
+                audit(c, user, "刪除帳號", u["email"])
+                return self.send_json({"ok": True})
+
+        if res == "config":
+            if method == "GET":
+                conf = dict(smtp_conf(c))
+                conf["password_set"] = bool(conf.pop("password", ""))
+                return self.send_json({"smtp": conf, "allowed_domains": get_setting(c, "allowed_domains", [])})
+            if method == "PUT":
+                d = self.jbody()
+                if "smtp" in d:
+                    old = smtp_conf(c)
+                    s = {k: txt(d["smtp"].get(k)) for k in ("host", "port", "security", "user", "from_addr", "from_name")}
+                    s["password"] = d["smtp"].get("password") or old.get("password") or ""
+                    if d["smtp"].get("clear_password"):
+                        s["password"] = ""
+                    set_setting(c, "smtp", s)
+                    audit(c, user, "修改寄信設定", s.get("host") or "")
+                if "allowed_domains" in d:
+                    doms = [x.strip().lower().lstrip("@") for x in d["allowed_domains"] if x.strip()]
+                    set_setting(c, "allowed_domains", doms)
+                    audit(c, user, "修改允許申請網域", "、".join(doms))
+                return self.send_json({"ok": True})
+            if method == "POST" and sub is None and len(parts) > 1 and parts[1] == "test":
+                to = norm_email(self.jbody().get("to"))
+                try:
+                    ok = send_mail(smtp_conf(c), to, "【業績管理系統】測試信", "寄信設定正常。")
+                except Exception as e:
+                    raise ApiError("寄送失敗：%s" % e)
+                if not ok:
+                    raise ApiError("尚未設定寄信伺服器")
+                return self.send_json({"ok": True})
+
+        if res == "audit" and method == "GET":
+            return self.send_json(rows(c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 2000")))
+        raise ApiError("not found", 404)
+
+    # ----- 業務資料
+    def api_data(self, c, user, method, res, rid, sub, parts):
+        need = lambda page, act="view": self.need(user, page, act)  # noqa: E731
+        scope = dom_scope(user)
+        ow, oa = dom_sql(c, scope)                                  # 訂單、收款（跟著所屬訂單）：依立案日期判斷年度
+        aw, aa = dom_sql(c, scope, ycol="o.expected_month")          # 案源、進度紀錄：依預計簽約時間判斷年度
+
+        if res == "track" and method == "POST":
+            # 前端：切換頁面、開啟明細、每分鐘心跳（只更新最後活動時間）
+            d = self.jbody()
+            if d.get("action") in ("瀏覽頁面", "檢視明細", "簡報模式"):
+                audit(c, user, d["action"], str(d.get("target") or "")[:100], str(d.get("detail") or "")[:200])
+            return self.send_json({"ok": True})
+
+        if res == "logs" and method == "GET":
+            need("logs")
+            q = self.query
+            dfrom = (q.get("from") or (datetime.date.today() - datetime.timedelta(days=30)).isoformat())[:10]
+            dto = (q.get("to") or today_str())[:10] + " 23:59:59"
+            kind = parts[1] if len(parts) > 1 else ""
+            if kind == "sessions":
+                out = rows(c.execute("""SELECT l.*, u.name, u.dept,
+                        EXISTS(SELECT 1 FROM sessions s WHERE s.log_id=l.id AND s.expires>?) AS active
+                        FROM session_log l LEFT JOIN users u ON u.id=l.user_id
+                        WHERE l.login_at BETWEEN ? AND ? ORDER BY l.login_at DESC LIMIT 50000""", (now(), dfrom, dto)))
+                return self.send_json({"rows": out, "now": now(), "active_minutes": ACTIVE_MINUTES})
+            if kind == "events":
+                out = rows(c.execute("""SELECT a.*, u.name, u.dept, l.login_at AS session_login, l.ua
+                        FROM audit a LEFT JOIN users u ON u.email=a.user_email
+                        LEFT JOIN session_log l ON l.id=a.session_id
+                        WHERE a.at BETWEEN ? AND ? ORDER BY a.id DESC LIMIT 100000""", (dfrom, dto)))
+                return self.send_json({"rows": out, "now": now()})
+
+        if res == "dashboard" and method == "GET":
+            # 看板只回傳計算所需欄位，不含客戶名稱等明細（簽約或營收看板任一可檢視即可）
+            if not (user_perms(user)["dashboard"]["view"] or user_perms(user)["revenue"]["view"]):
+                need("dashboard")
+            # 只能看部分應用領域時：全公司目標改為可看領域的目標合計
+            dw, da = dom_sql(c, scope, dcol="domain", scol="sub_domain", ycol="year")
+            if scope["view"] == "*":
+                tg = rows(c.execute("SELECT * FROM targets"))
+            else:
+                tg = rows(c.execute("""SELECT year, month, SUM(sign_target) AS sign_target, SUM(revenue_target) AS revenue_target
+                                       FROM domain_targets WHERE %s GROUP BY year, month""" % dw, da))
+            return self.send_json({
+                "orders": rows(c.execute("""SELECT id, open_date, amount, order_type, domain, sub_domain, project_no, customer, project_name, sales
+                                           FROM orders o WHERE """ + ow, oa)),
+                "payments": rows(c.execute("""SELECT p.id, p.order_id, p.pay_date, p.amount, p.invoice_no, p.note
+                                             FROM payments p JOIN orders o ON o.id=p.order_id WHERE """ + ow, oa)),
+                "opps": rows(c.execute("""SELECT id, expected_month, est_amount, probability, converted_order_id,
+                                          order_type, domain, sub_domain, affiliate, affiliate_name, status, customer, content,
+                                          owner, stage, lead_unit, status_note, site_location, case_type, case_status, conv_status FROM opportunities o WHERE """ + aw, aa)),
+                "targets": tg, "scoped": scope["view"] != "*",
+                "domain_targets": rows(c.execute("SELECT * FROM domain_targets WHERE " + dw, da)),
+                "options": self.options(c)})
+
+        if res == "staff" and method == "GET":
+            out = rows(c.execute("SELECT id, name_zh, name_en, dept, title, roles, status FROM staff ORDER BY dept, name_zh"))
+            for r in out:
+                r["roles"] = json.loads(r["roles"] or "[]")
+            return self.send_json(out)
+
+        if res == "order-list" and method == "GET":
+            # 收款明細選擇訂單用的精簡清單
+            if not (user_perms(user)["payments"]["view"] or user_perms(user)["orders"]["view"]):
+                raise ApiError("您沒有此功能的權限", 403)
+            return self.send_json(rows(c.execute(
+                "SELECT id, project_no, customer, project_name, amount, collected, domain, sub_domain, open_date FROM orders o WHERE %s ORDER BY project_no" % ow, oa)))
+
+        if res == "options" and method == "GET":
+            return self.send_json(self.options(c))
+        if res == "options" and method == "PUT":
+            need("settings", "edit")
+            for cat, vals in self.jbody().items():
+                if cat not in DEFAULT_OPTIONS or cat in ADMIN_OPTIONS:
+                    continue                      # 訂單類型、應用領域改由管理後台維護
+                c.execute("DELETE FROM options WHERE category=?", (cat,))
+                seen = []
+                for v in vals:
+                    v = str(v).strip()
+                    if v and v not in seen:
+                        seen.append(v)
+                for i, v in enumerate(seen):
+                    c.execute("INSERT INTO options VALUES(?,?,?)", (cat, v, i))
+            audit(c, user, "修改下拉選單")
+            return self.send_json({"ok": True})
+
+        if res == "targets" and len(parts) > 1 and parts[1] == "domains":
+            if method == "GET":
+                need("settings")
+                return self.send_json(rows(c.execute("SELECT * FROM domain_targets ORDER BY year, domain, sub_domain, month")))
+            if method == "PUT":
+                need("settings", "edit")
+                d = self.jbody()
+                year = int(d["year"])
+                for dom in d.get("domains") or []:
+                    need_dom(scope, dom["domain"], "edit", c, txt(dom.get("sub_domain")), year)
+                    for t in dom["months"]:
+                        c.execute("""INSERT OR REPLACE INTO domain_targets(year, domain, sub_domain, month, sign_target, revenue_target)
+                                     VALUES(?,?,?,?,?,?)""", (year, dom["domain"], txt(dom.get("sub_domain")) or "", int(t["month"]),
+                                                             num(t.get("sign_target")) or 0, num(t.get("revenue_target")) or 0))
+                synced = []
+                if d.get("sync_company") and scope["edit"] == "*":
+                    # 全公司目標＝各應用領域（含第2階）合計；該類目標完全沒有領域目標時保留原全公司目標
+                    for k, lb in (("sign_target", "簽約"), ("revenue_target", "營收")):
+                        sums = {r[0]: r[1] for r in c.execute("SELECT month, SUM(%s) FROM domain_targets WHERE year=? GROUP BY month" % k, (year,))}
+                        if not any(sums.values()):
+                            continue
+                        for m in range(1, 13):
+                            c.execute("INSERT OR IGNORE INTO targets(year, month, sign_target, revenue_target) VALUES(?,?,0,0)", (year, m))
+                            c.execute("UPDATE targets SET %s=? WHERE year=? AND month=?" % k, (sums.get(m) or 0, year, m))
+                        synced.append("%s %s" % (lb, "{:,.0f}".format(sum(v or 0 for v in sums.values()))))
+                audit(c, user, "修改目標", "%d 應用領域目標" % year, ("全公司目標同步為各領域合計：" + "、".join(synced)) if synced else "")
+                return self.send_json({"ok": True, "synced": synced})
+
+        if res == "targets" and len(parts) > 1 and parts[1] == "import" and method == "POST":
+            need("settings", "edit")
+            data = self.body()
+            add = parse_qs(urlparse(self.path).query).get("add_subs") == ["1"]
+            if add:
+                self.need_admin(user)
+            r = import_targets(c, data, add)
+            if r["added_subs"]:
+                audit(c, user, "新增選單項目", "應用領域第2階", "匯入目標時新增：" + "、".join(r["added_subs"]))
+            audit(c, user, "匯入 Excel", "目標與設定", "寫入 %d 個月份目標；%s" % (r["cells"], "、".join("%s 年" % y for y in r["years"])))
+            return self.send_json(r)
+
+        if res == "targets" and len(parts) > 1 and parts[1] == "export" and method == "GET":
+            need("settings")
+            year = int(self.query.get("year") or datetime.date.today().year)
+            comp = {r["month"]: r for r in c.execute("SELECT * FROM targets WHERE year=?", (year,))}
+            dom = {(r["domain"], r["sub_domain"], r["month"]): r for r in c.execute("SELECT * FROM domain_targets WHERE year=?", (year,))}
+            tree = domain_tree(c)
+            keys = []
+            for dn, subs in tree.items():
+                has = lambda dn, sv: any(k[0] == dn and k[1] == sv for k in dom)  # noqa: E731
+                if not subs or has(dn, ""):
+                    keys.append((dn, ""))
+                keys += [(dn, sv) for sv in subs]
+            keys += sorted({(k[0], k[1]) for k in dom} - set(keys))
+            data = []
+            for m in range(1, 13):
+                r = comp.get(m)
+                data.append([year, m, "全公司", None, r["sign_target"] if r else 0, r["revenue_target"] if r else 0])
+            for dn, sv in keys:
+                for m in range(1, 13):
+                    r = dom.get((dn, sv, m))
+                    data.append([year, m, dn, sv or None, r["sign_target"] if r else 0, r["revenue_target"] if r else 0])
+            cols = [{"t": "年度"}, {"t": "月份", "type": "int"}, {"t": "應用領域"}, {"t": "第2階"}, {"t": "簽約目標", "type": "money"}, {"t": "營收目標", "type": "money"}]
+            fmt = "csv" if self.query.get("fmt") == "csv" else "xlsx"
+            if fmt == "xlsx":
+                yt = domain_tree_year(c, year)
+                with_lists(cols, {"年度": list(range(year - 1, year + 3)), "月份": list(range(1, 13)) + ["全年"],
+                                  "應用領域": ["全公司"] + list(yt), "第2階": {"dep": "應用領域", "map": yt}})
+            b = build_csv(cols, data) if fmt == "csv" else build_xlsx("目標", cols, data, title="%d 年目標（應用領域「全公司」＝公司總目標；金額單位：元）" % year)
+            audit(c, user, "匯出 CSV" if fmt == "csv" else "匯出 Excel", "目標與設定", "%d 年目標" % year)
+            return send_file_bytes(self, b, fmt)
+
+        if res == "targets":
+            if method == "GET":
+                need("settings")
+                return self.send_json(rows(c.execute("SELECT * FROM targets ORDER BY year, month")))
+            if method == "PUT":
+                need("settings", "edit")
+                d = self.jbody()
+                for t in d["months"]:
+                    c.execute("INSERT OR REPLACE INTO targets VALUES(?,?,?,?)",
+                              (int(d["year"]), int(t["month"]), num(t.get("sign_target")) or 0, num(t.get("revenue_target")) or 0))
+                audit(c, user, "修改目標", str(d["year"]))
+                return self.send_json({"ok": True})
+
+        if res == "batch" and method == "POST" and len(parts) > 1:
+            return self.send_json(batch_run(c, user, scope, parts[1], self.jbody(), need))
+
+        if res == "orders":
+            if method == "GET" and rid is None:
+                need("orders")
+                return self.send_json(rows(c.execute("SELECT * FROM orders o WHERE %s ORDER BY open_date DESC, id DESC" % ow, oa)))
+            old_o = c.execute("SELECT * FROM orders WHERE id=?", (rid,)).fetchone() if rid else None
+            if rid and old_o:
+                need_dom(scope, old_o["domain"], "view" if method == "GET" else "edit", c, old_o["sub_domain"], old_o["open_date"])
+            if method == "POST" and rid is None:
+                need("orders", "create")
+                o = fix_dom(c, clean_order(self.jbody()))
+                need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
+                check_order(c, o)
+                oid = insert(c, "orders", EDIT_FIELDS, o)
+                sync_collected(c, oid)
+                audit(c, user, "新增訂單", o["project_no"])
+                return self.send_json({"id": oid})
+            if method == "PUT" and rid:
+                need("orders", "edit")
+                o = fix_dom(c, clean_order(self.jbody()))
+                need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
+                check_order(c, o, rid)
+                update(c, "orders", EDIT_FIELDS, o, rid)
+                sync_collected(c, rid)
+                audit(c, user, "修改訂單", o["project_no"])
+                return self.send_json({"ok": True})
+            if method == "DELETE" and rid:
+                need("orders", "delete")
+                r = c.execute("SELECT project_no FROM orders WHERE id=?", (rid,)).fetchone()
+                n = c.execute("SELECT COUNT(*) FROM payments WHERE order_id=?", (rid,)).fetchone()[0]
+                if n:
+                    self.need(user, "payments", "delete")
+                c.execute("UPDATE opportunities SET converted_order_id=NULL, conv_status=NULL WHERE converted_order_id=?", (rid,))
+                c.execute("DELETE FROM payments WHERE order_id=?", (rid,))
+                c.execute("DELETE FROM orders WHERE id=?", (rid,))
+                audit(c, user, "刪除訂單", r["project_no"] if r else str(rid), "連同收款 %d 筆" % n)
+                return self.send_json({"ok": True})
+
+        if res == "payments":
+            if method == "GET" and rid is None:
+                need("payments")
+                return self.send_json(rows(c.execute("""SELECT p.*, o.project_no, o.customer, o.project_name, o.domain
+                    FROM payments p JOIN orders o ON o.id=p.order_id WHERE %s ORDER BY p.pay_date DESC, p.id DESC""" % ow, oa)))
+            if method in ("POST", "PUT"):
+                need("payments", "create" if method == "POST" else "edit")
+                o = clean_payment(self.jbody())
+                od = c.execute("SELECT project_no, domain, sub_domain, open_date FROM orders WHERE id=?", (o["order_id"],)).fetchone()
+                if not od:
+                    raise ApiError("對應的訂單不存在")
+                need_dom(scope, od["domain"], "edit", c, od["sub_domain"], od["open_date"])
+                if method == "PUT" and rid:
+                    po = c.execute("SELECT o.domain, o.sub_domain, o.open_date FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.id=?", (rid,)).fetchone()
+                    if po:
+                        need_dom(scope, po["domain"], "edit", c, po["sub_domain"], po["open_date"])
+                if method == "POST" and rid is None:
+                    pid = insert(c, "payments", PAY_FIELDS, o)
+                elif method == "PUT" and rid:
+                    old = c.execute("SELECT order_id FROM payments WHERE id=?", (rid,)).fetchone()
+                    update(c, "payments", PAY_FIELDS, o, rid)
+                    if old:
+                        sync_collected(c, old["order_id"])
+                    pid = rid
+                else:
+                    raise ApiError("not found", 404)
+                sync_collected(c, o["order_id"])
+                audit(c, user, "新增收款" if method == "POST" else "修改收款", od["project_no"],
+                      "%s %s" % (o["pay_date"], o["amount"]))
+                return self.send_json({"id": pid})
+            if method == "DELETE" and rid:
+                need("payments", "delete")
+                old = c.execute("SELECT p.*, o.project_no, o.domain, o.sub_domain, o.open_date FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.id=?", (rid,)).fetchone()
+                if old:
+                    need_dom(scope, old["domain"], "edit", c, old["sub_domain"], old["open_date"])
+                c.execute("DELETE FROM payments WHERE id=?", (rid,))
+                if old:
+                    sync_collected(c, old["order_id"])
+                    audit(c, user, "刪除收款", old["project_no"], "%s %s" % (old["pay_date"], old["amount"]))
+                return self.send_json({"ok": True})
+
+        if res == "opportunities":
+            if method == "GET" and rid is None:
+                need("opps")
+                return self.send_json(rows(c.execute("""SELECT o.*,
+                    (SELECT COUNT(*) FROM opp_logs l WHERE l.opp_id=o.id) AS log_count,
+                    (SELECT log_date FROM opp_logs l WHERE l.opp_id=o.id ORDER BY log_date DESC, id DESC LIMIT 1) AS last_log_date,
+                    (SELECT content FROM opp_logs l WHERE l.opp_id=o.id ORDER BY log_date DESC, id DESC LIMIT 1) AS last_log
+                    FROM opportunities o WHERE %s ORDER BY expected_month, id""" % aw, aa)))
+            old_p = c.execute("SELECT * FROM opportunities WHERE id=?", (rid,)).fetchone() if rid else None
+            if rid and not old_p:
+                raise ApiError("找不到此案源", 404)
+            if old_p:
+                need_dom(scope, old_p["domain"], "view" if method == "GET" else "edit", c, old_p["sub_domain"], old_p["expected_month"])
+            if method == "GET" and rid and sub == "logs":
+                need("opps")
+                return self.send_json(rows(c.execute("SELECT * FROM opp_logs WHERE opp_id=? ORDER BY log_date DESC, id DESC", (rid,))))
+            if method == "POST" and rid and sub == "logs":
+                need("opps", "edit")
+                lg = clean_log(self.jbody())
+                lid = c.execute("""INSERT INTO opp_logs(opp_id, log_date, content, next_action, author, author_email, created_at, updated_at)
+                                   VALUES(?,?,?,?,?,?,?,?)""", (rid, lg["log_date"], lg["content"], lg["next_action"],
+                                                               user["name"] or user["email"], user["email"], now(), now())).lastrowid
+                c.execute("UPDATE opportunities SET updated_at=? WHERE id=?", (now(), rid))
+                audit(c, user, "新增進度紀錄", old_p["customer"] or "", "%s %s" % (lg["log_date"], lg["content"][:80]))
+                return self.send_json({"id": lid})
+            if method == "POST" and rid is None:
+                need("opps", "create")
+                body = self.jbody()
+                o = opp_def(c, fix_dom(c, clean_opp(body)))
+                need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["expected_month"])
+                fl = body.get("first_log") if isinstance(body.get("first_log"), dict) else None
+                lg = clean_log(fl) if fl and txt(fl.get("content")) else None      # 新增案源時一併填寫的第一筆處理進度紀錄
+                oid = insert(c, "opportunities", OPP_FIELDS, o)
+                audit(c, user, "新增機會案源", o["customer"] or "", o["content"] or "")
+                if lg:
+                    c.execute("""INSERT INTO opp_logs(opp_id, log_date, content, next_action, author, author_email, created_at, updated_at)
+                                 VALUES(?,?,?,?,?,?,?,?)""", (oid, lg["log_date"], lg["content"], lg["next_action"],
+                                                             user["name"] or user["email"], user["email"], now(), now()))
+                    audit(c, user, "新增進度紀錄", o["customer"] or "", "%s %s" % (lg["log_date"], lg["content"][:80]))
+                return self.send_json({"id": oid})
+            if method == "PUT" and rid and not sub:
+                need("opps", "edit")
+                o = opp_def(c, fix_dom(c, clean_opp(self.jbody())))
+                need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["expected_month"])
+                if old_p and old_p["converted_order_id"]:      # 由系統轉入的訂單仍存在時，固定為已轉訂單
+                    o["conv_status"] = CONV_DONE
+                update(c, "opportunities", OPP_FIELDS, o, rid)
+                audit(c, user, "修改機會案源", o["customer"] or "", o["content"] or "")
+                return self.send_json({"ok": True})
+            if method == "DELETE" and rid:
+                need("opps", "delete")
+                r = c.execute("SELECT customer, content FROM opportunities WHERE id=?", (rid,)).fetchone()
+                c.execute("DELETE FROM opp_logs WHERE opp_id=?", (rid,))
+                c.execute("DELETE FROM opportunities WHERE id=?", (rid,))
+                audit(c, user, "刪除機會案源", r["customer"] or "" if r else "", r["content"] or "" if r else "")
+                return self.send_json({"ok": True})
+            if method == "POST" and rid and sub == "convert":
+                need("opps", "edit")
+                need("orders", "create")
+                o = fix_dom(c, clean_order(self.jbody()))
+                need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
+                check_order(c, o)
+                oid = insert(c, "orders", EDIT_FIELDS, o, {"source_opp_id": rid})
+                sync_collected(c, oid)
+                c.execute("UPDATE opportunities SET converted_order_id=?, conv_status='已轉訂單', stage=?, probability=1, status='進行中', updated_at=? WHERE id=?",
+                          (oid, "100% 報價單/合約簽回", now(), rid))
+                audit(c, user, "案源轉訂單", o["project_no"])
+                return self.send_json({"id": oid})
+
+        # ---------- 機會案源處理進度紀錄
+        if res == "opp-logs":
+            if method == "GET" and rid is None:
+                need("opps")
+                return self.send_json(rows(c.execute("""SELECT l.*, o.domain, o.sub_domain, o.customer, o.content AS opp_content,
+                    o.owner, o.stage, o.status, o.case_status, o.expected_month, o.est_amount, o.probability, o.converted_order_id, o.conv_status
+                    FROM opp_logs l JOIN opportunities o ON o.id=l.opp_id WHERE %s ORDER BY l.log_date DESC, l.id DESC""" % aw, aa)))
+            lg0 = c.execute("""SELECT l.*, o.domain, o.sub_domain, o.expected_month, o.customer FROM opp_logs l JOIN opportunities o ON o.id=l.opp_id
+                               WHERE l.id=?""", (rid,)).fetchone() if rid else None
+            if not lg0:
+                raise ApiError("找不到此筆紀錄", 404)
+            need("opps", "edit")
+            need_dom(scope, lg0["domain"], "edit", c, lg0["sub_domain"], lg0["expected_month"])
+            if user["role"] != "admin" and lg0["author_email"] != user["email"]:
+                raise ApiError("只能修改或刪除自己建立的進度紀錄（管理者除外）", 403)
+            if method == "PUT":
+                lg = clean_log(self.jbody())
+                c.execute("UPDATE opp_logs SET log_date=?, content=?, next_action=?, updated_at=? WHERE id=?",
+                          (lg["log_date"], lg["content"], lg["next_action"], now(), rid))
+                audit(c, user, "修改進度紀錄", lg0["customer"] or "", "%s %s" % (lg["log_date"], lg["content"][:80]))
+                return self.send_json({"ok": True})
+            if method == "DELETE":
+                c.execute("DELETE FROM opp_logs WHERE id=?", (rid,))
+                audit(c, user, "刪除進度紀錄", lg0["customer"] or "", "%s %s" % (lg0["log_date"], (lg0["content"] or "")[:80]))
+                return self.send_json({"ok": True})
+
+        # ---------- 資料轉換
+        if res == "convert":
+            need("convert")
+            act = parts[1] if len(parts) > 1 else ""
+            if act == "parse" and method == "POST":           # 上傳檔案或貼上表格（純文字，Tab 分隔）
+                return self.send_json(conv_source(self.body(), self.query.get("sheet")))
+            if act == "gsheet" and method == "POST":
+                d = self.jbody()
+                try:
+                    data = gsheet_fetch(d.get("url"))
+                except GsheetError as e:
+                    return self.send_json({"error": str(e), "gs_error": e.kind}, 400)
+                return self.send_json(conv_source(data, d.get("sheet")))
+            if act == "meta" and method == "GET":
+                kind = self.query.get("kind")
+                if kind not in CONV_KINDS:
+                    raise ApiError("目標資料不正確")
+                return self.send_json(conv_meta(c, kind))
+            if act == "templates":
+                tid = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+                if method == "GET":
+                    out = rows(c.execute("SELECT * FROM conv_templates ORDER BY kind, name"))
+                    for t in out:
+                        t["cfg"], t["src_headers"] = json.loads(t["cfg"] or "{}"), json.loads(t["src_headers"] or "[]")
+                    return self.send_json(out)
+                need("convert", "edit")
+                if method == "DELETE" and tid:
+                    t = c.execute("SELECT name FROM conv_templates WHERE id=?", (tid,)).fetchone()
+                    if not t:
+                        raise ApiError("範本不存在", 404)
+                    c.execute("DELETE FROM conv_templates WHERE id=?", (tid,))
+                    audit(c, user, "刪除轉換範本", t["name"])
+                    return self.send_json({"ok": True})
+                d = self.jbody()
+                name, kind, cfg, src = conv_tpl_clean(d)
+                if c.execute("SELECT 1 FROM conv_templates WHERE name=? AND id<>?", (name, tid or -1)).fetchone():
+                    raise ApiError("已有同名的範本「%s」" % name)
+                who = user["name"] or user["email"]
+                if method == "POST":
+                    tid = c.execute("""INSERT INTO conv_templates(name,kind,cfg,src_headers,created_by,updated_by,created_at,updated_at)
+                                       VALUES(?,?,?,?,?,?,?,?)""", (name, kind, cfg, src, who, who, now(), now())).lastrowid
+                    audit(c, user, "新增轉換範本", name, PAGE_NAMES[kind])
+                    return self.send_json({"id": tid})
+                if method == "PUT" and tid:
+                    if not c.execute("SELECT 1 FROM conv_templates WHERE id=?", (tid,)).fetchone():
+                        raise ApiError("範本不存在", 404)
+                    c.execute("UPDATE conv_templates SET name=?, kind=?, cfg=?, src_headers=?, updated_by=?, updated_at=? WHERE id=?",
+                              (name, kind, cfg, src, who, now(), tid))
+                    audit(c, user, "修改轉換範本", name, PAGE_NAMES[kind])
+                    return self.send_json({"id": tid})
+            if act in ("run", "export") and method == "POST":
+                d = self.jbody()
+                kind, cfg = d.get("kind"), d.get("cfg") or {}
+                if kind not in CONV_KINDS:
+                    raise ApiError("目標資料不正確")
+                header, src = d.get("header") or [], d.get("rows") or []
+                if not isinstance(header, list) or not isinstance(src, list):
+                    raise ApiError("資料格式錯誤")
+                titles, out, lns = conv_apply(kind, header, src, cfg, int(d.get("first_ln") or 2))
+                tname = txt(d.get("template")) or "未使用範本"
+                if act == "export":
+                    cols = with_lists([{"t": t, "type": "money" if t in CONV_MONEY else "text"} for t in titles], menu_lists(c), skip=("專案編號",))
+                    audit(c, user, "資料轉換匯出 Excel", PAGE_NAMES[kind], "%d 筆（範本：%s）" % (len(out), tname))
+                    return send_file_bytes(self, build_xlsx(TEMPLATES[kind][0], cols, out), "xlsx")
+                need(kind, "create")
+                up = conv_upsert(cfg, kind)
+                if up:
+                    need(kind, "edit")
+                dry = bool(d.get("dry"))
+                r = import_rows(c, kind, scope=dom_scope(user), table=[titles] + out, lns=lns, upsert=up, user=user, dup_opps=True)
+                r["titles"], r["total"] = titles, len(out)
+                if dry:
+                    r["preview"] = [dict(ln=ln, v=v) for ln, v in zip(lns[:3000], out[:3000])]
+                    c.rollback()                                   # 預覽：同一交易試跑後全部還原
+                    return self.send_json(r)
+                audit(c, user, "資料轉換匯入", PAGE_NAMES[kind], "新增 %d 筆、更新 %d 筆、未變動 %d 筆、略過 %d 筆（範本：%s；方式：%s）" % (
+                    r["imported"], r["updated"], r["unchanged"], r["skipped"], tname, "依比對欄位更新" if up else "只新增"))
+                r.pop("rows", None) if len(r["rows"]) > 5000 else None
+                return self.send_json(r)
+            raise ApiError("not found", 404)
+
+        if res == "import" and method == "POST" and len(parts) > 1 and parts[1] in ("orders", "opps", "payments"):
+            need(parts[1], "create")
+            data = self.body()
+            r = import_rows(c, parts[1], data, dom_scope(user))
+            audit(c, user, "匯入 Excel" if data[:2] == b"PK" else "匯入 CSV", PAGE_NAMES[parts[1]], "匯入 %d 筆，略過 %d 筆" % (r["imported"], r["skipped"]))
+            return self.send_json(r)
+
+        if res == "export" and method == "POST" and len(parts) > 1 and parts[1] in ("xlsx", "csv"):
+            d = self.jbody()
+            page = d.get("page")
+            if page == "admin":
+                self.need_admin(user)
+            elif page in PAGES:
+                need(page, "export")
+            else:
+                raise ApiError("不明的匯出來源")
+            cols = [{"t": str(x.get("t", "")), "type": x.get("type") or "text", "opts": x.get("opts"), "dep": x.get("dep")}
+                    for x in (d.get("columns") or [])][:80]
+            data = d.get("rows") or []
+            if len(data) > 100000:
+                raise ApiError("資料筆數過多")
+            fmt = parts[1]
+            b = build_csv(cols, data, d.get("foot")) if fmt == "csv" else \
+                build_xlsx(d.get("sheet") or PAGE_NAMES.get(page, "Sheet1"), cols, data, d.get("foot"), d.get("title"))
+            audit(c, user, "匯出 CSV" if fmt == "csv" else "匯出 Excel", PAGE_NAMES.get(page, page), "%d 筆；%s" % (len(data), d.get("filter") or ""))
+            return send_file_bytes(self, b, fmt)
+
+        # ---------- 匯入範本：/api/template/{種類}?fmt=xlsx|csv|json
+        if res == "template" and method == "GET" and len(parts) > 1 and parts[1] in TEMPLATES:
+            kind = parts[1]
+            if kind == "staff":
+                self.need_admin(user)
+            elif kind == "targets":
+                need("settings", "edit")
+            else:
+                need(kind, "create")
+            label, fields = TEMPLATES[kind]
+            fmt = self.query.get("fmt") or "xlsx"
+            if fmt == "json":
+                return self.send_json({"name": label, "fields": [{"t": t, "req": r, "desc": d_, "ex": e} for t, r, d_, e in fields]})
+            cols = [{"t": t} for t, _, _, _ in fields]
+            if fmt != "csv":
+                L = menu_lists(c)
+                if kind == "targets":
+                    L["應用領域"] = ["全公司"] + L["應用領域"]
+                    y0 = datetime.date.today().year
+                    L["年度"] = list(range(y0 - 1, y0 + 3))
+                with_lists(cols, L, skip=() if kind == "payments" else ("專案編號",))
+            if fmt == "csv":
+                b = build_csv(cols, [])
+            else:
+                b = add_sheet(build_xlsx(label + "匯入", cols, []), "填寫說明",
+                              [["欄位", "必填", "說明", "範例"]] + [[t, r, d_, e] for t, r, d_, e in fields] +
+                              [[], ["第一張工作表的第 1 列為欄位標題，請從第 2 列開始填寫；欄位順序可調整、不需要的欄位可刪除。"],
+                               ["本說明工作表不會被匯入。也可另存為 CSV（UTF-8）後匯入。"]])
+            audit(c, user, "下載匯入範本", label, fmt.upper())
+            return send_file_bytes(self, b, "csv" if fmt == "csv" else "xlsx")
+
+        if res == "log" and method == "POST":          # 前端匯出時留下紀錄
+            d = self.jbody()
+            page = d.get("page")
+            if page in PAGES:
+                need(page, "export")
+                audit(c, user, "匯出 CSV", PAGE_NAMES[page], "%s 筆" % d.get("count"))
+            return self.send_json({"ok": True})
+
+        raise ApiError("not found", 404)
+
+    def admin_case_type(self, c, user, parts, method):
+        """案件類型（依應用領域）：GET 全部；POST {domain,value}；PUT {domain,old,value,cascade}；
+        PUT /order {domain,values}；DELETE {domain,value,replace}"""
+        label = "案件類型"
+        doms = [r["value"] for r in c.execute("SELECT value FROM options WHERE category='domain' ORDER BY sort")]
+        tree = case_type_tree(c)
+
+        def usage(dn, v):
+            return c.execute("SELECT COUNT(*) FROM opportunities WHERE domain=? AND case_type=?", (dn, v)).fetchone()[0]
+
+        if method == "GET":
+            out = []
+            for dn in doms + sorted(set(tree) - set(doms)):
+                items = [{"value": v, "usage": usage(dn, v)} for v in tree.get(dn, [])]
+                used = {r[0] for r in c.execute("SELECT DISTINCT case_type FROM opportunities WHERE domain=? AND COALESCE(case_type,'')<>''", (dn,))}
+                others = [{"value": v, "usage": usage(dn, v)} for v in sorted(used - set(tree.get(dn, [])))]
+                out.append({"domain": dn, "items": items, "others": others, "inactive": dn not in doms})
+            return self.send_json({"label": label, "domains": out})
+        d = self.jbody()
+        dn = txt(d.get("domain"))
+        if not dn or (dn not in doms and dn not in tree):
+            raise ApiError("請選擇應用領域")
+        vals = tree.get(dn, [])
+        where = "%s（%s）" % (label, dn)
+        if method == "POST":
+            v = txt(d.get("value"))
+            if not v or len(v) > 50:
+                raise ApiError("項目名稱必填，且不超過 50 字")
+            if v in vals:
+                raise ApiError("「%s」已存在" % v)
+            case_types_save(c, dn, vals + [v])
+            audit(c, user, "新增選單項目", where, v)
+            return self.send_json({"ok": True})
+        if method == "PUT" and len(parts) > 2 and parts[2] == "order":
+            new = [str(x) for x in d.get("values") or []]
+            if sorted(new) != sorted(vals):
+                raise ApiError("項目清單已變更，請重新整理後再試")
+            case_types_save(c, dn, new)
+            audit(c, user, "調整選單順序", where, "、".join(new))
+            return self.send_json({"ok": True})
+        if method == "PUT":
+            old, v = txt(d.get("old")), txt(d.get("value"))
+            if old not in vals:
+                raise ApiError("找不到「%s」" % old)
+            if not v or len(v) > 50:
+                raise ApiError("項目名稱必填，且不超過 50 字")
+            if v != old and v in vals:
+                raise ApiError("「%s」已存在" % v)
+            case_types_save(c, dn, [v if x == old else x for x in vals])
+            n = 0
+            if d.get("cascade", True) and v != old:
+                n = c.execute("UPDATE opportunities SET case_type=? WHERE domain=? AND case_type=?", (v, dn, old)).rowcount
+            audit(c, user, "修改選單項目", where, "「%s」改為「%s」；同步更新資料 %d 筆" % (old, v, n))
+            return self.send_json({"ok": True, "updated": n})
+        if method == "DELETE":
+            v, rep_to = txt(d.get("value")), txt(d.get("replace"))
+            if v not in vals:
+                raise ApiError("找不到「%s」" % v)
+            if rep_to and (rep_to not in vals or rep_to == v):
+                raise ApiError("替換的項目不正確")
+            total = usage(dn, v)
+            case_types_save(c, dn, [x for x in vals if x != v])
+            n = c.execute("UPDATE opportunities SET case_type=? WHERE domain=? AND case_type=?", (rep_to, dn, v)).rowcount if rep_to else 0
+            audit(c, user, "刪除選單項目", where, "刪除「%s」；%s" % (
+                v, "已使用的 %d 筆改為「%s」" % (n, rep_to) if rep_to else "已使用的 %d 筆保留原值" % total))
+            return self.send_json({"ok": True, "updated": n})
+        raise ApiError("不支援的操作", 405)
+
+    @staticmethod
+    def options(c):
+        out = {k: [] for k in DEFAULT_OPTIONS}
+        for r in c.execute("SELECT * FROM options ORDER BY category, sort"):
+            out.setdefault(r["category"], []).append(r["value"])
+        out["sub_domain"] = domain_tree(c)
+        out["domain_years"] = domain_years(c)
+        out["case_status_default"] = case_status_default(c)
+        out["case_type"] = case_type_tree(c)
+        out["prob_levels"] = prob_levels(c)
+        if out["prob_levels"]:                    # 洽談進度選單＝成案機率等級
+            out["stage"] = [level_label(x) for x in out["prob_levels"]]
+        return out
+
+
+def arg(name, default=None):
+    if name in sys.argv:
+        i = sys.argv.index(name)
+        if i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+    return default
+
+
+def main():
+    global DB_PATH, PORT
+    PORT = int(arg("--port", PORT))
+    if arg("--data"):
+        DB_PATH = os.path.join(os.path.abspath(arg("--data")), "sales.db")
+    init_db()
+    host = "0.0.0.0" if "--lan" in sys.argv else "127.0.0.1"
+    srv = ThreadingHTTPServer((host, PORT), Handler)
+    url = "http://127.0.0.1:%d" % PORT
+    print("業績管理系統 %s（%s）已啟動：%s" % (APP_VERSION, APP_STAGE, url))
+    if host == "0.0.0.0":
+        print("已開放區網連線，其他電腦請用本機 IP:%d 開啟" % PORT)
+    print("資料庫位置：%s" % DB_PATH)
+    print("未設定寄信伺服器時，驗證碼會顯示在此視窗。關閉此視窗即停止系統。")
+    if "--no-browser" not in sys.argv:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
