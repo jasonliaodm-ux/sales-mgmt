@@ -33,7 +33,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.56"
+APP_VERSION = "v0.57"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -73,10 +73,26 @@ PAGES = {
     "settings": ["view", "edit"],
     "logs": ["view", "export"],
     "convert": ["view", "edit"],          # 資料轉換：view＝使用轉換匯入、edit＝建立／修改轉換範本
+    "trash": ["view", "edit"],            # 回收桶：view＝查看（還原需該資料頁的「刪除」權限）、edit＝永久刪除
+    # 管理後台各頁（依角色逐項授權）
+    "adm_users": ["view", "edit"],
+    "adm_roles": ["view", "edit"],
+    "adm_staff": ["view", "edit"],
+    "adm_options": ["view", "edit"],
+    "adm_prob": ["view", "edit"],
+    "adm_config": ["view", "edit"],
 }
+ADMIN_PAGES = ("adm_users", "adm_roles", "adm_staff", "adm_options", "adm_prob", "adm_config")
+# /api/admin/<資源> → 所屬管理頁面（GET 需「檢視」、其他需「編輯」）
+ADMIN_RES = {"users": "adm_users", "roles": "adm_roles", "staff": "adm_staff", "options": "adm_options",
+             "domain-years": "adm_options", "prob-levels": "adm_prob", "config": "adm_config"}
+ROLE_ADMIN, ROLE_EDITOR, ROLE_VIEWER = "系統管理者", "編輯者", "檢視者"
+TRASH_DAYS = 90                         # 回收桶保留天數，到期自動永久刪除
 
 PAGE_NAMES = {"dashboard": "簽約達成率看板", "revenue": "營收達成率看板", "orders": "已簽約訂單", "payments": "收款明細",
-              "opps": "機會案源", "settings": "目標與設定", "logs": "使用紀錄", "convert": "資料轉換", "admin": "管理後台"}
+              "opps": "機會案源", "settings": "目標與設定", "logs": "使用紀錄", "convert": "資料轉換", "admin": "管理後台",
+              "trash": "回收桶", "adm_users": "帳號管理", "adm_roles": "角色管理", "adm_staff": "人員管理",
+              "adm_options": "選單管理", "adm_prob": "成案機率等級", "adm_config": "寄信與申請設定"}
 ACT_NAMES = {"view": "檢視", "create": "新增", "edit": "編輯", "delete": "刪除", "export": "匯出"}
 
 ORDER_FIELDS = ["order_type", "domain", "sub_domain", "open_date", "project_no", "customer", "project_name",
@@ -122,8 +138,35 @@ def rows(cur):
     return [dict(r) for r in cur.fetchall()]
 
 
+def pre_upgrade_backup():
+    """版號與資料庫記錄的版號不同時（升級），先以 SQLite backup API 備份到 data/備份，再進行結構變更"""
+    if not os.path.exists(DB_PATH) or os.path.getsize(DB_PATH) == 0:
+        return None
+    src = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        try:
+            r = src.execute("SELECT value FROM settings WHERE key='app_version'").fetchone()
+        except sqlite3.Error:
+            return None                                   # 尚未建立資料表的新資料庫
+        old = json.loads(r[0]) if r else "v0.56 以前"
+        if old == APP_VERSION:
+            return None
+        folder = os.path.join(os.path.dirname(DB_PATH), "備份")
+        os.makedirs(folder, exist_ok=True)
+        name = "sales_%s升級前_%s.db" % (re.sub(r"[^\w.]+", "", str(old)) or "舊版", datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
+        dst = sqlite3.connect(os.path.join(folder, name))
+        with dst:
+            src.backup(dst)
+        dst.close()
+        print("升級前已備份資料庫：data\\備份\\%s" % name)
+        return name
+    finally:
+        src.close()
+
+
 def init_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    pre_upgrade_backup()
     with tx() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS orders(
@@ -266,6 +309,26 @@ def init_db():
             c.execute("ALTER TABLE users ADD COLUMN must_change_pw INTEGER DEFAULT 0")
         if "created_by" not in ucols:
             c.execute("ALTER TABLE users ADD COLUMN created_by TEXT")
+        # v0.57：角色（帳號一律透過角色取得權限）
+        c.execute("""CREATE TABLE IF NOT EXISTS roles(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, sys TEXT, perms TEXT NOT NULL DEFAULT '{}',
+            note TEXT, sort INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT)""")
+        if "role_id" not in ucols:
+            c.execute("ALTER TABLE users ADD COLUMN role_id INTEGER")
+        if get_setting(c, "roles_init") is None:
+            roles_init(c)
+        role_sync(c)
+        # v0.57：回收桶、更新歷程
+        c.execute("""CREATE TABLE IF NOT EXISTS trash(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, rid INTEGER, label TEXT, detail TEXT, data TEXT,
+            domain TEXT, sub_domain TEXT, ydate TEXT, deleted_by TEXT, deleted_at TEXT)""")
+        acols2 = [r["name"] for r in c.execute("PRAGMA table_info(audit)")]
+        for col, typ in (("rec_kind", "TEXT"), ("rec_id", "INTEGER"), ("rec_parent", "INTEGER"), ("changes", "TEXT")):
+            if col not in acols2:
+                c.execute("ALTER TABLE audit ADD COLUMN %s %s" % (col, typ))
+        c.execute("CREATE INDEX IF NOT EXISTS ix_audit_rec ON audit(rec_kind, rec_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_audit_par ON audit(rec_kind, rec_parent)")
+        trash_purge(c)
         for cat, vals in DEFAULT_OPTIONS.items():
             if not c.execute("SELECT 1 FROM options WHERE category=?", (cat,)).fetchone():
                 for i, v in enumerate(vals):
@@ -285,6 +348,7 @@ def init_db():
             c.execute("INSERT INTO payments(order_id,pay_date,amount,note,created_at,updated_at) VALUES(?,?,?,?,?,?)",
                       (r["id"], r["open_date"], r["collected"], "期初收款（系統轉入，日期為立案日期，請修正）", now(), now()))
         end_sessions(c, "逾時", expired_only=True)
+        set_setting(c, "app_version", APP_VERSION)
 
 
 def case_status_default(c):
@@ -334,7 +398,8 @@ def set_setting(c, key, value):
 
 ACCOUNT_ACTS = {"登入", "登出", "登入失敗", "變更密碼", "重設密碼", "申請重設密碼", "申請帳號", "完成 Email 驗證", "初始設定"}
 ADMIN_ACTS = {"新增人員", "修改人員", "刪除人員", "設定帳號", "授權開通", "刪除帳號", "重設他人密碼", "取消密碼重設申請", "解除鎖定", "修改寄信設定", "修改允許申請網域",
-              "新增帳號", "新增選單項目", "修改選單項目", "刪除選單項目", "調整選單順序", "重新分類", "轉為第2階", "設定預設值", "設定年度應用領域", "取消年度應用領域設定", "建立年度應用領域", "移動第2階", "設定成案機率等級"}
+              "新增帳號", "新增選單項目", "修改選單項目", "刪除選單項目", "調整選單順序", "重新分類", "轉為第2階", "設定預設值", "設定年度應用領域", "取消年度應用領域設定", "建立年度應用領域", "移動第2階", "設定成案機率等級",
+              "新增角色", "修改角色", "刪除角色"}
 # 由管理後台「選單管理」維護的選單：類別 → (名稱, 使用此欄位的資料表欄位)
 ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已簽約訂單"), ("opportunities", "order_type", "機會案源")]),
                  "domain": ("應用領域", [("orders", "domain", "已簽約訂單"), ("opportunities", "domain", "機會案源")]),
@@ -580,11 +645,15 @@ def category(action):
     return "資料異動"
 
 
-def audit(c, user, action, target="", detail=""):
+def audit(c, user, action, target="", detail="", rec=None, changes=None):
+    """rec＝(資料類別, 資料 id, 上層 id)：供資料明細的「更新歷程」使用；changes＝[{label, old, new}]"""
     sid = getattr(REQ, "sid", None)
-    c.execute("INSERT INTO audit(at,user_email,action,target,detail,session_id,ip,category) VALUES(?,?,?,?,?,?,?,?)",
+    rk, ri, rp = (tuple(rec) + (None, None, None))[:3] if rec else (None, None, None)
+    c.execute("""INSERT INTO audit(at,user_email,action,target,detail,session_id,ip,category,rec_kind,rec_id,rec_parent,changes)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
               (now(), user["email"] if user else "", action, target or "", detail or "", sid,
-               getattr(REQ, "ip", None), category(action)))
+               getattr(REQ, "ip", None), category(action), rk, ri, rp,
+               json.dumps(changes, ensure_ascii=False) if changes else None))
     if sid:
         c.execute("UPDATE session_log SET actions=actions+1, last_seen=? WHERE id=?", (now(), sid))
 
@@ -760,6 +829,147 @@ def user_perms(u):
     return full_perms() if u["role"] == "admin" else clean_perms(json.loads(u["perms"] or "{}"))
 
 
+# ---------- 角色：帳號一律透過角色取得權限；角色權限同步寫入帳號（users.perms／users.role），讀取時不需再查角色
+def role_default_perms(kind):
+    v = {"view": True}
+    if kind == "editor":
+        allp = full_perms()
+        return {"dashboard": allp["dashboard"], "revenue": allp["revenue"], "orders": allp["orders"],
+                "payments": allp["payments"], "opps": allp["opps"], "settings": allp["settings"], "logs": allp["logs"],
+                "convert": allp["convert"], "trash": v}
+    return {p: v for p in ("dashboard", "revenue", "orders", "payments", "opps", "settings", "logs")}
+
+
+def roles_init(c):
+    """第一次導入角色：系統管理者帳號→「系統管理者」角色；其他已開通帳號→「檢視者」角色（2026-12-11 使用者決定）"""
+    for i, (name, sysk, perms, note) in enumerate((
+            (ROLE_ADMIN, "admin", full_perms(), "全部權限（含管理後台），不能修改或刪除"),
+            (ROLE_EDITOR, "editor", role_default_perms("editor"), "資料維護：訂單、收款、案源、目標、資料轉換"),
+            (ROLE_VIEWER, "viewer", role_default_perms("viewer"), "只能檢視"))):
+        if not c.execute("SELECT 1 FROM roles WHERE name=?", (name,)).fetchone():
+            c.execute("INSERT INTO roles(name, sys, perms, note, sort, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                      (name, sysk, json.dumps(clean_perms(perms), ensure_ascii=False), note, i, now(), now()))
+    rid = {r["sys"]: r["id"] for r in c.execute("SELECT id, sys FROM roles WHERE sys IS NOT NULL")}
+    c.execute("UPDATE users SET role_id=? WHERE role='admin' AND role_id IS NULL", (rid["admin"],))
+    c.execute("""UPDATE users SET role_id=? WHERE role<>'admin' AND role_id IS NULL
+                 AND status NOT IN ('unverified','pending','rejected')""", (rid["viewer"],))
+    set_setting(c, "roles_init", now())
+
+
+def admin_role_id(c):
+    r = c.execute("SELECT id FROM roles WHERE sys='admin'").fetchone()
+    return r["id"] if r else None
+
+
+def role_perms(r):
+    return full_perms() if r["sys"] == "admin" else clean_perms(json.loads(r["perms"] or "{}"))
+
+
+def role_sync(c, role_id=None):
+    """把角色權限寫入所屬帳號；未指定角色的帳號（待授權等）沒有任何權限"""
+    for r in c.execute("SELECT * FROM roles" + (" WHERE id=?" if role_id else ""), (role_id,) if role_id else ()).fetchall():
+        c.execute("UPDATE users SET role=?, perms=? WHERE role_id=?",
+                  ("admin" if r["sys"] == "admin" else "user", json.dumps(role_perms(r), ensure_ascii=False), r["id"]))
+    if not role_id:
+        c.execute("UPDATE users SET role='user', perms='{}' WHERE role_id IS NULL OR role_id NOT IN (SELECT id FROM roles)")
+
+
+def get_role(c, rid):
+    r = c.execute("SELECT * FROM roles WHERE id=?", (rid,)).fetchone() if rid else None
+    if not r:
+        raise ApiError("請選擇角色")
+    return r
+
+
+def perms_within(p, limit):
+    return all(not v or (limit.get(pg) or {}).get(a) for pg, acts in p.items() for a, v in acts.items())
+
+
+def dom_within(d, lim):
+    for k in ("view", "edit"):
+        if lim[k] == "*":
+            continue
+        if d[k] == "*" or not set(d[k]) <= set(lim[k]):
+            return False
+    return True
+
+
+def assert_grant(c, actor, role):
+    """非系統管理者不能指派系統管理者角色，也不能指派權限超過自己的角色"""
+    if actor["role"] == "admin":
+        return
+    if role["sys"] == "admin":
+        raise ApiError("只有系統管理者可以指派「%s」角色" % ROLE_ADMIN, 403)
+    if not perms_within(role_perms(role), user_perms(actor)):
+        raise ApiError("不能指派權限超過自己的角色", 403)
+
+
+def approver_emails(c):
+    """新申請、密碼重設申請的通知對象：系統管理者與可編輯帳號管理者"""
+    out = []
+    for r in c.execute("SELECT * FROM users WHERE status='active'").fetchall():
+        if r["role"] == "admin" or user_perms(r)["adm_users"]["edit"]:
+            out.append(r["email"])
+    return out
+
+
+def role_name(c, u):
+    rid = u["role_id"] if "role_id" in u.keys() else None
+    r = c.execute("SELECT name FROM roles WHERE id=?", (rid,)).fetchone() if rid else None
+    return r["name"] if r else ""
+
+
+# ---------- 回收桶：刪除的資料先移到回收桶（可還原），TRASH_DAYS 天後自動永久刪除
+TRASH_KINDS = {"orders": ("已簽約訂單", "orders"), "payments": ("收款明細", "payments"),
+               "opportunities": ("機會案源", "opps"), "opp_logs": ("處理進度紀錄", "opps")}
+
+
+def trash_put(c, user, kind, rid, label, detail, data, dom=None, sub=None, ydate=None):
+    c.execute("""INSERT INTO trash(kind, rid, label, detail, data, domain, sub_domain, ydate, deleted_by, deleted_at)
+                 VALUES(?,?,?,?,?,?,?,?,?,?)""", (kind, rid, label, detail, json.dumps(data, ensure_ascii=False, default=str),
+                                                 dom, sub, ydate, user["email"] if user else "", now()))
+
+
+def trash_purge(c, user=None):
+    cut = (datetime.datetime.now() - datetime.timedelta(days=TRASH_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    old = c.execute("SELECT id, kind, label FROM trash WHERE deleted_at < ?", (cut,)).fetchall()
+    if old:
+        c.execute("DELETE FROM trash WHERE deleted_at < ?", (cut,))
+        audit(c, user, "回收桶自動清除", "%d 筆" % len(old), "超過 %d 天：%s" % (
+            TRASH_DAYS, "；".join("%s %s" % (TRASH_KINDS.get(r["kind"], (r["kind"],))[0], r["label"] or "") for r in old[:50])))
+    return len(old)
+
+
+def row_insert(c, table, row):
+    cols = [r["name"] for r in c.execute("PRAGMA table_info(%s)" % table)]
+    keys = [k for k in cols if k in row]
+    c.execute("INSERT INTO %s(%s) VALUES(%s)" % (table, ",".join(keys), ",".join("?" * len(keys))), [row[k] for k in keys])
+
+
+# ---------- 更新歷程：欄位變更前 → 後
+def chg_text(k, v):
+    if k in ("amount", "est_amount", "est_amount_tax") and v not in (None, ""):
+        return fmt_num(v)
+    return batch_val_text(k, v)
+
+
+def chg_list(fields, before, after):
+    out = []
+    for k in fields:
+        b, a = (before or {}).get(k), (after or {}).get(k)
+        if (a if a not in ("",) else None) == (b if b not in ("",) else None):
+            continue
+        if k in ("amount", "est_amount", "est_amount_tax", "probability") and num(a) == num(b):
+            continue
+        out.append({"label": CHG_LABELS.get(k, k), "old": chg_text(k, b), "new": chg_text(k, a)})
+    return out
+
+
+def chg_snapshot(fields, row):
+    return [{"label": CHG_LABELS.get(k, k), "old": "", "new": chg_text(k, row.get(k))}
+            for k in fields if row.get(k) not in (None, "")]
+
+
 # ---------- 應用領域範圍：{"view": "*" 或 [第1階...], "edit": "*" 或 [...]}；"" 代表「未填應用領域」
 ALL_DOMAINS = {"view": "*", "edit": "*"}
 
@@ -897,7 +1107,11 @@ def public_user(u):
         prefs = json.loads(u["prefs"] or "{}")
     except (ValueError, TypeError, IndexError, KeyError):
         prefs = {}
-    return {"id": u["id"], "email": u["email"], "name": u["name"], "dept": u["dept"], "role": u["role"],
+    try:
+        rn = u["role_name"]
+    except (IndexError, KeyError):
+        rn = ""
+    return {"id": u["id"], "email": u["email"], "name": u["name"], "dept": u["dept"], "role": u["role"], "role_name": rn or "", "role_id": u["role_id"],
             "perms": user_perms(u), "domains": dom_scope(u), "prefs": prefs, "expires_at": u["expires_at"],
             "must_change_pw": bool(u["must_change_pw"])}
 
@@ -1653,7 +1867,9 @@ def batch_run(c, user, scope, res, body, need_page):
         out["updated"] += 1
         diff = "；".join("%s：%s → %s" % (BATCH_LABELS.get(k, k), batch_val_text(k, r.get(k)), batch_val_text(k, o.get(k)))
                         for k in fields if (o.get(k) or None) != (r.get(k) or None) and k in BATCH_LABELS)
-        audit(c, user, "批次修改" + cfg["name"], lbl, diff)
+        audit(c, user, "批次修改" + cfg["name"], lbl, diff,
+              rec=(cfg["table"], rid, r.get("order_id") if res == "payments" else None),
+              changes=chg_list([k for k in fields if k in BATCH_LABELS], r, o))
     out["issues"] = list(out["issues"].values())
     if not dry:
         audit(c, user, "批次設定", cfg["name"], "設定：%s；勾選 %d 筆，更新 %d 筆，略過 %d 筆，未變動 %d 筆，無法處理 %d 筆" % (
@@ -1938,6 +2154,9 @@ CONV_KEYS = {
 }
 CONV_LABELS = dict(IMPACT_LABELS, amount="金額", est_amount="預估金額(未稅)", est_amount_tax="預估金額(含稅)", pay_date="收款日期",
                    invoice_no="發票號碼", sales="業務", note="備註", order_type="訂單類型")
+CHG_LABELS = dict(CONV_LABELS, amount="金額(未稅)", order_id="所屬訂單", log_date="日期", next_action="下一步",
+                  converted_order_id="轉入訂單")
+LOG_FIELDS = ["log_date", "content", "next_action"]
 
 
 def conv_val_text(k, v):
@@ -2037,7 +2256,9 @@ def conv_update(c, kind, rid, d, scope, user):
         elif kind == "payments":
             sync_collected(c, o["order_id"])
         audit(c, user, "資料轉換更新" + {"orders": "訂單", "payments": "收款", "opps": "機會案源"}[kind], lbl,
-              "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in changes))
+              "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in changes),
+              rec=(table, rid, o.get("order_id") if kind == "payments" else None),
+              changes=[{"label": x["label"], "old": x["old"], "new": x["new"]} for x in changes])
     return changes, lbl
 
 
@@ -2529,7 +2750,8 @@ class Handler(BaseHTTPRequestHandler):
         tok = ck["sid"].value if "sid" in ck else None
         if not tok:
             return None
-        r = c.execute("""SELECT u.*, s.log_id AS _log_id, s.expires AS _expires FROM sessions s
+        r = c.execute("""SELECT u.*, s.log_id AS _log_id, s.expires AS _expires,
+                         (SELECT name FROM roles WHERE id=u.role_id) AS role_name FROM sessions s
                          JOIN users u ON u.id=s.user_id WHERE s.token=?""", (tok,)).fetchone()
         if not r:
             return None
@@ -2554,12 +2776,74 @@ class Handler(BaseHTTPRequestHandler):
         if not user_perms(user)[page].get(act):
             raise ApiError("您沒有此功能的權限，請洽系統管理者", 403)
 
+    def trash_restore(self, c, user, t):
+        """自回收桶還原：以原本的編號寫回，並檢查重複、所屬資料是否存在"""
+        data = json.loads(t["data"])
+        row, kind = data["row"], t["kind"]
+        if kind == "orders":
+            if data.get("payments"):
+                self.need(user, "payments", "delete")
+            if c.execute("SELECT 1 FROM orders WHERE id=?", (row["id"],)).fetchone():
+                raise ApiError("這筆訂單已存在，不需還原")
+            if same_order(c, row):
+                raise ApiError("已有一筆專案編號、客戶、專案名稱、立案日期、金額完全相同的訂單，無法還原（請先確認是否重複）")
+            row_insert(c, "orders", row)
+            for pm in data.get("payments") or []:
+                row_insert(c, "payments", pm)
+            sync_collected(c, row["id"])
+            n_opp = 0
+            for oid in data.get("opps") or []:
+                n_opp += c.execute("""UPDATE opportunities SET converted_order_id=?, conv_status=? WHERE id=? AND converted_order_id IS NULL""",
+                                   (row["id"], CONV_DONE, oid)).rowcount
+            detail = "連同收款 %d 筆%s" % (len(data.get("payments") or []), "；恢復案源轉訂單標示 %d 筆" % n_opp if n_opp else "")
+            audit(c, user, "還原訂單", row.get("project_no") or "", detail + "；自回收桶還原", rec=("orders", row["id"]))
+        elif kind == "payments":
+            if not c.execute("SELECT 1 FROM orders WHERE id=?", (row["order_id"],)).fetchone():
+                raise ApiError("所屬訂單已不存在（可能也在回收桶），請先還原所屬訂單")
+            row_insert(c, "payments", row)
+            sync_collected(c, row["order_id"])
+            audit(c, user, "還原收款", t["label"] or "", "自回收桶還原", rec=("payments", row["id"], row["order_id"]))
+        elif kind == "opportunities":
+            if row.get("converted_order_id") and not c.execute("SELECT 1 FROM orders WHERE id=?", (row["converted_order_id"],)).fetchone():
+                row["converted_order_id"], row["conv_status"] = None, None
+            row_insert(c, "opportunities", row)
+            for lg in data.get("logs") or []:
+                row_insert(c, "opp_logs", lg)
+            audit(c, user, "還原機會案源", row.get("customer") or "", "連同進度紀錄 %d 筆；自回收桶還原" % len(data.get("logs") or []),
+                  rec=("opportunities", row["id"]))
+        else:
+            if not c.execute("SELECT 1 FROM opportunities WHERE id=?", (row["opp_id"],)).fetchone():
+                raise ApiError("所屬案源已不存在（可能也在回收桶），請先還原所屬案源")
+            row_insert(c, "opp_logs", row)
+            audit(c, user, "還原進度紀錄", t["label"] or "", "自回收桶還原", rec=("opp_logs", row["id"], row["opp_id"]))
+        c.execute("DELETE FROM trash WHERE id=?", (t["id"],))
+        return {"ok": True, "kind": kind, "id": row["id"]}
+
     @staticmethod
-    def need_admin(user):
+    def role_list(c):
+        out = []
+        for r in c.execute("""SELECT r.*, (SELECT COUNT(*) FROM users u WHERE u.role_id=r.id) AS n_users
+                              FROM roles r ORDER BY CASE WHEN sys='admin' THEN 0 ELSE 1 END, sort, id""").fetchall():
+            out.append({"id": r["id"], "name": r["name"], "sys": r["sys"], "note": r["note"], "n_users": r["n_users"],
+                        "perms": role_perms(r), "updated_at": r["updated_at"]})
+        return out
+
+    def need_admin(self, user, method, parts):
+        """管理後台：依角色的管理頁權限（GET＝檢視，其他＝編輯）"""
         if not user:
             raise ApiError("請先登入", 401)
-        if user["role"] != "admin":
-            raise ApiError("僅限系統管理者", 403)
+        res = parts[1] if len(parts) > 1 else ""
+        if res == "audit":                               # 原始稽核資料（除錯用）：僅限系統管理者
+            if user["role"] != "admin":
+                raise ApiError("僅限系統管理者", 403)
+            return
+        page = ADMIN_RES.get(res)
+        if not page:
+            raise ApiError("not found", 404)
+        perms = user_perms(user)
+        if res == "roles" and method == "GET" and (perms["adm_users"]["view"] or perms["adm_roles"]["view"]):
+            return                                       # 帳號管理需要角色清單
+        self.need(user, page, "view" if method == "GET" else "edit")
 
     # ---------- API
     def api(self, method, parts, q):
@@ -2581,7 +2865,7 @@ class Handler(BaseHTTPRequestHandler):
             if res == "auth":
                 return self.api_auth(c, user, method, parts[1] if len(parts) > 1 else "")
             if res == "admin":
-                self.need_admin(user)
+                self.need_admin(user, method, parts)
                 if user.get("must_change_pw"):
                     raise ApiError("請先變更初始密碼", 428)
                 imp = self.headers.get("X-Impact")
@@ -2651,9 +2935,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError("系統已完成初始設定", 403)
             email = norm_email(d.get("email"))
             check_pw_rule(d.get("password"))
-            c.execute("""INSERT INTO users(email,name,dept,pw_hash,role,status,perms,created_at,verified_at,approved_at,approved_by)
-                         VALUES(?,?,?,?, 'admin','active','{}',?,?,?, '初始設定')""",
-                      (email, txt(d.get("name")) or email, txt(d.get("dept")), hash_pw(d["password"]), now(), now(), now()))
+            c.execute("""INSERT INTO users(email,name,dept,pw_hash,role,status,perms,created_at,verified_at,approved_at,approved_by,role_id)
+                         VALUES(?,?,?,?, 'admin','active','{}',?,?,?, '初始設定',?)""",
+                      (email, txt(d.get("name")) or email, txt(d.get("dept")), hash_pw(d["password"]), now(), now(), now(), admin_role_id(c)))
+            role_sync(c)
             audit(c, {"email": email}, "初始設定", email, "建立系統管理者")
             return self.send_json({"ok": True})
 
@@ -2695,7 +2980,7 @@ class Handler(BaseHTTPRequestHandler):
             check_code(c, email, "verify", d.get("code"))
             c.execute("UPDATE users SET status='pending', verified_at=? WHERE id=?", (now(), u["id"]))
             audit(c, {"email": email}, "完成 Email 驗證", email)
-            admins = [r["email"] for r in c.execute("SELECT email FROM users WHERE role='admin' AND status='active'")]
+            admins = approver_emails(c)
             notify_bg(smtp_conf(c), admins, "【業績管理系統】新帳號待授權：%s" % email,
                       "%s（%s %s）已完成 Email 驗證，請登入管理後台設定權限並授權。" % (email, u["name"] or "", u["dept"] or ""))
             return self.send_json({"ok": True})
@@ -2727,7 +3012,7 @@ class Handler(BaseHTTPRequestHandler):
             REQ.sid = lid
             c.execute("UPDATE users SET failed=0, locked_until=NULL, last_login=?, reset_requested_at=NULL WHERE id=?", (now(), u["id"]))
             audit(c, u, "登入")
-            return self.send_json({"user": public_user(u)}, cookie=self.cookie(tok, SESSION_HOURS * 3600))
+            return self.send_json({"user": public_user(dict(u, role_name=role_name(c, u)))}, cookie=self.cookie(tok, SESSION_HOURS * 3600))
 
         if act == "logout":
             ck = SimpleCookie(self.headers.get("Cookie") or "")
@@ -2766,7 +3051,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not last or last < (datetime.datetime.now() - datetime.timedelta(seconds=60)).strftime("%Y-%m-%d %H:%M:%S"):
                     c.execute("UPDATE users SET reset_requested_at=? WHERE id=?", (now(), u["id"]))
                     audit(c, {"email": email}, "申請重設密碼", email, "等候系統管理者設定臨時密碼")
-                    admins = [r["email"] for r in c.execute("SELECT email FROM users WHERE role='admin' AND status='active'")]
+                    admins = approver_emails(c)
                     notify_bg(smtp_conf(c), admins, "【業績管理系統】密碼重設申請",
                               "您好：\n\n%s 申請重設密碼，請至「管理後台 → 帳號管理」為其設定臨時密碼。" % email)
             return self.send_json({"ok": True, "sent": False, "requested": True, "message":
@@ -2825,21 +3110,23 @@ class Handler(BaseHTTPRequestHandler):
             if c.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
                 raise ApiError("此 Email 已有帳號")
             check_pw_rule(d.get("password"))
-            role = "admin" if d.get("role") == "admin" else "user"
+            rl = get_role(c, d.get("role_id"))
+            assert_grant(c, user, rl)
             exp = clean_expiry(d.get("expires_at"))
-            cp = clean_perms(d.get("perms") or {})
-            if role == "user" and not any(p["view"] for p in cp.values()):
-                raise ApiError("請至少勾選一個頁面的「檢視」權限")
             dp = clean_dom_perms(d.get("domain_perms"))
+            if user["role"] != "admin" and not dom_within(dp, dom_scope(user)):
+                raise ApiError("不能設定超過自己範圍的應用領域", 403)
             must = 1 if d.get("must_change", True) else 0
             uid = c.execute("""INSERT INTO users(email,name,dept,pw_hash,role,status,perms,created_at,verified_at,approved_at,
-                               approved_by,expires_at,must_change_pw,created_by,domain_perms) VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?)""",
-                            (email, txt(d.get("name")), txt(d.get("dept")), hash_pw(d["password"]), role,
-                             json.dumps(cp, ensure_ascii=False), now(), "（管理者建立）", now(), user["email"], exp, must,
-                             user["email"], json.dumps(dp, ensure_ascii=False))).lastrowid
-            audit(c, user, "新增帳號", email, "姓名：%s；部門：%s；角色：%s；有效期限：%s；首次登入須改密碼：%s；權限：%s；應用領域：%s" % (
-                txt(d.get("name")), txt(d.get("dept")) or "—", "管理者" if role == "admin" else "一般使用者", exp or "永久",
-                "是" if must else "否", "全部" if role == "admin" else perm_text(cp), "全部" if role == "admin" else dom_text(dp)))
+                               approved_by,expires_at,must_change_pw,created_by,domain_perms,role_id) VALUES(?,?,?,?,'user','active','{}',?,?,?,?,?,?,?,?,?)""",
+                            (email, txt(d.get("name")), txt(d.get("dept")), hash_pw(d["password"]),
+                             now(), "（管理者建立）", now(), user["email"], exp, must,
+                             user["email"], json.dumps(dp, ensure_ascii=False), rl["id"])).lastrowid
+            role_sync(c, rl["id"])
+            adm = rl["sys"] == "admin"
+            audit(c, user, "新增帳號", email, "姓名：%s；部門：%s；角色：%s；有效期限：%s；首次登入須改密碼：%s；應用領域：%s" % (
+                txt(d.get("name")), txt(d.get("dept")) or "—", rl["name"], exp or "永久",
+                "是" if must else "否", "全部" if adm else dom_text(dp)))
             mailed = False
             if d.get("notify"):
                 try:
@@ -3510,7 +3797,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if res == "users":
             if method == "GET":
-                us = rows(c.execute("""SELECT id,email,name,dept,role,status,perms,domain_perms,created_at,verified_at,
+                us = rows(c.execute("""SELECT id,email,name,dept,role,role_id,(SELECT name FROM roles WHERE id=users.role_id) AS role_name,
+                                       status,perms,domain_perms,created_at,verified_at,
                                        approved_at,approved_by,last_login,locked_until,expires_at,must_change_pw,created_by,
                                        reset_requested_at FROM users ORDER BY
                                        CASE WHEN reset_requested_at IS NOT NULL THEN 0 ELSE 1 END,
@@ -3519,17 +3807,27 @@ class Handler(BaseHTTPRequestHandler):
                 for u in us:
                     u["perms"] = user_perms(u)
                     u["domain_perms"] = dom_scope(u)
-                return self.send_json({"users": us, "pages": PAGES})
+                return self.send_json({"users": us, "pages": PAGES, "roles": self.role_list(c)})
             u = c.execute("SELECT * FROM users WHERE id=?", (rid,)).fetchone() if rid else None
             if not u:
                 raise ApiError("找不到帳號", 404)
+            if u["role"] == "admin" and user["role"] != "admin":
+                raise ApiError("只有系統管理者可以修改系統管理者的帳號", 403)
             n_admin = c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND status='active'").fetchone()[0]
             if method == "PUT" and not sub:
                 d = self.jbody()
-                role = d.get("role") if d.get("role") in ("admin", "user") else u["role"]
                 status = d.get("status") if d.get("status") in ("unverified", "pending", "active", "disabled", "rejected") else u["status"]
-                if u["id"] == user["id"] and (role != "admin" or status != "active"):
-                    raise ApiError("不能停用或降級自己的管理者帳號")
+                new_rid = int(d.get("role_id") or 0) or u["role_id"]
+                if u["id"] == user["id"] and new_rid != u["role_id"]:
+                    raise ApiError("不能變更自己的角色")
+                if u["id"] == user["id"] and status != "active":
+                    raise ApiError("不能停用自己的帳號")
+                rl = None
+                if new_rid or status == "active":
+                    rl = get_role(c, new_rid)
+                    if new_rid != u["role_id"]:
+                        assert_grant(c, user, rl)
+                role = "admin" if rl and rl["sys"] == "admin" else "user"
                 if u["role"] == "admin" and u["status"] == "active" and (role != "admin" or status != "active") and n_admin <= 1:
                     raise ApiError("系統至少需保留一位啟用中的管理者")
                 exp = clean_expiry(d.get("expires_at")) if "expires_at" in d else u["expires_at"]
@@ -3537,17 +3835,19 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("不能變更自己帳號的有效期限")
                 if role == "admin" and status == "active" and exp and exp < today_str() and u["role"] == "admin" and n_admin <= 1:
                     raise ApiError("系統至少需保留一位有效的管理者")
-                cp = clean_perms(d.get("perms") or {})
-                perms = json.dumps(cp, ensure_ascii=False)
-                dp = clean_dom_perms(d["domain_perms"]) if "domain_perms" in d else dom_scope(dict(u, role="user"))
+                old_dp = dom_scope(dict(u, role="user"))
+                dp = clean_dom_perms(d["domain_perms"]) if "domain_perms" in d else old_dp
+                if user["role"] != "admin" and dp != old_dp and not dom_within(dp, dom_scope(user)):
+                    raise ApiError("不能設定超過自己範圍的應用領域", 403)
                 c.execute("UPDATE users SET domain_perms=? WHERE id=?", (json.dumps(dp, ensure_ascii=False), u["id"]))
                 newly = status == "active" and u["status"] != "active"
                 c.execute("UPDATE users SET expires_at=? WHERE id=?", (exp, u["id"]))
-                c.execute("""UPDATE users SET name=?, dept=?, role=?, status=?, perms=?,
+                c.execute("""UPDATE users SET name=?, dept=?, role_id=?, status=?,
                              approved_at=COALESCE(CASE WHEN ? THEN ? END, approved_at),
                              approved_by=COALESCE(CASE WHEN ? THEN ? END, approved_by) WHERE id=?""",
-                          (txt(d.get("name")) or u["name"], txt(d.get("dept")), role, status, perms,
+                          (txt(d.get("name")) or u["name"], txt(d.get("dept")), rl["id"] if rl else None, status,
                            newly, now(), newly, user["email"], u["id"]))
+                role_sync(c)
                 if status != "active":
                     end_sessions(c, "管理者停用帳號", user_id=u["id"])
                 elif exp and exp < today_str():
@@ -3555,9 +3855,8 @@ class Handler(BaseHTTPRequestHandler):
                 if newly and u["status"] == "unverified":
                     c.execute("UPDATE users SET verified_at=? WHERE id=?", (now() + "（管理者確認）", u["id"]))
                 st_name = {"unverified": "待 Email 驗證", "pending": "待授權", "active": "啟用", "disabled": "停用", "rejected": "已駁回"}
-                audit(c, user, "授權開通" if newly else "設定帳號", u["email"], "角色：%s；狀態：%s；有效期限：%s；權限：%s；應用領域：%s" % (
-                    "管理者" if role == "admin" else "一般使用者", st_name[status], exp or "永久",
-                    "全部" if role == "admin" else perm_text(cp), "全部" if role == "admin" else dom_text(dp)))
+                audit(c, user, "授權開通" if newly else "設定帳號", u["email"], "角色：%s；狀態：%s；有效期限：%s；應用領域：%s" % (
+                    rl["name"] if rl else "（未指定）", st_name[status], exp or "永久", "全部" if role == "admin" else dom_text(dp)))
                 if newly:
                     notify_bg(smtp_conf(c), [u["email"]], "【業績管理系統】帳號已開通",
                               "您好：\n\n您申請的業績管理系統帳號（%s）已由管理者授權開通，請登入使用。%s" % (
@@ -3590,6 +3889,52 @@ class Handler(BaseHTTPRequestHandler):
                 c.execute("DELETE FROM users WHERE id=?", (u["id"],))
                 audit(c, user, "刪除帳號", u["email"])
                 return self.send_json({"ok": True})
+
+        if res == "roles":
+            if method == "GET":
+                return self.send_json({"roles": self.role_list(c), "pages": PAGES})
+            d = self.jbody() if method in ("POST", "PUT") else {}
+            r0 = c.execute("SELECT * FROM roles WHERE id=?", (rid,)).fetchone() if rid else None
+            if rid and not r0:
+                raise ApiError("找不到角色", 404)
+            if r0 and r0["sys"] == "admin":
+                raise ApiError("「%s」角色固定擁有全部權限，不能修改或刪除" % ROLE_ADMIN)
+            if r0 and r0["id"] == user.get("role_id") and user["role"] != "admin":
+                raise ApiError("不能修改或刪除自己所屬的角色", 403)
+            if method in ("POST", "PUT"):
+                name = txt(d.get("name"))
+                if not name:
+                    raise ApiError("請填寫角色名稱")
+                if c.execute("SELECT 1 FROM roles WHERE name=? AND id<>?", (name, rid or -1)).fetchone():
+                    raise ApiError("已有同名的角色")
+                cp = clean_perms(d.get("perms") or {})
+                if not any(cp[pg]["view"] for pg in PAGES if pg not in ADMIN_PAGES and pg != "trash"):
+                    raise ApiError("角色至少要有一個主要頁面的「檢視」權限")
+                if user["role"] != "admin" and not perms_within(cp, user_perms(user)):
+                    raise ApiError("不能設定超過自己權限的角色", 403)
+                pj = json.dumps(cp, ensure_ascii=False)
+                if method == "POST" and not rid:
+                    srt = (c.execute("SELECT MAX(sort) FROM roles").fetchone()[0] or 0) + 1
+                    nid = c.execute("INSERT INTO roles(name, perms, note, sort, created_at, updated_at) VALUES(?,?,?,?,?,?)",
+                                    (name, pj, txt(d.get("note")), srt, now(), now())).lastrowid
+                    audit(c, user, "新增角色", name, "權限：%s" % perm_text(cp))
+                    return self.send_json({"id": nid})
+                if method == "PUT" and r0:
+                    n = c.execute("SELECT COUNT(*) FROM users WHERE role_id=?", (rid,)).fetchone()[0]
+                    c.execute("UPDATE roles SET name=?, perms=?, note=?, updated_at=? WHERE id=?", (name, pj, txt(d.get("note")), now(), rid))
+                    role_sync(c, rid)
+                    before = perm_text(role_perms(r0))
+                    audit(c, user, "修改角色", name, "%s權限：%s → %s；套用帳號 %d 個" % (
+                        "名稱：%s → %s；" % (r0["name"], name) if r0["name"] != name else "", before, perm_text(cp), n))
+                    return self.send_json({"ok": True, "users": n})
+            if method == "DELETE" and r0:
+                n = c.execute("SELECT COUNT(*) FROM users WHERE role_id=?", (rid,)).fetchone()[0]
+                if n:
+                    raise ApiError("還有 %d 個帳號使用「%s」角色，請先將這些帳號改為其他角色再刪除" % (n, r0["name"]))
+                c.execute("DELETE FROM roles WHERE id=?", (rid,))
+                audit(c, user, "刪除角色", r0["name"])
+                return self.send_json({"ok": True})
+            raise ApiError("not found", 404)
 
         if res == "config":
             if method == "GET":
@@ -3638,6 +3983,66 @@ class Handler(BaseHTTPRequestHandler):
             if d.get("action") in ("瀏覽頁面", "檢視明細", "簡報模式"):
                 audit(c, user, d["action"], str(d.get("target") or "")[:100], str(d.get("detail") or "")[:200])
             return self.send_json({"ok": True})
+
+        # ---------- 回收桶
+        if res == "trash":
+            need("trash")
+            perms = user_perms(user)
+            if method == "GET" and rid is None:
+                trash_purge(c, user)
+                out = []
+                for r in c.execute("SELECT * FROM trash ORDER BY deleted_at DESC, id DESC").fetchall():
+                    kname, page = TRASH_KINDS.get(r["kind"], (r["kind"], None))
+                    if not page or not perms[page]["view"] or not dom_ok(scope, "view", r["domain"], c, r["sub_domain"], r["ydate"]):
+                        continue
+                    left = TRASH_DAYS - (datetime.datetime.now() - datetime.datetime.strptime(r["deleted_at"], "%Y-%m-%d %H:%M:%S")).days
+                    dn = c.execute("SELECT name FROM users WHERE email=?", (r["deleted_by"],)).fetchone()
+                    out.append({"id": r["id"], "kind": r["kind"], "kind_name": kname, "label": r["label"], "detail": r["detail"],
+                                "domain": r["domain"], "sub_domain": r["sub_domain"], "deleted_by": r["deleted_by"],
+                                "deleted_by_name": dn["name"] if dn else "", "deleted_at": r["deleted_at"], "days_left": max(0, left),
+                                "can_restore": bool(perms[page]["delete"] and dom_ok(scope, "edit", r["domain"], c, r["sub_domain"], r["ydate"]))})
+                return self.send_json({"rows": out, "days": TRASH_DAYS, "can_purge": bool(perms["trash"]["edit"])})
+            t = c.execute("SELECT * FROM trash WHERE id=?", (rid,)).fetchone() if rid else None
+            if not t:
+                raise ApiError("回收桶中找不到這筆資料（可能已還原或永久刪除）", 404)
+            kname, page = TRASH_KINDS[t["kind"]]
+            need(page)
+            need_dom(scope, t["domain"], "view", c, t["sub_domain"], t["ydate"])
+            if method == "POST" and sub == "restore":
+                need(page, "delete")
+                need_dom(scope, t["domain"], "edit", c, t["sub_domain"], t["ydate"])
+                return self.send_json(self.trash_restore(c, user, t))
+            if method == "DELETE":
+                need("trash", "edit")
+                c.execute("DELETE FROM trash WHERE id=?", (t["id"],))
+                audit(c, user, "永久刪除", "%s｜%s" % (kname, t["label"] or ""), "自回收桶永久刪除")
+                return self.send_json({"ok": True})
+            raise ApiError("not found", 404)
+
+        # ---------- 更新歷程（資料明細頁）
+        if res == "history" and method == "GET" and len(parts) > 2 and parts[1] in ("orders", "payments", "opportunities"):
+            kind, hid = parts[1], int(parts[2]) if parts[2].isdigit() else 0
+            if kind == "orders":
+                need("orders")
+                r = c.execute("SELECT domain, sub_domain, open_date AS y FROM orders WHERE id=?", (hid,)).fetchone()
+                cond, args = "(rec_kind='orders' AND rec_id=?) OR (rec_kind='payments' AND rec_parent=?)", (hid, hid)
+            elif kind == "payments":
+                need("payments")
+                r = c.execute("""SELECT o.domain, o.sub_domain, o.open_date AS y FROM payments p JOIN orders o ON o.id=p.order_id
+                                 WHERE p.id=?""", (hid,)).fetchone()
+                cond, args = "rec_kind='payments' AND rec_id=?", (hid,)
+            else:
+                need("opps")
+                r = c.execute("SELECT domain, sub_domain, expected_month AS y FROM opportunities WHERE id=?", (hid,)).fetchone()
+                cond, args = "(rec_kind='opportunities' AND rec_id=?) OR (rec_kind='opp_logs' AND rec_parent=?)", (hid, hid)
+            if not r:
+                raise ApiError("找不到這筆資料", 404)
+            need_dom(scope, r["domain"], "view", c, r["sub_domain"], r["y"])
+            out = rows(c.execute("""SELECT a.at, a.user_email, u.name AS user_name, a.action, a.target, a.detail, a.rec_kind, a.changes
+                                    FROM audit a LEFT JOIN users u ON u.email=a.user_email WHERE %s ORDER BY a.id DESC LIMIT 500""" % cond, args))
+            for x in out:
+                x["changes"] = json.loads(x["changes"]) if x["changes"] else []
+            return self.send_json({"rows": out})
 
         if res == "logs" and method == "GET":
             need("logs")
@@ -3745,7 +4150,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self.body()
             add = parse_qs(urlparse(self.path).query).get("add_subs") == ["1"]
             if add:
-                self.need_admin(user)
+                need("adm_options", "edit")
             r = import_targets(c, data, add)
             if r["added_subs"]:
                 audit(c, user, "新增選單項目", "應用領域第2階", "匯入目標時新增：" + "、".join(r["added_subs"]))
@@ -3813,27 +4218,37 @@ class Handler(BaseHTTPRequestHandler):
                 check_order(c, o)
                 oid = insert(c, "orders", EDIT_FIELDS, o)
                 sync_collected(c, oid)
-                audit(c, user, "新增訂單", o["project_no"])
+                audit(c, user, "新增訂單", o["project_no"], rec=("orders", oid), changes=chg_snapshot(EDIT_FIELDS, o))
                 return self.send_json({"id": oid})
             if method == "PUT" and rid:
                 need("orders", "edit")
+                if not old_o:
+                    raise ApiError("找不到此訂單", 404)
                 o = fix_dom(c, clean_order(self.jbody()))
                 need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
                 check_order(c, o, rid)
                 update(c, "orders", EDIT_FIELDS, o, rid)
                 sync_collected(c, rid)
-                audit(c, user, "修改訂單", o["project_no"])
+                ch = chg_list(EDIT_FIELDS, dict(old_o), o)
+                audit(c, user, "修改訂單", o["project_no"], "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch),
+                      rec=("orders", rid), changes=ch)
                 return self.send_json({"ok": True})
             if method == "DELETE" and rid:
                 need("orders", "delete")
-                r = c.execute("SELECT project_no FROM orders WHERE id=?", (rid,)).fetchone()
-                n = c.execute("SELECT COUNT(*) FROM payments WHERE order_id=?", (rid,)).fetchone()[0]
+                if not old_o:
+                    raise ApiError("找不到此訂單", 404)
+                pays = rows(c.execute("SELECT * FROM payments WHERE order_id=?", (rid,)))
+                n = len(pays)
                 if n:
                     self.need(user, "payments", "delete")
+                linked = [r["id"] for r in c.execute("SELECT id FROM opportunities WHERE converted_order_id=?", (rid,))]
+                trash_put(c, user, "orders", rid, "%s｜%s｜%s" % (old_o["project_no"] or "—", old_o["customer"] or "", old_o["project_name"] or ""),
+                          "金額 %s；收款 %d 筆" % (fmt_num(old_o["amount"]), n), {"row": dict(old_o), "payments": pays, "opps": linked},
+                          old_o["domain"], old_o["sub_domain"], old_o["open_date"])
                 c.execute("UPDATE opportunities SET converted_order_id=NULL, conv_status=NULL WHERE converted_order_id=?", (rid,))
                 c.execute("DELETE FROM payments WHERE order_id=?", (rid,))
                 c.execute("DELETE FROM orders WHERE id=?", (rid,))
-                audit(c, user, "刪除訂單", r["project_no"] if r else str(rid), "連同收款 %d 筆" % n)
+                audit(c, user, "刪除訂單", old_o["project_no"] or str(rid), "連同收款 %d 筆；移到回收桶" % n, rec=("orders", rid))
                 return self.send_json({"ok": True})
 
         if res == "payments":
@@ -3852,29 +4267,40 @@ class Handler(BaseHTTPRequestHandler):
                     po = c.execute("SELECT o.domain, o.sub_domain, o.open_date FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.id=?", (rid,)).fetchone()
                     if po:
                         need_dom(scope, po["domain"], "edit", c, po["sub_domain"], po["open_date"])
+                old = None
                 if method == "POST" and rid is None:
                     pid = insert(c, "payments", PAY_FIELDS, o)
                 elif method == "PUT" and rid:
-                    old = c.execute("SELECT order_id FROM payments WHERE id=?", (rid,)).fetchone()
+                    old = c.execute("SELECT * FROM payments WHERE id=?", (rid,)).fetchone()
+                    if not old:
+                        raise ApiError("找不到此筆收款", 404)
                     update(c, "payments", PAY_FIELDS, o, rid)
-                    if old:
-                        sync_collected(c, old["order_id"])
+                    sync_collected(c, old["order_id"])
                     pid = rid
                 else:
                     raise ApiError("not found", 404)
                 sync_collected(c, o["order_id"])
+                pf = [k for k in PAY_FIELDS if k != "order_id"]
+                ch = chg_list(pf, dict(old), o) if old else chg_snapshot(pf, o)
+                if old and old["order_id"] != o["order_id"]:
+                    on = c.execute("SELECT project_no FROM orders WHERE id=?", (old["order_id"],)).fetchone()
+                    ch.insert(0, {"label": "所屬訂單", "old": on["project_no"] if on else str(old["order_id"]), "new": od["project_no"]})
                 audit(c, user, "新增收款" if method == "POST" else "修改收款", od["project_no"],
-                      "%s %s" % (o["pay_date"], o["amount"]))
+                      "%s %s" % (o["pay_date"], o["amount"]), rec=("payments", pid, o["order_id"]), changes=ch)
                 return self.send_json({"id": pid})
             if method == "DELETE" and rid:
                 need("payments", "delete")
                 old = c.execute("SELECT p.*, o.project_no, o.domain, o.sub_domain, o.open_date FROM payments p JOIN orders o ON o.id=p.order_id WHERE p.id=?", (rid,)).fetchone()
-                if old:
-                    need_dom(scope, old["domain"], "edit", c, old["sub_domain"], old["open_date"])
+                if not old:
+                    raise ApiError("找不到此筆收款", 404)
+                need_dom(scope, old["domain"], "edit", c, old["sub_domain"], old["open_date"])
+                row = dict(c.execute("SELECT * FROM payments WHERE id=?", (rid,)).fetchone())
+                trash_put(c, user, "payments", rid, "%s｜%s｜%s" % (old["project_no"] or "—", old["pay_date"] or "", fmt_num(old["amount"])),
+                          "發票 %s" % (old["invoice_no"] or "—"), {"row": row}, old["domain"], old["sub_domain"], old["open_date"])
                 c.execute("DELETE FROM payments WHERE id=?", (rid,))
-                if old:
-                    sync_collected(c, old["order_id"])
-                    audit(c, user, "刪除收款", old["project_no"], "%s %s" % (old["pay_date"], old["amount"]))
+                sync_collected(c, old["order_id"])
+                audit(c, user, "刪除收款", old["project_no"], "%s %s；移到回收桶" % (old["pay_date"], old["amount"]),
+                      rec=("payments", rid, old["order_id"]))
                 return self.send_json({"ok": True})
 
         if res == "opportunities":
@@ -3900,7 +4326,8 @@ class Handler(BaseHTTPRequestHandler):
                                    VALUES(?,?,?,?,?,?,?,?)""", (rid, lg["log_date"], lg["content"], lg["next_action"],
                                                                user["name"] or user["email"], user["email"], now(), now())).lastrowid
                 c.execute("UPDATE opportunities SET updated_at=? WHERE id=?", (now(), rid))
-                audit(c, user, "新增進度紀錄", old_p["customer"] or "", "%s %s" % (lg["log_date"], lg["content"][:80]))
+                audit(c, user, "新增進度紀錄", old_p["customer"] or "", "%s %s" % (lg["log_date"], lg["content"][:80]),
+                      rec=("opp_logs", lid, rid), changes=chg_snapshot(LOG_FIELDS, lg))
                 return self.send_json({"id": lid})
             if method == "POST" and rid is None:
                 need("opps", "create")
@@ -3910,12 +4337,14 @@ class Handler(BaseHTTPRequestHandler):
                 fl = body.get("first_log") if isinstance(body.get("first_log"), dict) else None
                 lg = clean_log(fl) if fl and txt(fl.get("content")) else None      # 新增案源時一併填寫的第一筆處理進度紀錄
                 oid = insert(c, "opportunities", OPP_FIELDS, o)
-                audit(c, user, "新增機會案源", o["customer"] or "", o["content"] or "")
+                audit(c, user, "新增機會案源", o["customer"] or "", o["content"] or "", rec=("opportunities", oid),
+                      changes=chg_snapshot(OPP_FIELDS, o))
                 if lg:
-                    c.execute("""INSERT INTO opp_logs(opp_id, log_date, content, next_action, author, author_email, created_at, updated_at)
+                    lid = c.execute("""INSERT INTO opp_logs(opp_id, log_date, content, next_action, author, author_email, created_at, updated_at)
                                  VALUES(?,?,?,?,?,?,?,?)""", (oid, lg["log_date"], lg["content"], lg["next_action"],
-                                                             user["name"] or user["email"], user["email"], now(), now()))
-                    audit(c, user, "新增進度紀錄", o["customer"] or "", "%s %s" % (lg["log_date"], lg["content"][:80]))
+                                                             user["name"] or user["email"], user["email"], now(), now())).lastrowid
+                    audit(c, user, "新增進度紀錄", o["customer"] or "", "%s %s" % (lg["log_date"], lg["content"][:80]),
+                          rec=("opp_logs", lid, oid), changes=chg_snapshot(LOG_FIELDS, lg))
                 return self.send_json({"id": oid})
             if method == "PUT" and rid and not sub:
                 need("opps", "edit")
@@ -3924,14 +4353,19 @@ class Handler(BaseHTTPRequestHandler):
                 if old_p and old_p["converted_order_id"]:      # 由系統轉入的訂單仍存在時，固定為已轉訂單
                     o["conv_status"] = CONV_DONE
                 update(c, "opportunities", OPP_FIELDS, o, rid)
-                audit(c, user, "修改機會案源", o["customer"] or "", o["content"] or "")
+                ch = chg_list(OPP_FIELDS, dict(old_p), o)
+                audit(c, user, "修改機會案源", o["customer"] or "", "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch)
+                      or (o["content"] or ""), rec=("opportunities", rid), changes=ch)
                 return self.send_json({"ok": True})
             if method == "DELETE" and rid:
                 need("opps", "delete")
-                r = c.execute("SELECT customer, content FROM opportunities WHERE id=?", (rid,)).fetchone()
+                logs = rows(c.execute("SELECT * FROM opp_logs WHERE opp_id=?", (rid,)))
+                trash_put(c, user, "opportunities", rid, "%s｜%s" % (old_p["customer"] or "—", (old_p["content"] or "")[:40]),
+                          "預估 %s；進度紀錄 %d 筆" % (fmt_num(old_p["est_amount"]), len(logs)), {"row": dict(old_p), "logs": logs},
+                          old_p["domain"], old_p["sub_domain"], old_p["expected_month"])
                 c.execute("DELETE FROM opp_logs WHERE opp_id=?", (rid,))
                 c.execute("DELETE FROM opportunities WHERE id=?", (rid,))
-                audit(c, user, "刪除機會案源", r["customer"] or "" if r else "", r["content"] or "" if r else "")
+                audit(c, user, "刪除機會案源", old_p["customer"] or "", "%s；移到回收桶" % (old_p["content"] or ""), rec=("opportunities", rid))
                 return self.send_json({"ok": True})
             if method == "POST" and rid and sub == "convert":
                 need("opps", "edit")
@@ -3943,7 +4377,9 @@ class Handler(BaseHTTPRequestHandler):
                 sync_collected(c, oid)
                 c.execute("UPDATE opportunities SET converted_order_id=?, conv_status='已轉訂單', stage=?, probability=1, status='進行中', updated_at=? WHERE id=?",
                           (oid, "100% 報價單/合約簽回", now(), rid))
-                audit(c, user, "案源轉訂單", o["project_no"])
+                new_p = dict(c.execute("SELECT * FROM opportunities WHERE id=?", (rid,)).fetchone())
+                audit(c, user, "案源轉訂單", o["project_no"], rec=("opportunities", rid), changes=chg_list(OPP_FIELDS, dict(old_p), new_p))
+                audit(c, user, "新增訂單", o["project_no"], "由機會案源轉入", rec=("orders", oid), changes=chg_snapshot(EDIT_FIELDS, o))
                 return self.send_json({"id": oid})
 
         # ---------- 機會案源處理進度紀錄
@@ -3965,11 +4401,16 @@ class Handler(BaseHTTPRequestHandler):
                 lg = clean_log(self.jbody())
                 c.execute("UPDATE opp_logs SET log_date=?, content=?, next_action=?, updated_at=? WHERE id=?",
                           (lg["log_date"], lg["content"], lg["next_action"], now(), rid))
-                audit(c, user, "修改進度紀錄", lg0["customer"] or "", "%s %s" % (lg["log_date"], lg["content"][:80]))
+                audit(c, user, "修改進度紀錄", lg0["customer"] or "", "%s %s" % (lg["log_date"], lg["content"][:80]),
+                      rec=("opp_logs", rid, lg0["opp_id"]), changes=chg_list(LOG_FIELDS, dict(lg0), lg))
                 return self.send_json({"ok": True})
             if method == "DELETE":
+                row = dict(c.execute("SELECT * FROM opp_logs WHERE id=?", (rid,)).fetchone())
+                trash_put(c, user, "opp_logs", rid, "%s｜%s" % (lg0["customer"] or "—", lg0["log_date"] or ""),
+                          (lg0["content"] or "")[:60], {"row": row}, lg0["domain"], lg0["sub_domain"], lg0["expected_month"])
                 c.execute("DELETE FROM opp_logs WHERE id=?", (rid,))
-                audit(c, user, "刪除進度紀錄", lg0["customer"] or "", "%s %s" % (lg0["log_date"], (lg0["content"] or "")[:80]))
+                audit(c, user, "刪除進度紀錄", lg0["customer"] or "", "%s %s；移到回收桶" % (lg0["log_date"], (lg0["content"] or "")[:80]),
+                      rec=("opp_logs", rid, lg0["opp_id"]))
                 return self.send_json({"ok": True})
 
         # ---------- 資料轉換
@@ -4064,7 +4505,10 @@ class Handler(BaseHTTPRequestHandler):
             d = self.jbody()
             page = d.get("page")
             if page == "admin":
-                self.need_admin(user)
+                if not any(user_perms(user)[pg]["view"] for pg in ADMIN_PAGES):
+                    raise ApiError("您沒有此功能的權限，請洽系統管理者", 403)
+            elif page in ADMIN_PAGES or page == "trash":
+                need(page, "view")
             elif page in PAGES:
                 need(page, "export")
             else:
@@ -4084,7 +4528,7 @@ class Handler(BaseHTTPRequestHandler):
         if res == "template" and method == "GET" and len(parts) > 1 and parts[1] in TEMPLATES:
             kind = parts[1]
             if kind == "staff":
-                self.need_admin(user)
+                need("adm_staff", "edit")
             elif kind == "targets":
                 need("settings", "edit")
             else:

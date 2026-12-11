@@ -31,7 +31,31 @@ def client():
     return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
 
+ROLE_CACHE = {}
+ADMIN_OP = [None]
+
+
+def _role_id(data):
+    """舊測試以 role／perms 設定帳號；v0.57 起帳號一律透過角色，這裡自動建立（或沿用）相同權限的測試角色"""
+    if data.get("role") == "admin":
+        return [r for r in call(ADMIN_OP[0], "GET", "/api/admin/roles")[1]["roles"] if r["sys"] == "admin"][0]["id"], None
+    key = json.dumps(data.get("perms") or {}, sort_keys=True)
+    if key not in ROLE_CACHE:
+        s, r = call(ADMIN_OP[0], "POST", "/api/admin/roles", {"name": "測試角色%d" % (len(ROLE_CACHE) + 1), "perms": data.get("perms") or {}})
+        if s != 200:
+            return None, (s, r)
+        ROLE_CACHE[key] = r["id"]
+    return ROLE_CACHE[key], None
+
+
 def call(op, method, path, data=None, raw=None, xreq=True, headers=None):
+    if (isinstance(data, dict) and path.startswith("/api/admin/users") and method in ("POST", "PUT") and "role_id" not in data
+            and ("perms" in data or "role" in data) and ADMIN_OP[0]):
+        rid, err = _role_id(data)
+        if err:
+            return err
+        data = {k: v for k, v in data.items() if k not in ("perms", "role")}
+        data["role_id"] = rid
     body = raw if raw is not None else (json.dumps(data).encode() if data is not None else None)
     req = urllib.request.Request(B + path, data=body, method=method)
     for k, v in (headers or {}).items():
@@ -89,6 +113,9 @@ def run(log):
     check("建立管理者", call(A, "POST", "/api/auth/setup", {"email": "admin@corp.com.tw", "name": "管理員", "password": "abc12345"})[0] == 200)
     check("不可重複初始設定", call(X, "POST", "/api/auth/setup", {"email": "x@corp.com.tw", "password": "abc12345"})[0] == 403)
     check("管理者登入", call(A, "POST", "/api/auth/login", {"email": "admin@corp.com.tw", "password": "abc12345"})[0] == 200)
+    ADMIN_OP[0] = A
+    st0 = call(A, "GET", "/api/auth/state")[1]["user"]
+    check("初始管理者為「系統管理者」角色", st0["role"] == "admin" and st0["role_name"] == "系統管理者", st0)
     check("缺少 X-Req 標頭被拒（防跨站請求）", call(A, "POST", "/api/orders", {"project_no": "Z"}, xreq=False)[0] == 403)
 
     # ---------- 申請、驗證、授權
@@ -360,7 +387,7 @@ def run(log):
     call(A, "PUT", "/api/options", {"order_type": ["只剩一個"]})
     check("目標與設定頁不能改訂單類型", "只剩一個" not in call(A, "GET", "/api/options")[1]["order_type"])
     # ---------- 應用領域範圍與進度紀錄
-    fullp = {pg: {a: True for a in acts} for pg, acts in server.PAGES.items()}
+    fullp = {pg: {a: True for a in acts} for pg, acts in server.PAGES.items() if pg not in server.ADMIN_PAGES}
     call(A, "POST", "/api/admin/users", {"email": "dom@corp.com.tw", "name": "領域甲", "password": "Init1234", "must_change": False,
                                          "perms": fullp, "domain_perms": {"view": ["智慧校園", "智慧園區"], "edit": ["智慧校園"]}})
     D = client(); call(D, "POST", "/api/auth/login", {"email": "dom@corp.com.tw", "password": "Init1234"})
@@ -981,6 +1008,128 @@ def run(log):
     check("轉換範本：可使用者都看得到（全公司共用）", any(t["name"] == "測試來源B" and t["cfg"]["fmt"] == cfg["fmt"] and t["src_headers"] == hdr for t in tl))
     check("轉換範本：刪除", call(A, "DELETE", "/api/convert/templates/%d" % tid)[0] == 200 and not call(A, "GET", "/api/convert/templates")[1])
     check("一般匯入維持原行為", call(A, "POST", "/api/import/opps", raw="客戶名稱,預估金額(未稅)\n一般匯入客,100\n".encode())[1]["imported"] == 1)
+    run_v057(log)
+
+
+def run_v057(log):
+    """v0.57：角色、管理後台依角色授權、回收桶、更新歷程"""
+    A = ADMIN_OP[0]
+    s, r = call(A, "GET", "/api/admin/roles")
+    rl = {x["name"]: x for x in r["roles"]}
+    check("角色：預設三個角色", s == 200 and {"系統管理者", "編輯者", "檢視者"} <= set(rl) and rl["系統管理者"]["sys"] == "admin")
+    check("角色：系統管理者角色不能修改", call(A, "PUT", "/api/admin/roles/%d" % rl["系統管理者"]["id"], {"name": "X", "perms": {}})[0] == 400)
+    check("角色：系統管理者角色不能刪除", call(A, "DELETE", "/api/admin/roles/%d" % rl["系統管理者"]["id"])[0] == 400)
+    check("角色：至少一個主要頁面的檢視權限", call(A, "POST", "/api/admin/roles", {"name": "空角色", "perms": {"adm_users": {"view": True}}})[0] == 400)
+    check("角色：名稱不可重複", call(A, "POST", "/api/admin/roles", {"name": "編輯者", "perms": {"orders": {"view": True}}})[0] == 400)
+    # 帳號管理員角色：可管理帳號，但沒有選單管理
+    mgr_p = {"orders": {"view": True}, "adm_users": {"view": True, "edit": True}, "adm_roles": {"view": True, "edit": True}}
+    s, r = call(A, "POST", "/api/admin/roles", {"name": "帳號管理員", "perms": mgr_p})
+    mgr_rid = r["id"]
+    check("角色：新增", s == 200 and mgr_rid)
+    s, r = call(A, "POST", "/api/admin/users", {"email": "mgr@corp.com.tw", "name": "帳管", "password": "Init1234", "must_change": False, "role_id": mgr_rid})
+    check("帳號：以角色新增", s == 200)
+    check("帳號：未選角色不可新增", call(A, "POST", "/api/admin/users", {"email": "norole@corp.com.tw", "name": "無", "password": "Init1234"})[0] == 400)
+    M = client(); call(M, "POST", "/api/auth/login", {"email": "mgr@corp.com.tw", "password": "Init1234"})
+    me = call(M, "GET", "/api/auth/state")[1]["user"]
+    check("帳號：頁首角色名稱與權限來自角色", me["role_name"] == "帳號管理員" and me["perms"]["adm_users"]["edit"] and not me["perms"]["orders"]["edit"], me)
+    check("管理後台依角色：可看帳號管理", call(M, "GET", "/api/admin/users")[0] == 200)
+    check("管理後台依角色：沒有選單管理權限", call(M, "POST", "/api/admin/options/order_type", {"value": "越權"})[0] == 403)
+    check("管理後台依角色：沒有寄信設定權限", call(M, "GET", "/api/admin/config")[0] == 403)
+    check("防越權：不能指派系統管理者角色", call(M, "POST", "/api/admin/users", {"email": "x1@corp.com.tw", "name": "x", "password": "Init1234",
+                                                                   "role_id": rl["系統管理者"]["id"]})[0] == 403)
+    check("防越權：不能指派權限超過自己的角色", call(M, "POST", "/api/admin/users", {"email": "x2@corp.com.tw", "name": "x", "password": "Init1234",
+                                                                      "role_id": rl["編輯者"]["id"]})[0] == 403)
+    check("防越權：不能建立權限超過自己的角色", call(M, "POST", "/api/admin/roles", {"name": "超權", "perms": {"orders": {"view": True, "edit": True}}})[0] == 403)
+    check("防越權：不能修改自己所屬的角色", call(M, "PUT", "/api/admin/roles/%d" % mgr_rid, {"name": "帳號管理員", "perms": {"orders": {"view": True}}})[0] == 403)
+    check("防越權：不能修改系統管理者帳號", call(M, "PUT", "/api/admin/users/1", {"status": "disabled"})[0] == 403)
+    check("防呆：不能變更自己的角色", call(M, "PUT", "/api/admin/users/%d" % me["id"], {"role_id": rl["檢視者"]["id"], "status": "active"})[0] == 400)
+    s, r = call(M, "POST", "/api/admin/roles", {"name": "唯讀訂單", "perms": {"orders": {"view": True}}})
+    check("帳號管理員可建立不超過自己權限的角色", s == 200)
+    check("角色：有帳號使用不能刪除", call(A, "DELETE", "/api/admin/roles/%d" % mgr_rid)[0] == 400)
+    # 改角色權限立即套用到帳號
+    call(A, "PUT", "/api/admin/roles/%d" % mgr_rid, {"name": "帳號管理員", "perms": dict(mgr_p, adm_config={"view": True})})
+    check("角色：修改權限立即套用到所屬帳號", call(M, "GET", "/api/admin/config")[0] == 200)
+    check("角色：可刪除沒有帳號使用的角色", call(A, "DELETE", "/api/admin/roles/%d" % r["id"])[0] == 200)
+    acts = {x["action"] for x in call(A, "GET", "/api/logs/events")[1]["rows"] if x["category"] == "系統管理"}
+    check("使用紀錄：角色新增／修改／刪除", {"新增角色", "修改角色", "刪除角色"} <= acts)
+
+    # ---------- 更新歷程
+    s, r = call(A, "POST", "/api/orders", {"project_no": "HIS-1", "open_date": "2026-05-01", "customer": "歷程客", "amount": 100000})
+    oid = r["id"]
+    call(A, "PUT", "/api/orders/%d" % oid, {"project_no": "HIS-1", "open_date": "2026-05-01", "customer": "歷程客戶", "amount": 120000})
+    s, r = call(A, "POST", "/api/payments", {"order_id": oid, "pay_date": "2026-06-01", "amount": 50000})
+    pid = r["id"]
+    call(A, "PUT", "/api/payments/%d" % pid, {"order_id": oid, "pay_date": "2026-06-02", "amount": 50000})
+    s, h = call(A, "GET", "/api/history/orders/%d" % oid)
+    acts = [x["action"] for x in h["rows"]]
+    mod = [x for x in h["rows"] if x["action"] == "修改訂單"][0]
+    check("更新歷程：訂單含新增、修改與收款異動", s == 200 and {"新增訂單", "修改訂單", "新增收款", "修改收款"} <= set(acts), acts)
+    check("更新歷程：記錄欄位變更前 → 後", {"label": "客戶", "old": "歷程客", "new": "歷程客戶"} in mod["changes"]
+          and {"label": "金額(未稅)", "old": "100,000", "new": "120,000"} in mod["changes"], mod)
+    pm = [x for x in call(A, "GET", "/api/history/payments/%d" % pid)[1]["rows"] if x["action"] == "修改收款"][0]
+    check("更新歷程：收款日期變更", {"label": "收款日期", "old": "2026-06-01", "new": "2026-06-02"} in pm["changes"], pm)
+    s, r = call(A, "POST", "/api/opportunities", {"customer": "歷程案源", "est_amount": 1000, "first_log": {"log_date": "2026-05-02", "content": "初訪"}})
+    opid = r["id"]
+    call(A, "PUT", "/api/opportunities/%d" % opid, {"customer": "歷程案源", "est_amount": 2000})
+    h = call(A, "GET", "/api/history/opportunities/%d" % opid)[1]["rows"]
+    check("更新歷程：案源修改與進度紀錄", any(x["action"] == "修改機會案源" and any(c["label"] == "預估金額(未稅)" for c in x["changes"]) for x in h)
+          and any(x["action"] == "新增進度紀錄" for x in h), h)
+    check("更新歷程：沒有權限不可查看", call(M, "GET", "/api/history/opportunities/%d" % opid)[0] == 403)
+
+    # ---------- 回收桶
+    check("回收桶：刪除訂單（連同收款）", call(A, "DELETE", "/api/orders/%d" % oid)[0] == 200
+          and not [o for o in call(A, "GET", "/api/orders")[1] if o["id"] == oid])
+    s, t = call(A, "GET", "/api/trash")
+    it = [x for x in t["rows"] if x["kind"] == "orders" and x["label"].startswith("HIS-1")]
+    check("回收桶：列出刪除的訂單、刪除者與剩餘天數", s == 200 and it and it[0]["days_left"] == 90 and it[0]["deleted_by"] == "admin@corp.com.tw"
+          and it[0]["can_restore"] and t["can_purge"], t)
+    check("回收桶：沒有回收桶權限不可查看", call(M, "GET", "/api/trash")[0] == 403)
+    s, r = call(A, "POST", "/api/trash/%d/restore" % it[0]["id"])
+    o2 = [o for o in call(A, "GET", "/api/orders")[1] if o["id"] == oid]
+    check("回收桶：還原訂單（原編號、收款一併還原、已收款重算）", s == 200 and o2 and o2[0]["collected"] == 50000
+          and any(p_["id"] == pid for p_ in call(A, "GET", "/api/payments")[1]), (r, o2))
+    check("回收桶：還原後歷程保留", any(x["action"] == "還原訂單" for x in call(A, "GET", "/api/history/orders/%d" % oid)[1]["rows"]))
+    call(A, "DELETE", "/api/payments/%d" % pid)
+    call(A, "DELETE", "/api/orders/%d" % oid)
+    t = call(A, "GET", "/api/trash")[1]["rows"]
+    tp = [x for x in t if x["kind"] == "payments" and x["label"].startswith("HIS-1")][0]
+    check("回收桶：所屬訂單不在時不能還原收款", call(A, "POST", "/api/trash/%d/restore" % tp["id"])[0] == 400)
+    to = [x for x in t if x["kind"] == "orders" and x["label"].startswith("HIS-1")][0]
+    call(A, "POST", "/api/trash/%d/restore" % to["id"])
+    check("回收桶：先還原訂單再還原收款", call(A, "POST", "/api/trash/%d/restore" % tp["id"])[0] == 200)
+    call(A, "DELETE", "/api/opportunities/%d" % opid)
+    t = call(A, "GET", "/api/trash")[1]["rows"]
+    tq = [x for x in t if x["kind"] == "opportunities" and x["label"].startswith("歷程案源")][0]
+    check("回收桶：案源連同進度紀錄", "進度紀錄 1 筆" in tq["detail"], tq)
+    check("回收桶：永久刪除", call(A, "DELETE", "/api/trash/%d" % tq["id"])[0] == 200
+          and not [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["id"] == tq["id"]])
+    # 編輯者：可還原、不可永久刪除
+    s, r = call(A, "POST", "/api/admin/users", {"email": "ed@corp.com.tw", "name": "編者", "password": "Init1234", "must_change": False,
+                                                "role_id": rl["編輯者"]["id"]})
+    E_ = client(); call(E_, "POST", "/api/auth/login", {"email": "ed@corp.com.tw", "password": "Init1234"})
+    s, r = call(E_, "POST", "/api/opportunities", {"customer": "編者案", "est_amount": 1})
+    call(E_, "DELETE", "/api/opportunities/%d" % r["id"])
+    t = call(E_, "GET", "/api/trash")[1]
+    te = [x for x in t["rows"] if x["label"].startswith("編者案")][0]
+    check("回收桶：編輯者可看、可還原，不可永久刪除", te["can_restore"] and not t["can_purge"] and call(E_, "DELETE", "/api/trash/%d" % te["id"])[0] == 403
+          and call(E_, "POST", "/api/trash/%d/restore" % te["id"])[0] == 200)
+    # 超過 90 天自動清除
+    call(A, "DELETE", "/api/opportunities/%d" % r["id"])
+    import sqlite3 as _sq
+    db_ = _sq.connect(os.path.join(os.path.dirname(log), "sales.db"))
+    db_.execute("UPDATE trash SET deleted_at='2020-01-01 00:00:00' WHERE label LIKE '編者案%'")
+    db_.commit(); db_.close()
+    check("回收桶：超過 90 天自動永久刪除", not [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["label"].startswith("編者案")])
+    tmp2 = tempfile.mkdtemp(prefix="sales_up_")
+    db2 = os.path.join(tmp2, "sales.db")
+    cx = _sq.connect(db2); cx.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+    cx.execute("INSERT INTO settings VALUES('app_version', '\"v0.56\"')"); cx.commit(); cx.close()
+    old_path, server.DB_PATH = server.DB_PATH, db2
+    try:
+        name = server.pre_upgrade_backup()
+    finally:
+        server.DB_PATH = old_path
+    check("升級前自動備份到 data\\備份", name and name.startswith("sales_v0.56升級前_") and os.path.exists(os.path.join(tmp2, "備份", name)), name)
 
 
 if __name__ == "__main__":

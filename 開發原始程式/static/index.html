@@ -251,6 +251,11 @@ a.cv-chip{cursor:pointer;font-size:13px}a.cv-chip.on{outline:2px solid var(--pri
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:14px}
 .tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:8px 16px}
 .tabs button.on{border-bottom-color:var(--pri);color:var(--pri);font-weight:600}
+details.hist{border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:#fafbfd}
+details.hist summary{cursor:pointer;font-weight:600;font-size:13.5px}
+details.hist table{width:100%;margin-top:6px;font-size:12.5px}details.hist td,details.hist th{padding:4px 6px;vertical-align:top}
+details.hist .hist-body{max-height:300px;overflow:auto}details.hist .old{color:#9a3b3b;text-decoration:line-through}
+table.perm tr.grp td{background:#eef2f8;font-weight:600;color:#4a5568}
 .perm td,.perm th{text-align:center}
 .perm td:first-child,.perm th:first-child{text-align:left}
 .perm input{width:17px;height:17px;cursor:pointer}
@@ -656,28 +661,57 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
   <div class="tw hidden" id="gw-events"><table id="g-events"></table></div>
   <div class="tw hidden" id="gw-stats"><table id="g-stats"></table></div>
   <div class="note">
-    欄位標題下方的篩選框可逐欄篩選：輸入文字為「包含」；多個關鍵字以空白分隔（需全部符合）；開頭加「!」為「不包含」；
-    數字欄可用 &gt;、&lt;、&gt;=、&lt;=、=（使用時長以「分鐘」為單位，例如 &gt;30）；時間欄可輸入 2026-12 或 2026-12-03 篩選。<br>
+    欄位標題下方的篩選框可逐欄篩選：輸入文字為「包含」；多個關鍵字以空白分隔（需全部符合）；開頭加「!」為「不包含」、「=」為完全相同、「!=」為不等於；
+    數字欄可用 &gt;、&lt;、&gt;=、&lt;=、=（使用時長以「分鐘」為單位，例如 &gt;30）；時間欄可輸入 2026-12 或 2026-12-03 篩選，也可用 &gt;=2026-12-01、&lt;2026-12 比較日期。<br>
     離開時間：按「登出」以登出時間為準；未登出就關閉視窗或閒置超過 5 分鐘者，以最後活動時間為準（系統畫面開著時每分鐘回報一次）。
   </div>
+</section>
+
+<section class="page" id="p-trash">
+  <div class="bar">
+    <h2>回收桶</h2>
+    <input id="t-q" placeholder="搜尋內容／刪除者" style="width:220px">
+    <select id="t-kind"><option value="">全部類型</option><option value="orders">已簽約訂單</option><option value="payments">收款明細</option><option value="opportunities">機會案源</option><option value="opp_logs">處理進度紀錄</option></select>
+    <span class="sp"></span>
+    <button onclick="clearColFilters('t-table')">清除欄位篩選</button>
+    <button onclick="colSettings('t-table')">欄位</button>
+    <button onclick="exportGrid('t-table','回收桶','trash')">匯出 ▾</button>
+  </div>
+  <div class="tw"><table id="t-table"></table></div>
+  <div class="note" id="t-note">刪除的訂單（連同收款）、收款、機會案源（連同處理進度紀錄）與處理進度紀錄會先移到回收桶，保留 90 天後自動永久刪除。
+    「還原」需要該資料頁的「刪除」權限與該應用領域的編修權限，資料以原本的編號寫回（收款會重新計算訂單已收金額）；收款或進度紀錄的所屬訂單／案源也在回收桶時，請先還原所屬資料。
+    「永久刪除」需要回收桶的「編輯」權限，無法復原。只會列出您有權查看的資料。</div>
 </section>
 
 <section class="page" id="p-admin">
   <div class="bar"><h2>管理後台</h2></div>
   <div class="tabs" id="adm-tabs">
-    <button data-t="users" class="on">帳號管理</button><button data-t="staff">人員管理</button><button data-t="options">選單管理</button><button data-t="prob">成案機率等級</button><button data-t="config">寄信與申請設定</button>
+    <button data-t="users" class="on">帳號管理</button><button data-t="roles">角色管理</button><button data-t="staff">人員管理</button><button data-t="options">選單管理</button><button data-t="prob">成案機率等級</button><button data-t="config">寄信與申請設定</button>
   </div>
   <div id="adm-users">
     <div class="bar">
       <input id="u-q" placeholder="搜尋 Email／姓名／部門" style="width:230px">
       <select id="u-status"><option value="">全部狀態</option></select>
+      <select id="u-role"><option value="">全部角色</option></select>
       <span class="sp"></span>
-      <button class="pri" onclick="newUser()">＋ 新增帳號</button>
+      <button class="pri" data-perm="adm_users.edit" onclick="newUser()">＋ 新增帳號</button>
       <button onclick="colSettings('u-table')">欄位</button><button onclick="exportGrid('u-table','帳號清單','admin')">匯出 ▾</button>
     </div>
     <div class="note warn hidden" id="u-reset-note"></div>
     <div class="tw"><table id="u-table"></table></div>
-    <div class="note">申請流程：使用者以 Email 申請 → 收到驗證碼完成 Email 驗證（狀態「待授權」）→ 管理者設定可使用頁面與功能後按「授權開通」。管理者帳號擁有全部權限。</div>
+    <div class="note">申請流程：使用者以 Email 申請 → 收到驗證碼完成 Email 驗證（狀態「待授權」）→ 管理者選擇「角色」與應用領域範圍後按「授權開通」。帳號的頁面與功能權限一律由角色決定（在「角色管理」設定）；「系統管理者」角色擁有全部權限。</div>
+  </div>
+  <div id="adm-roles" class="hidden">
+    <div class="bar">
+      <input id="rl-q" placeholder="搜尋角色名稱／說明" style="width:220px">
+      <span class="sp"></span>
+      <button class="pri" data-perm="adm_roles.edit" onclick="editRole(0, 1)">＋ 新增角色</button>
+      <button onclick="colSettings('rl-table')">欄位</button><button onclick="exportGrid('rl-table','角色清單','admin')">匯出 ▾</button>
+    </div>
+    <div class="tw"><table id="rl-table"></table></div>
+    <div class="note">帳號一律透過「角色」取得權限，同一角色的帳號權限相同；修改角色權限會立即套用到該角色的所有帳號。應用領域範圍與有效期限設定在個別帳號。
+      「系統管理者」角色固定擁有全部權限，不能修改或刪除；還有帳號使用的角色不能刪除。管理後台各頁（帳號、角色、人員、選單、成案機率等級、寄信與申請設定）也依角色逐項授權；
+      非系統管理者不能指派「系統管理者」角色，也不能建立或指派權限超過自己的角色。</div>
   </div>
   <div id="adm-staff" class="hidden">
     <div class="bar">
@@ -686,8 +720,8 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
       <select id="st-role"><option value="">全部角色</option></select>
       <select id="st-status"><option value="">全部狀態</option><option value="active" selected>在職</option><option value="left">離職</option></select>
       <span class="sp"></span>
-      <button onclick="importFile('staff')" title="欄位：姓名、英文姓名、部門、職稱、直屬主管、角色、公司信箱、電話、分機、手機、狀態、備註">匯入 Excel／CSV</button><button onclick="tplMenu('staff')" title="下載人員匯入範本（Excel 或 CSV）與欄位說明">下載範本 ▾</button>
-      <button class="pri" onclick="editStaff()">＋ 新增人員</button>
+      <button data-perm="adm_staff.edit" onclick="importFile('staff')" title="欄位：姓名、英文姓名、部門、職稱、直屬主管、角色、公司信箱、電話、分機、手機、狀態、備註">匯入 Excel／CSV</button><button data-perm="adm_staff.edit" onclick="tplMenu('staff')" title="下載人員匯入範本（Excel 或 CSV）與欄位說明">下載範本 ▾</button>
+      <button class="pri" data-perm="adm_staff.edit" onclick="editStaff()">＋ 新增人員</button>
       <button onclick="colSettings('st-table')">欄位</button>
       <button onclick="exportGrid('st-table','人員資料','admin')">匯出 ▾</button>
     </div>
@@ -727,16 +761,16 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
         常見設定：Microsoft 365 → smtp.office365.com／587／STARTTLS；Gmail → smtp.gmail.com／587／STARTTLS（需使用「應用程式密碼」）。</div>
       <div class="form2" id="smtp-form"></div>
       <div class="bar" style="margin-top:14px">
-        <button class="pri" onclick="saveSmtp()">儲存寄信設定</button>
+        <button class="pri" data-perm="adm_config.edit" onclick="saveSmtp()">儲存寄信設定</button>
         <span class="sp"></span>
-        <input id="smtp-to" placeholder="測試收件 Email" style="width:220px"><button onclick="testSmtp()">寄測試信</button>
+        <input id="smtp-to" placeholder="測試收件 Email" style="width:220px"><button data-perm="adm_config.edit" onclick="testSmtp()">寄測試信</button>
       </div>
     </div>
     <div class="card" style="margin-top:12px">
       <h3>允許申請的 Email 網域</h3>
       <div class="note" style="margin:-6px 0 10px">每行一個網域，例如 company.com.tw。留空表示不限制。</div>
       <textarea id="cfg-domains" rows="4" style="max-width:420px"></textarea>
-      <div style="margin-top:10px"><button class="pri" onclick="saveDomains()">儲存</button></div>
+      <div style="margin-top:10px"><button class="pri" data-perm="adm_config.edit" onclick="saveDomains()">儲存</button></div>
     </div>
   </div>
 </section>
@@ -803,6 +837,9 @@ const today = () => { const d=new Date(); return new Date(d-d.getTimezoneOffset(
 const nowStr = () => { const d=new Date(); return new Date(d-d.getTimezoneOffset()*6e4).toISOString().replace('T',' ').slice(0,19); };
 const can = (p,a='view') => !!(S.me && S.me.perms && S.me.perms[p] && S.me.perms[p][a]);
 const isAdmin = () => !!(S.me && S.me.role==='admin');
+// 管理後台各頁籤與對應權限
+const ADM_TABS = [['users','adm_users','帳號管理'], ['roles','adm_roles','角色管理'], ['staff','adm_staff','人員管理'], ['options','adm_options','選單管理'], ['prob','adm_prob','成案機率等級'], ['config','adm_config','寄信與申請設定']];
+const admOK = () => ADM_TABS.some(([, p])=>can(p));
 
 // 管理後台會改到既有訂單／案源的設定異動：先試跑取得影響清單，請使用者批次或逐條確認後才正式執行
 const IMPACT_RE = /^\/api\/admin\/(options|domain-years|prob-levels|staff)(\/|$)/;
@@ -956,7 +993,7 @@ function grid(id, allCols, data, o={}){
     foot = '<tfoot><tr>' + (sel?'<td></td>':'') + cols.map((c,j)=>j===0 ? `<td colspan="${span}" style="white-space:nowrap">${o.footLabel||`合計 ${list.length.toLocaleString()} 筆${size&&pages>1?'（全部頁）':''}`}</td>`
       : (j<span ? '' : `<td class="${isNum(c)?'n':''}">${footText(c,list)}</td>`)).join('') + '</tr></tfoot>';
   }
-  const flt = o.filters ? `<tr class="flt">${sel?'<th></th>':''}${cols.map(c=>`<th>${c.k==='_i'||c.nf?'':`<input data-fid="${id}" data-k="${c.k}" class="${fs[c.k]?'on':''}" value="${esc(fs[c.k]||'')}" placeholder="篩選">`}</th>`).join('')}</tr>` : '';
+  const flt = o.filters ? `<tr class="flt">${sel?'<th></th>':''}${cols.map(c=>`<th>${c.k==='_i'||c.nf?'':`<input data-fid="${id}" data-k="${c.k}" class="${fs[c.k]?'on':''}" value="${esc(fs[c.k]||'')}" placeholder="篩選" title="文字＝包含；!文字＝不包含；=文字＝完全相同；!=文字＝不等於；數字或日期可用 > < >= <= =（例：>100000、>=2026-03、<2026）；以空白分隔多個條件">`}</th>`).join('')}</tr>` : '';
   const ae = document.activeElement, keep = ae && ae.dataset && ae.dataset.fid===id ? [ae.dataset.k, ae.selectionStart] : null;
   $(id).innerHTML = `<thead><tr>${th}</tr>${flt}</thead><tbody>${body}</tbody>${foot}`;
   if(keep){ const e=$(id).querySelector(`input[data-k="${keep[0]}"]`); if(e){ e.focus(); e.setSelectionRange(keep[1],keep[1]); } }
@@ -995,12 +1032,25 @@ const FS = {};
 function matchF(c, r, q){
   const raw = c.fv ? c.fv(r) : gv(c, r);
   const text = String(c.x ? c.x(r) : (c.type==='money' ? fmt(raw) : c.type==='pct' ? cellText(c, raw) : (raw ?? ''))).toLowerCase() + ' ' + String(raw ?? '').toLowerCase();
+  const disp = String(c.x ? c.x(r) : (c.type==='money' ? fmt(raw) : c.type==='pct' ? cellText(c, raw) : (raw ?? ''))).trim().toLowerCase();
+  const sraw = String(raw ?? '').trim();
+  const isDate = /^\d{4}[-/]\d{1,2}/.test(sraw);
+  const op = (o, v, x) => ({'>':v>x, '<':v<x, '>=':v>=x, '<=':v<=x, '=':v===x, '!=':v!==x})[o];
   return q.trim().split(/\s+/).every(t=>{
+    // 日期比較：可只寫年或年月（例：>=2026-03、<2026、=2026-12）
+    const d = t.match(/^(>=|<=|!=|>|<|=)(\d{4})(?:[-/](\d{1,2}))?(?:[-/](\d{1,2}))?$/);
+    if(d && isDate){
+      const x = d[2] + (d[3] ? '-'+d[3].padStart(2,'0') : '') + (d[4] ? '-'+d[4].padStart(2,'0') : '');
+      const v = sraw.replace(/\//g,'-').replace(/^(\d{4})-(\d)(?=\D|$)/, '$1-0$2').slice(0, x.length);
+      return op(d[1], v, x);
+    }
     const m = t.match(/^(>=|<=|!=|>|<|=)(-?[\d,.]+)%?$/);
     if(m && raw!=null && raw!=='' && !isNaN(+raw)){
       const v = c.type==='pct' ? (+raw)*100 : +raw, x = +m[2].replace(/,/g,'');
-      return {'>':v>x, '<':v<x, '>=':v>=x, '<=':v<=x, '=':v===x, '!=':v!==x}[m[1]];
+      return op(m[1], v, x);
     }
+    if(t.startsWith('!=') && t.length>2) return disp !== t.slice(2).toLowerCase() && sraw.toLowerCase() !== t.slice(2).toLowerCase();   // 不等於
+    if(t.startsWith('=') && t.length>1) return disp === t.slice(1).toLowerCase() || sraw.toLowerCase() === t.slice(1).toLowerCase();    // 完全相同
     if(t.startsWith('!') && t.length>1) return !text.includes(t.slice(1).toLowerCase());
     return text.includes(t.toLowerCase());
   });
@@ -1272,8 +1322,8 @@ setInterval(()=>{ if(S.me && document.visibilityState==='visible') send('/api/tr
 document.addEventListener('visibilitychange', ()=>{ if(S.me && document.visibilityState==='visible') send('/api/track','POST',{}).catch(()=>{}); });
 
 // ======================================================= 啟動
-const PAGE_DEF = [['dashboard','簽約達成率看板'], ['revenue','營收達成率看板'], ['orders','已簽約訂單'], ['payments','收款明細'], ['opps','機會案源'], ['convert','資料轉換'], ['settings','目標與設定'], ['logs','使用紀錄'], ['admin','管理後台']];
-const pageOK = p => p==='admin' ? isAdmin() : can(p);
+const PAGE_DEF = [['dashboard','簽約達成率看板'], ['revenue','營收達成率看板'], ['orders','已簽約訂單'], ['payments','收款明細'], ['opps','機會案源'], ['convert','資料轉換'], ['settings','目標與設定'], ['logs','使用紀錄'], ['trash','回收桶'], ['admin','管理後台']];
+const pageOK = p => p==='admin' ? admOK() : can(p);
 async function boot(){
   let st;
   try{ st = await api('/api/auth/state'); }
@@ -1287,12 +1337,12 @@ async function boot(){
   if(S.me.expires_at){ const days = Math.round((new Date(S.me.expires_at) - new Date(today()))/864e5);
     if(days <= 14) setTimeout(()=>toast(`提醒：您的帳號將於 ${S.me.expires_at} 到期（剩 ${days} 天），如需延長請洽系統管理者`), 800); }
   $('auth').classList.add('hidden'); $('app').classList.remove('hidden');
-  $('me-name').textContent = (S.me.name||S.me.email) + (isAdmin()?'（管理者）':'');
+  $('me-name').textContent = (S.me.name||S.me.email) + (S.me.role_name ? '・' + S.me.role_name : '');
   document.querySelectorAll('[data-perm]').forEach(el=>{ const [p,a]=el.dataset.perm.split('.'); el.classList.toggle('hidden', !can(p,a)); });
   await loadAll();
 }
 function buildNav(){
-  const pend = isAdmin() ? S.users.filter(u=>u.status==='pending' || u.reset_requested_at).length : 0;
+  const pend = can('adm_users','edit') && S.users ? S.users.filter(u=>u.status==='pending' || u.reset_requested_at).length : 0;
   $('nav').innerHTML = PAGE_DEF.filter(([p])=>pageOK(p)).map(([p,t])=>`<a href="#${p}" data-p="${p}">${t}${p==='admin'&&pend?`<span class="badge">${pend}</span>`:''}</a>`).join('');
 }
 async function loadAll(){
@@ -1303,11 +1353,13 @@ async function loadAll(){
   if(can('payments')||can('orders')) jobs.olist = api('/api/order-list');
   if(can('opps')){ jobs.opps = api('/api/opportunities'); jobs.oppLogs = api('/api/opp-logs'); }
   if(can('settings')){ jobs.targets = api('/api/targets'); jobs.dtargets = api('/api/targets/domains'); }
-  if(isAdmin()) jobs.U = api('/api/admin/users');
+  if(can('adm_users')) jobs.U = api('/api/admin/users');
+  else if(can('adm_roles')) jobs.R = api('/api/admin/roles');
   const keys = Object.keys(jobs), vals = await Promise.all(Object.values(jobs));
   keys.forEach((k,i)=>S[k]=vals[i]);
   if(jobs.D) S.Draw = S.D;          // 看板原始資料；S.D 為套用看板「應用領域」篩選後的資料
-  if(S.U){ S.users = S.U.users; S.pages = S.U.pages; }
+  if(S.U){ S.users = S.U.users; S.pages = S.U.pages; S.roles = S.U.roles; }
+  else if(S.R){ S.users = []; S.pages = S.R.pages; S.roles = S.R.roles; }
   S.orderById = Object.fromEntries((S.olist||[]).map(o=>[o.id,o]));
   buildNav(); fillSelects(); loadMinProb(); render();
 }
@@ -1344,7 +1396,7 @@ function render(){
   document.querySelectorAll('.page').forEach(s=>s.classList.toggle('on', s.id==='p-'+p));
   if(!p) return toast('您的帳號目前沒有任何頁面權限，請洽系統管理者',1);
   if(p!==S.lastPage){ S.lastPage=p; track('瀏覽頁面', (PAGE_DEF.find(x=>x[0]===p)||[])[1]); }
-  ({dashboard:renderDash, revenue:renderRev, orders:renderOrders, payments:renderPayments, opps:()=>{ renderOpps(); if(S.aview==='logs') renderOppLogTable(); }, settings:renderSettings, logs:renderLogs, convert:renderConvert, admin:renderAdmin}[p])();
+  ({dashboard:renderDash, revenue:renderRev, orders:renderOrders, payments:renderPayments, opps:()=>{ renderOpps(); if(S.aview==='logs') renderOppLogTable(); }, settings:renderSettings, logs:renderLogs, convert:renderConvert, trash:renderTrash, admin:renderAdmin}[p])();
 }
 window.addEventListener('hashchange', ()=>{
   if(S.me && S.me.must_change_pw) return;
@@ -2270,6 +2322,25 @@ function toggleEM(pg){ S.em[pg] = !S.em[pg]; emUI(); emSync(); toast(S.em[pg] ? 
 function enterEM(pg){ S.em[pg] = true; emUI(); emSync(); }
 // 檢視模式頁尾按鈕：有權限時提供「進入編輯模式」並重新開啟同一筆
 const emFootBtn = (pg, reopen) => `<button class="pri" onclick="enterEM('${pg}');${reopen}">✎ 進入編輯模式</button>`;
+// 資料明細底部的「更新歷程」：展開時才向伺服器讀取（時間、人員、動作、欄位修改前 → 後）
+const TRASH_DAYS = 90;
+function histBlock(kind, id){
+  return `<div class="f full"><details class="hist" data-kind="${kind}" data-id="${id}" ontoggle="if(this.open) loadHist(this)"><summary>更新歷程</summary><div class="hist-body muted">讀取中…</div></details></div>`;
+}
+async function loadHist(el){
+  const box = el.querySelector('.hist-body');
+  try{
+    const r = await api(`/api/history/${el.dataset.kind}/${el.dataset.id}`);
+    if(!r.rows.length){ box.innerHTML = '尚無紀錄（v0.57 之前的異動不在此顯示，可到「使用紀錄」查詢）'; return; }
+    box.classList.remove('muted');
+    box.innerHTML = `<table><thead><tr><th style="width:130px">時間</th><th style="width:110px">人員</th><th style="width:110px">動作</th><th>內容（修改前 → 修改後）</th></tr></thead><tbody>` +
+      r.rows.map(x=>`<tr><td>${esc(x.at.slice(0,16).replace(/-/g,'/'))}</td><td>${esc(x.user_name||x.user_email)}</td><td>${esc(x.action)}</td><td class="wrap">${
+        x.changes.length ? x.changes.map(ch=>`<div><b>${esc(ch.label)}</b>：${ch.old===''?'':`<span class="old">${esc(ch.old)}</span> → `}${esc(ch.new)}</div>`).join('')
+                         : esc([x.target, x.detail].filter(Boolean).join('｜'))}</td></tr>`).join('') + '</tbody></table>' +
+      (r.rows.length>=500 ? '<div class="muted">只顯示最近 500 筆</div>' : '') +
+      '<div class="muted" style="margin-top:4px">v0.57 之前的異動不在此顯示，可到「使用紀錄」查詢。</div>';
+  }catch(e){ box.textContent = e.message; }
+}
 function lockForm(ro, viewOnly){ if(!ro) return; $('m-body').querySelectorAll('input,select,textarea').forEach(e=>e.disabled=true);
   $('m-body').insertAdjacentHTML('afterbegin', viewOnly ? '<div class="f full ro" style="background:#f4f7fb;color:#4a5568">檢視模式：要修改請按下方「✎ 進入編輯模式」，或在清單上方按「✎ 編輯模式」。</div>'
                                                         : '<div class="f full ro">唯讀：您沒有編輯此資料的權限。</div>'); }
@@ -2421,7 +2492,8 @@ function editOrder(id, preset, fromOpp){
     fld('專案名稱', inp('project_name', o.project_name), 1) +
     fld('總金額（未稅）', inp('amount', o.amount, 'number', 'step="1" min="0"')) +
     fld('備註', inp('note', o.note)) +
-    (id ? (can('payments') ? paySection(o) : '') : fld('收款', '<div class="muted" style="padding:6px 0">儲存訂單後即可新增收款。</div>', 1)),
+    (id ? (can('payments') ? paySection(o) : '') : fld('收款', '<div class="muted" style="padding:6px 0">儲存訂單後即可新增收款。</div>', 1)) +
+    (id && !fromOpp ? histBlock('orders', id) : ''),
     (id && !vo && can('orders','delete') && domEditO(o) ? `<button class="danger" onclick="delOrder(${id})">刪除</button>` : '') +
     `<span class="sp"></span><button onclick="closeModal()">${ro?'關閉':'取消'}</button>` + (vo ? emFootBtn('orders', `editOrder(${id})`) : ro ? '' : `<button class="pri" onclick="saveOrder(${id||0}, ${fromOpp||0})">儲存</button>`));
   hookDomYear();
@@ -2453,7 +2525,7 @@ async function saveOrder(id, oppId){
 }
 async function delOrder(id){
   const o = S.orders.find(x=>x.id===id), n = S.payments.filter(p=>p.order_id===id).length;
-  if(!confirm(`確定刪除訂單 ${o.project_no}？${n?`\n此訂單的 ${n} 筆收款明細也會一併刪除。`:''}\n此動作無法復原。`)) return;
+  if(!confirm(`確定刪除訂單 ${o.project_no}？${n?`\n此訂單的 ${n} 筆收款明細也會一併刪除。`:''}\n刪除後會移到「回收桶」，${TRASH_DAYS} 天內可還原。`)) return;
   try{ await api('/api/orders/'+id, {method:'DELETE'}); closeModal(); toast('已刪除'); await loadAll(); }catch(e){ toast(e.message,1); }
 }
 
@@ -2484,7 +2556,7 @@ function editPayment(id, orderId, back){
     `<div class="f full muted" id="pay-info"></div>` +
     fld('收款日期', inp('pay_date', p.pay_date, 'date'), 0, 1) +
     fld('收款金額（未稅）', inp('amount', p.amount, 'number', 'step="1"') + (ro?'':`<div style="margin-top:4px"><a href="javascript:void 0" id="pay-fill" style="font-size:12px">帶入未收餘額</a></div>`), 0, 1) +
-    fld('發票號碼', inp('invoice_no', p.invoice_no)) + fld('備註', inp('note', p.note)),
+    fld('發票號碼', inp('invoice_no', p.invoice_no)) + fld('備註', inp('note', p.note)) + (id ? histBlock('payments', id) : ''),
     (id && !vo && can('payments','delete') && !(cur && !domEditO(cur)) ? `<button class="danger" onclick="delPayment(${id}, ${back||0})">刪除</button>` : '') +
     `<span class="sp"></span><button onclick="${back&&can('orders')?`editOrder(${back})`:'closeModal()'}">${back&&can('orders')?'返回訂單':(ro?'關閉':'取消')}</button>` +
     (vo ? emFootBtn('payments', `editPayment(${id}, ${orderId||0}, ${back||0})`) : ro ? '' : `<button class="pri" onclick="savePayment(${id||0}, ${back||0})">儲存</button>`));
@@ -2514,7 +2586,7 @@ async function savePayment(id, back){
   }catch(e){ toast(e.message,1); }
 }
 async function delPayment(id, back){
-  if(!confirm('確定刪除這筆收款？此動作無法復原。')) return;
+  if(!confirm(`確定刪除這筆收款？\n刪除後會移到「回收桶」，${TRASH_DAYS} 天內可還原。`)) return;
   try{ await api('/api/payments/'+id, {method:'DELETE'}); toast('已刪除'); await loadAll(); if(back && can('orders')) editOrder(back); else closeModal(); }catch(e){ toast(e.message,1); }
 }
 
@@ -2583,7 +2655,8 @@ function editOpp(id){
         <textarea id="nl-content" placeholder="處理進度內容，例：拜訪客戶說明方案，客戶希望下月提供報價（不填則不建立紀錄）"></textarea>
         <span class="muted" style="font-size:12.5px;padding-top:6px">下一步／待辦</span>
         <input id="nl-next" placeholder="選填，例：12/15 前送出報價"></div>
-      <div class="muted" style="font-size:12.5px;padding-top:4px">儲存後可在此案源繼續新增、編輯紀錄。</div>`}</div>`,
+      <div class="muted" style="font-size:12.5px;padding-top:4px">儲存後可在此案源繼續新增、編輯紀錄。</div>`}</div>` +
+    (id ? histBlock('opportunities', id) : ''),
     (id && !vo && can('opps','delete') && domEditO(o) ? `<button class="danger" onclick="delOpp(${id})">刪除</button>` : '') +
     (id && !vo && !oppConv(o) && o.status!=='未成案' && can('opps','edit') && domEditO(o) && can('orders','create') ? `<button onclick="convertOpp(${id})">轉為已簽約訂單</button>` : '') +
     (oppConv(o) ? `<span class="tag ok" style="align-self:center">已轉訂單</span>` : '') +
@@ -2643,7 +2716,7 @@ async function saveOppLog(){
   }catch(e){ toast(e.message,1); }
 }
 async function delOppLog(lid){
-  if(!confirm('確定刪除這筆處理進度紀錄？')) return;
+  if(!confirm(`確定刪除這筆處理進度紀錄？\n刪除後會移到「回收桶」，${TRASH_DAYS} 天內可還原。`)) return;
   try{ await api('/api/opp-logs/'+lid, {method:'DELETE'}); toast('已刪除'); if(S.olEdit===lid) S.olEdit=0; loadOppLogs(S.olOpp); refreshOpps(); }catch(e){ toast(e.message,1); }
 }
 // ---------- 處理進度紀錄總表（依應用領域分頁）
@@ -2878,7 +2951,7 @@ async function convertOpp(id){
   oppToOrder({...d, id});
 }
 async function delOpp(id){
-  if(!confirm('確定刪除這筆機會案源？此動作無法復原。')) return;
+  if(!confirm(`確定刪除這筆機會案源？（處理進度紀錄一併刪除）\n刪除後會移到「回收桶」，${TRASH_DAYS} 天內可還原。`)) return;
   try{ await api('/api/opportunities/'+id, {method:'DELETE'}); closeModal(); toast('已刪除'); await loadAll(); }catch(e){ toast(e.message,1); }
 }
 
@@ -2891,7 +2964,7 @@ $('file').onchange = async () => {
     const url = {staff:'/api/admin/staff/import', targets:'/api/targets/import'}[importKind] || '/api/import/'+importKind;
     const buf = await f.arrayBuffer();
     let r = await api(url, {method:'POST', headers:{'Content-Type':'application/octet-stream'}, body: buf});
-    if(importKind==='targets' && r.missing_subs && r.missing_subs.length && isAdmin() &&
+    if(importKind==='targets' && r.missing_subs && r.missing_subs.length && can('adm_options','edit') &&
        confirm(`匯入檔中有 ${r.missing_subs.length} 個第2階尚未在選單中建立：\n\n${r.missing_subs.map(x=>'・'+x).join('\n')}\n\n要自動新增到「選單管理」並重新匯入嗎？（其他列已經匯入，重新匯入結果相同）`)){
       r = await api(url+'?add_subs=1', {method:'POST', headers:{'Content-Type':'application/octet-stream'}, body: buf});
       if(r.added_subs.length) toast('已新增第2階：' + r.added_subs.join('、'));
@@ -3231,24 +3304,23 @@ function newUser(){
     `<div class="f full muted" style="font-size:13px">由管理者直接建立的帳號免 Email 驗證，建立後立即可登入。</div>` +
     fld('Email（登入帳號）', inp('email','','email','placeholder="name@company.com.tw"'), 0, 1) + fld('姓名', inp('name',''), 0, 1) +
     fld('部門', inp('dept','')) +
-    fld('角色', `<select name="role"><option value="user">一般使用者</option><option value="admin">管理者（全部權限＋管理後台）</option></select>`) +
+    fld('角色', roleSelect(null, false), 0, 1) +
     fld('初始密碼', `<div style="display:flex;gap:6px"><input name="password" type="text" value="${genPw()}" style="flex:1;font-family:monospace"><button type="button" onclick="$('m-body').querySelector('[name=password]').value=genPw()">重新產生</button></div>`, 0, 1) +
     fld('帳號有效期限（預設 1 個月，空白＝永久）', inp('expires_at', addMonths(1), 'date') + `<div style="margin-top:6px;font-size:12px"><a href="javascript:void 0" onclick="setExp(addMonths(1))">1 個月</a>｜<a href="javascript:void 0" onclick="setExp(addMonths(3))">3 個月</a>｜<a href="javascript:void 0" onclick="setExp(addMonths(6))">6 個月</a>｜<a href="javascript:void 0" onclick="setExp(addMonths(12))">1 年</a>｜<a href="javascript:void 0" onclick="setExp('')">永久</a></div>`) +
     `<div class="f full" style="display:flex;gap:24px;flex-wrap:wrap;font-size:14px">
        <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="must_change" checked style="width:16px;height:16px">首次登入須變更密碼</label>
        <label style="display:flex;gap:6px;align-items:center;${S.smtp?'':'color:#aaa'}"><input type="checkbox" name="notify" ${S.smtp?'checked':'disabled'} style="width:16px;height:16px">寄送帳號通知信（含初始密碼）${S.smtp?'':'（尚未設定寄信）'}</label></div>` +
-    `<div class="f full"><label>可使用頁面與功能　<a href="javascript:void 0" onclick="permPreset('all')">全部勾選</a>｜<a href="javascript:void 0" onclick="permPreset('view')">僅檢視</a>｜<a href="javascript:void 0" onclick="permPreset('none')">清除</a></label>
-       <div id="perm-box">${permMatrix({}, false)}</div></div>` + domBlock(null, false),
+    `<div class="f full"><label>此角色的頁面與功能權限（唯讀）</label>
+       <div id="perm-box"></div><div class="note" id="perm-note"></div></div>` + domBlock(null, false),
     `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="createUser()">建立帳號</button>`);
   wireDom();
-  const box = $('perm-box'), rs = $('m-body').querySelector('[name=role]');
-  box.onchange = e => { const c=e.target; if(c.dataset.a==='view' && !c.checked) box.querySelectorAll(`[data-p="${c.dataset.p}"]`).forEach(x=>x.checked=false);
-                        if(c.dataset.a!=='view' && c.checked) box.querySelector(`[data-p="${c.dataset.p}"][data-a="view"]`).checked=true; };
-  rs.onchange = () => box.querySelectorAll('input').forEach(x=>x.disabled = rs.value==='admin');
+  rolePermBox();
+  $('m-body').querySelector('[name=role_id]').addEventListener('change', rolePermBox);
 }
 async function createUser(){
-  const d = formData(), body = {email:d.email, name:d.name, dept:d.dept, role:d.role, password:d.password, expires_at:d.expires_at,
-                                must_change:d.must_change, notify:d.notify, perms:readPerms(), domain_perms:readDom()};
+  const d = formData(), body = {email:d.email, name:d.name, dept:d.dept, role_id:+d.role_id||null, password:d.password, expires_at:d.expires_at,
+                                must_change:d.must_change, notify:d.notify, domain_perms:readDom()};
+  if(!body.role_id) return toast('請選擇角色', 1);
   try{
     const r = await send('/api/admin/users','POST',body);
     await loadAll();
@@ -3259,6 +3331,86 @@ async function createUser(){
        <div class="f full note">此視窗關閉後將不再顯示初始密碼，請先複製或記下。</div>`,
       `<button onclick="navigator.clipboard.writeText(S.lastCreated).then(()=>toast('已複製'))">複製帳號密碼</button><span class="sp"></span><button class="pri" onclick="S.lastCreated='';closeModal()">完成</button>`);
   }catch(e){ toast(e.message,1); }
+}
+
+// ======================================================= 管理後台：角色管理
+function renderRoles(){
+  const q = $('rl-q').value.trim().toLowerCase();
+  const list = (S.roles||[]).filter(r=>!q || [r.name, r.note].some(v=>(v||'').toLowerCase().includes(q)));
+  grid('rl-table', [
+    {k:'name', t:'角色名稱', h:r=>r.sys==='admin' ? `<span class="tag">${esc(r.name)}</span>` : `<b>${esc(r.name)}</b>`},
+    {k:'note', t:'說明', w:1},
+    {k:'n_users', t:'帳號數', type:'int', h:r=>r.n_users && can('adm_users') ? `<a href="javascript:void 0" onclick="event.stopPropagation();rolesUsers(${r.id})">${r.n_users}</a>` : String(r.n_users)},
+    {k:'perm', t:'可使用頁面', w:1, v:r=>permSummary(r).split('；管理後台：')[0]},
+    {k:'adm', t:'管理後台', w:1, v:r=>r.sys==='admin' ? '全部' : (permSummary(r).split('；管理後台：')[1] || '—')},
+    {k:'updated_at', t:'更新時間'},
+  ], list, {click:'editRole', rerender:renderRoles, empty:'沒有符合的角色'});
+}
+$('rl-q').oninput = renderRoles;
+function rolesUsers(id){ admTab = 'users'; $('u-role').value = String(id); renderAdmin(); $('u-role').value = String(id); renderUsers(); }
+function editRole(id, ed){
+  const r = id ? roleById(id) : {name:'', note:'', perms:{}, n_users:0};
+  const canE = can('adm_roles','edit') && r.sys!=='admin' && !(id && id===S.me.role_id && !isAdmin());
+  if(id && !ed) track('檢視明細', '角色管理', r.name);
+  const ro = !canE || (id && !ed);
+  openModal(id ? (ro ? '角色：' : '編輯角色：') + r.name : '新增角色',
+    (r.sys==='admin' ? '<div class="f full ro">「系統管理者」角色固定擁有全部權限（含管理後台），不能修改或刪除。</div>' : '') +
+    (id && id===S.me.role_id && !isAdmin() ? '<div class="f full ro">這是您目前所屬的角色，不能自行修改。</div>' : '') +
+    fld('角色名稱', inp('name', r.name), 0, 1) + fld('說明', inp('note', r.note||'', 'text', 'placeholder="例：業務助理，可維護案源與進度紀錄"')) +
+    (id ? `<div class="f full muted">使用此角色的帳號：${r.n_users} 個。修改權限後立即套用到這些帳號。</div>` : '') +
+    `<div class="f full"><label>可使用頁面與功能${ro?'':'　<a href="javascript:void 0" onclick="permPreset(\'all\')">全部勾選</a>｜<a href="javascript:void 0" onclick="permPreset(\'view\')">僅檢視</a>｜<a href="javascript:void 0" onclick="permPreset(\'none\')">清除</a>'}</label>
+       <div id="perm-box">${permMatrix(r.perms, ro)}</div>
+       ${!isAdmin() && !ro ? '<div class="note">您只能勾選自己也擁有的權限。</div>' : ''}</div>`,
+    (id && !ro && !r.n_users ? `<button class="danger" onclick="delRole(${id})">刪除角色</button>` : '') +
+    `<span class="sp"></span><button onclick="closeModal()">${ro?'關閉':'取消'}</button>` +
+    (ro ? (canE ? `<button class="pri" onclick="editRole(${id},1)">✎ 進入編輯模式</button>` : '') : `<button class="pri" onclick="saveRole(${id||0})">儲存</button>`));
+  if(ro){ $('m-body').querySelectorAll('input').forEach(e=>e.disabled = true); return; }
+  const box = $('perm-box');
+  if(!isAdmin()) box.querySelectorAll('input').forEach(x=>{ if(!can(x.dataset.p, x.dataset.a)){ x.disabled = true; x.checked = false; x.title = '您沒有此權限，不能授予'; } });
+  box.onchange = e => { const c=e.target; if(c.dataset.a==='view' && !c.checked) box.querySelectorAll(`[data-p="${c.dataset.p}"]`).forEach(x=>x.checked=false);
+                        if(c.dataset.a!=='view' && c.checked){ const v = box.querySelector(`[data-p="${c.dataset.p}"][data-a="view"]`); if(v) v.checked=true; } };
+}
+async function saveRole(id){
+  const d = formData(), perms = readPerms();
+  if(!d.name) return toast('請填寫角色名稱', 1);
+  if(!Object.entries(perms).some(([pg, a])=>!pg.startsWith('adm_') && pg!=='trash' && a.view)) return toast('角色至少要有一個主要頁面的「檢視」權限', 1);
+  const r = id ? roleById(id) : null;
+  if(r && r.n_users && !confirm(`修改後會立即套用到使用「${r.name}」角色的 ${r.n_users} 個帳號，確定儲存？`)) return;
+  try{ await send('/api/admin/roles' + (id ? '/'+id : ''), id ? 'PUT' : 'POST', {name:d.name, note:d.note, perms});
+       closeModal(); toast(id ? '角色已儲存' : '已新增角色'); await loadAll(); }catch(e){ toast(e.message,1); }
+}
+async function delRole(id){
+  const r = roleById(id);
+  if(!confirm(`確定刪除角色「${r.name}」？`)) return;
+  try{ await send('/api/admin/roles/'+id, 'DELETE'); closeModal(); toast('已刪除角色'); await loadAll(); }catch(e){ toast(e.message,1); }
+}
+
+// ======================================================= 回收桶
+async function renderTrash(reload){
+  if(!S.trash || reload !== false){ try{ S.trash = await api('/api/trash'); }catch(e){ return toast(e.message,1); } }
+  const q = $('t-q').value.trim().toLowerCase(), k = $('t-kind').value, T = S.trash;
+  const list = T.rows.filter(r=>(!k || r.kind===k) && (!q || [r.label, r.detail, r.deleted_by, r.deleted_by_name].some(v=>(v||'').toLowerCase().includes(q))));
+  grid('t-table', [
+    {k:'kind_name', t:'類型'}, {k:'label', t:'內容', w:1, h:r=>`<b>${esc(r.label)}</b>`}, {k:'detail', t:'說明', w:1},
+    {k:'dom', t:'應用領域', v:r=>[r.domain, r.sub_domain].filter(Boolean).join(SUB_SEP)},
+    {k:'deleted_by', t:'刪除者', v:r=>r.deleted_by_name ? `${r.deleted_by_name}（${r.deleted_by}）` : r.deleted_by},
+    {k:'deleted_at', t:'刪除時間'},
+    {k:'days_left', t:'剩餘天數', type:'int', h:r=>r.days_left<=7 ? `<span class="tag warn">${r.days_left} 天</span>` : `${r.days_left} 天`},
+    {k:'_act', t:'', ns:1, nf:1, v:()=>'', h:r=>(r.can_restore ? `<button class="sm" onclick="event.stopPropagation();trashRestore(${r.id})">還原</button> ` : '') +
+        (T.can_purge ? `<button class="sm danger" onclick="event.stopPropagation();trashPurge(${r.id})">永久刪除</button>` : '')},
+  ], list, {sort:'deleted_at', dir:-1, filters:1, rerender:()=>renderTrash(false), empty:'回收桶是空的'});
+  $('t-note').firstChild.textContent = `刪除的訂單（連同收款）、收款、機會案源（連同處理進度紀錄）與處理進度紀錄會先移到回收桶，保留 ${T.days} 天後自動永久刪除。`;
+}
+['t-q','t-kind'].forEach(id=>$(id).oninput=()=>renderTrash(false));
+async function trashRestore(id){
+  const r = S.trash.rows.find(x=>x.id===id);
+  if(!confirm(`還原「${r.kind_name}：${r.label}」？`)) return;
+  try{ await send(`/api/trash/${id}/restore`, 'POST'); toast('已還原'); await loadAll(); }catch(e){ toast(e.message,1); }
+}
+async function trashPurge(id){
+  const r = S.trash.rows.find(x=>x.id===id);
+  if(!confirm(`永久刪除「${r.kind_name}：${r.label}」？\n永久刪除後無法復原。`)) return;
+  try{ await send(`/api/trash/${id}`, 'DELETE'); toast('已永久刪除'); renderTrash(); }catch(e){ toast(e.message,1); }
 }
 
 // ======================================================= 管理後台：人員管理
@@ -3311,14 +3463,15 @@ function editStaff(id, presetName){
     fld('職稱', inp('title', p.title)) +
     fld('直屬主管', inp('manager', p.manager, 'text', 'list="dl-mgr"') + dl('dl-mgr', S.staffAdm.rows.filter(x=>x.status!=='left' && x.name_zh!==p.name_zh).map(x=>x.name_zh))) +
     fld('狀態', `<select name="status"><option value="active" ${p.status!=='left'?'selected':''}>在職</option><option value="left" ${p.status==='left'?'selected':''}>離職（不再出現在下拉選單）</option></select>`) +
-    `<div class="f full"><label>角色（可複選；角色清單於「選單管理」維護）</label><div id="role-box" style="display:flex;gap:18px;flex-wrap:wrap;font-size:14px;padding:4px 0">` +
+    `<div class="f full"><label>人員角色（可複選；清單於「選單管理 → 人員角色」維護，與登入帳號的角色無關）</label><div id="role-box" style="display:flex;gap:18px;flex-wrap:wrap;font-size:14px;padding:4px 0">` +
       (S.options.staff_role||[]).map(r=>`<label style="display:flex;gap:6px;align-items:center;color:var(--ink)"><input type="checkbox" data-role="${esc(r)}" ${p.roles.includes(r)?'checked':''} style="width:16px;height:16px">${esc(r)}</label>`).join('') + '</div></div>' +
     fld('Email', inp('email', p.email, 'email')) + fld('電話／分機', inp('phone', p.phone, 'text', 'placeholder="例：02-7713-4828 #105"')) +
     fld('手機', inp('mobile', p.mobile)) + fld('備註', inp('note', p.note)) +
     (used ? `<div class="f full"><label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" name="cascade" checked style="width:16px;height:16px">
         修改中文姓名時，同步更新已使用此人員的資料（${useText(p.usage)}）</label></div>` : ''),
-    (id ? `<button class="danger" onclick="delStaff(${id})">刪除</button>` : '') +
-    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="saveStaff(${id||0})">儲存</button>`);
+    (id && can('adm_staff','edit') ? `<button class="danger" onclick="delStaff(${id})">刪除</button>` : '') +
+    `<span class="sp"></span><button onclick="closeModal()">${can('adm_staff','edit')?'取消':'關閉'}</button>` + (can('adm_staff','edit') ? `<button class="pri" onclick="saveStaff(${id||0})">儲存</button>` : ''));
+  lockForm(!can('adm_staff','edit'), false);
 }
 async function saveStaff(id){
   const d = formData(); d.roles = [...$('role-box').querySelectorAll('input:checked')].map(x=>x.dataset.role);
@@ -3553,7 +3706,7 @@ function optModeUI(){
   const ed = !!S.optEdit;
   $('adm-options').classList.toggle('view', !ed);
   document.querySelectorAll('#adm-options tr[data-di]').forEach(tr=>tr.draggable = ed);
-  $('opt-edit').classList.toggle('hidden', ed); $('opt-done').classList.toggle('hidden', !ed);
+  $('opt-edit').classList.toggle('hidden', ed || !can('adm_options','edit')); $('opt-done').classList.toggle('hidden', !ed);
   $('opt-mode').innerHTML = ed ? '<span class="tag warn">編輯模式：可新增、修改、排序、拖拉、移除；每項操作確認後立即生效並記錄在使用紀錄</span>'
                                : '<span class="tag gray">檢視模式</span> <span class="muted" style="font-size:13px">要修改請按「✎ 編輯選單」</span>';
 }
@@ -3562,7 +3715,7 @@ function optModeUI(){
 function renderProbLevels(){
   if(!S.pl || !S.pl.edit) S.pl = {edit:false, rows: levels().map(x=>({...x}))};
   const ed = S.pl.edit;
-  ['pl-add','pl-cancel','pl-save'].forEach(id=>$(id).classList.toggle('hidden', !ed)); $('pl-edit').classList.toggle('hidden', ed);
+  ['pl-add','pl-cancel','pl-save'].forEach(id=>$(id).classList.toggle('hidden', !ed)); $('pl-edit').classList.toggle('hidden', ed || !can('adm_prob','edit'));
   $('pl-mode').innerHTML = ed ? '<span class="tag warn">編輯模式：修改後請按「儲存」</span>' : '<span class="tag gray">檢視模式</span>';
   // 各等級目前的案源數（未轉訂單、非未成案）
   const cnt = {}; (S.opps||[]).forEach(o=>{ if(oppConv(o) || o.status==='未成案') return; const lv = oppLevel(o); if(lv){ const c = cnt[lv.pct] ||= {n:0, a:0}; c.n++; c.a += o.est_amount||0; } });
@@ -3885,15 +4038,20 @@ async function doDelOpt(cat, i){
 
 // ======================================================= 管理後台
 const STATUS = {unverified:['待 Email 驗證','gray'], pending:['待授權','warn'], active:['啟用','ok'], disabled:['停用','bad'], rejected:['已駁回','bad']};
-const PAGE_NAME = {dashboard:'簽約達成率看板', revenue:'營收達成率看板', orders:'已簽約訂單', payments:'收款明細', opps:'機會案源', convert:'資料轉換', settings:'目標與設定', logs:'使用紀錄'};
+const PAGE_NAME = {dashboard:'簽約達成率看板', revenue:'營收達成率看板', orders:'已簽約訂單', payments:'收款明細', opps:'機會案源', convert:'資料轉換', settings:'目標與設定', logs:'使用紀錄', trash:'回收桶',
+  adm_users:'帳號管理', adm_roles:'角色管理', adm_staff:'人員管理', adm_options:'選單管理', adm_prob:'成案機率等級', adm_config:'寄信與申請設定'};
 const ACT_NAME = {view:'檢視', create:'新增', edit:'編輯', delete:'刪除', export:'匯出'};
 let admTab = 'users';
 document.querySelectorAll('#adm-tabs button').forEach(b=>b.onclick=()=>{ if(admTab!==b.dataset.t) S.optEdit = false; admTab=b.dataset.t; renderAdmin(); });
 $('u-status').innerHTML += Object.entries(STATUS).map(([k,[t]])=>`<option value="${k}">${t}</option>`).join('') + '<option value="expired">已到期／14 天內到期</option><option value="reset">申請重設密碼</option>';
 function renderAdmin(){
-  document.querySelectorAll('#adm-tabs button').forEach(b=>b.classList.toggle('on', b.dataset.t===admTab));
-  ['users','staff','options','prob','config'].forEach(t=>$('adm-'+t).classList.toggle('hidden', t!==admTab));
-  ({users:renderUsers, staff:renderStaff, options:renderOptMgr, prob:renderProbLevels, config:renderConfig})[admTab]();
+  const ok = ADM_TABS.filter(([, pg])=>can(pg)).map(([t])=>t);
+  if(!ok.includes(admTab)) admTab = ok[0];
+  document.querySelectorAll('#adm-tabs button').forEach(b=>{ b.classList.toggle('on', b.dataset.t===admTab); b.classList.toggle('hidden', !ok.includes(b.dataset.t)); });
+  ADM_TABS.forEach(([t])=>$('adm-'+t).classList.toggle('hidden', t!==admTab));
+  if(!admTab) return;
+  ({users:renderUsers, roles:renderRoles, staff:renderStaff, options:renderOptMgr, prob:renderProbLevels, config:renderConfig})[admTab]();
+  if(admTab==='config') $('adm-config').querySelectorAll('input,select,textarea').forEach(e=>e.disabled = !can('adm_config','edit'));
 }
 const isLocked = u => u.locked_until && u.locked_until > nowStr();
 const daysLeft = d => Math.round((new Date(d) - new Date(today()))/864e5);
@@ -3908,19 +4066,39 @@ function addMonths(m){   // 今天起算 m 個月後的同一天；該月沒有�
 }
 function setExp(v){ const e=$('m-body').querySelector('[name=expires_at]'); e.value = v; }
 function permSummary(u){
-  if(u.role==='admin') return '全部權限';
-  return Object.keys(PAGE_NAME).filter(p=>u.perms[p]?.view).map(p=>PAGE_NAME[p]).join('、') || '—';
+  if(u.role==='admin' || u.sys==='admin') return '全部權限（含管理後台）';
+  const main = Object.keys(PAGE_NAME).filter(p=>!p.startsWith('adm_') && u.perms[p]?.view).map(p=>PAGE_NAME[p]).join('、') || '—';
+  const adm = Object.keys(PAGE_NAME).filter(p=>p.startsWith('adm_') && u.perms[p]?.view).map(p=>PAGE_NAME[p]);
+  return main + (adm.length ? '；管理後台：' + adm.join('、') : '');
+}
+const roleById = id => (S.roles||[]).find(r=>r.id===+id);
+// 非系統管理者只能指派不超過自己權限、且非系統管理者的角色
+const roleGrantable = r => isAdmin() || (r.sys!=='admin' && Object.entries(r.perms).every(([pg, acts])=>Object.entries(acts).every(([a, v])=>!v || can(pg, a))));
+function roleSelect(cur, disabled){
+  const list = (S.roles||[]).filter(r=>r.id===cur || roleGrantable(r));
+  return `<select name="role_id" ${disabled?'disabled':''}><option value="">— 請選擇角色 —</option>` +
+    list.map(r=>`<option value="${r.id}" ${r.id===cur?'selected':''}>${esc(r.name)}${r.note?'（'+esc(r.note)+'）':''}</option>`).join('') + '</select>';
+}
+function rolePermBox(){
+  const rs = $('m-body').querySelector('[name=role_id]'), r = roleById(rs && rs.value);
+  $('perm-box').innerHTML = r ? permMatrix(r.perms, true) : '<div class="muted" style="padding:6px 0">請先選擇角色。</div>';
+  $('perm-note').textContent = r && r.sys==='admin' ? '系統管理者擁有全部權限與管理後台，不受應用領域範圍限制。' : r ? '權限由角色決定；要調整請到「角色管理」修改角色，或改選其他角色。' : '';
 }
 function renderUsers(){
   const q=$('u-q').value.trim().toLowerCase(), st=$('u-status').value;
   const rq = S.users.filter(u=>u.reset_requested_at);
   $('u-reset-note').classList.toggle('hidden', !rq.length);
   $('u-reset-note').innerHTML = rq.length ? `🔑 有 <b>${rq.length}</b> 個帳號申請重設密碼：` + rq.map(u=>`<a href="javascript:void 0" onclick="resetUserPw(${u.id})">${esc(u.name||u.email)}</a>（${esc(u.reset_requested_at.slice(5,16))}）`).join('、') + '。點姓名即可設定臨時密碼。' : '';
-  const list = S.users.filter(u=>(!st||(st==='expired' ? (u.expires_at && daysLeft(u.expires_at)<=14) : st==='reset' ? !!u.reset_requested_at : u.status===st)) && (!q || [u.email,u.name,u.dept].some(v=>(v||'').toLowerCase().includes(q))));
+  const rsel = $('u-role'), rcur = rsel.value;
+  rsel.innerHTML = '<option value="">全部角色</option>' + (S.roles||[]).map(r=>`<option value="${r.id}">${esc(r.name)}</option>`).join('') + '<option value="none">（未指定角色）</option>';
+  rsel.value = rcur;
+  const rf = rsel.value;
+  const list = S.users.filter(u=>(!st||(st==='expired' ? (u.expires_at && daysLeft(u.expires_at)<=14) : st==='reset' ? !!u.reset_requested_at : u.status===st)) &&
+    (!rf || (rf==='none' ? !u.role_id : u.role_id===+rf)) && (!q || [u.email,u.name,u.dept].some(v=>(v||'').toLowerCase().includes(q))));
   grid('u-table', [
     {k:'email', t:'Email', h:u=>`<b>${esc(u.email)}</b>${u.id===S.me.id?' <span class="muted">（我）</span>':''}`},
     {k:'name', t:'姓名'}, {k:'dept', t:'部門'},
-    {k:'role', t:'角色', v:u=>u.role==='admin'?'管理者':'一般使用者', h:u=>u.role==='admin'?'<span class="tag">管理者</span>':'一般使用者'},
+    {k:'role', t:'角色', v:u=>u.role_name||'（未指定）', h:u=>u.role==='admin'?`<span class="tag">${esc(u.role_name)}</span>`:(u.role_name?esc(u.role_name):'<span class="muted">（未指定）</span>')},
     {k:'status', t:'狀態', v:u=>STATUS[u.status][0], h:u=>`<span class="tag ${STATUS[u.status][1]}">${STATUS[u.status][0]}</span>${isLocked(u)?' <span class="tag bad">鎖定中</span>':''}${u.reset_requested_at?' <span class="tag warn">申請重設密碼</span>':''}`},
     {k:'perm', t:'可使用頁面', v:permSummary, w:1},
     {k:'doms', t:'應用領域範圍', w:1, v:u=>{ if(u.role==='admin') return '全部'; const d=u.domain_perms||{view:'*',edit:'*'}, f=x=>x==='*'?'全部':(x.map(y=>y||'（未填）').join('、')||'無');
@@ -3928,17 +4106,21 @@ function renderUsers(){
     {k:'expires_at', t:'有效期限', v:u=>u.expires_at||'', h:expTag, x:u=>u.expires_at||'永久'},
     {k:'src', t:'建立方式', v:u=>u.created_by?'管理者建立（'+u.created_by+'）':'自行申請'},
     {k:'created_at', t:'申請／建立時間'}, {k:'approved_at', t:'授權時間'}, {k:'approved_by', t:'授權者'}, {k:'last_login', t:'最後登入'},
-    {k:'_act', t:'', ns:1, nf:1, v:()=>'', h:u=>`<button class="sm" onclick="event.stopPropagation();editUser(${u.id},1)" title="開啟此帳號並進入編輯模式">✎ 編輯</button>`},
+    {k:'_act', t:'', ns:1, nf:1, v:()=>'', h:u=>can('adm_users','edit') && (isAdmin() || u.role!=='admin') ? `<button class="sm" onclick="event.stopPropagation();editUser(${u.id},1)" title="開啟此帳號並進入編輯模式">✎ 編輯</button>` : ''},
   ], list, {click:'editUser', rerender:renderUsers, empty:'沒有符合的帳號'});
 }
-['u-q','u-status'].forEach(id=>$(id).oninput=renderUsers);
+['u-q','u-status','u-role'].forEach(id=>$(id).oninput=renderUsers);
 
 function permMatrix(perms, disabled){
   const acts = Object.keys(ACT_NAME);
+  const row = ([p,n]) => `<tr><td>${n}</td>${acts.map(a=>(S.pages[p]||[]).includes(a)
+      ? `<td><input type="checkbox" data-p="${p}" data-a="${a}" ${perms[p]?.[a]?'checked':''} ${disabled?'disabled':''}></td>` : '<td class="muted">—</td>').join('')}</tr>`;
+  const ents = Object.entries(PAGE_NAME);
   return `<div class="tw"><table class="perm"><thead><tr><th>頁面</th>${acts.map(a=>`<th>${ACT_NAME[a]}</th>`).join('')}</tr></thead><tbody>` +
-    Object.entries(PAGE_NAME).map(([p,n])=>`<tr><td>${n}</td>${acts.map(a=>(S.pages[p]||[]).includes(a)
-      ? `<td><input type="checkbox" data-p="${p}" data-a="${a}" ${perms[p]?.[a]?'checked':''} ${disabled?'disabled':''}></td>` : '<td class="muted">—</td>').join('')}</tr>`).join('') +
-    '</tbody></table></div><div class="note" style="margin-top:4px">資料轉換：「檢視」＝可使用資料轉換匯入（實際可匯入哪些資料，依各資料頁的新增／編輯權限）；「編輯」＝可建立、修改、刪除轉換範本。</div>';
+    ents.filter(([p])=>!p.startsWith('adm_')).map(row).join('') +
+    `<tr class="grp"><td colspan="${acts.length+1}">管理後台</td></tr>` + ents.filter(([p])=>p.startsWith('adm_')).map(row).join('') +
+    '</tbody></table></div><div class="note" style="margin-top:4px">資料轉換：「檢視」＝可使用資料轉換匯入（實際可匯入哪些資料，依各資料頁的新增／編輯權限）；「編輯」＝可建立、修改、刪除轉換範本。'+
+    '回收桶：「檢視」＝查看（還原需該資料頁的「刪除」權限）；「編輯」＝永久刪除。管理後台各頁：「檢視」＝可查看，「編輯」＝可新增、修改、刪除。</div>';
 }
 function editUser(id, ed){
   const u = S.users.find(x=>x.id===id), self = u.id===S.me.id;
@@ -3955,12 +4137,12 @@ function editUser(id, ed){
       <span>有效期限</span><b>${expTag(u)}</b></div></div>` +
     (u.reset_requested_at ? `<div class="f full"><div class="note warn" style="margin:0">🔑 此帳號於 ${esc(u.reset_requested_at)} 申請重設密碼。請按下方「重設密碼」設定臨時密碼，再私下告知本人；或按「取消申請」。</div></div>` : '') +
     fld('姓名', inp('name', u.name)) + fld('部門', inp('dept', u.dept)) +
-    fld('角色', `<select name="role" ${self?'disabled':''}><option value="user" ${u.role==='user'?'selected':''}>一般使用者</option><option value="admin" ${u.role==='admin'?'selected':''}>管理者（全部權限＋管理後台）</option></select>`) +
+    fld('角色', roleSelect(u.role_id, self) + (self ? '<div class="note" style="margin-top:4px">不能變更自己的角色</div>' : '')) +
     fld('狀態', `<select name="status" ${self?'disabled':''}>${Object.entries(STATUS).map(([k,[t]])=>`<option value="${k}" ${u.status===k?'selected':''}>${t}</option>`).join('')}</select>`) +
     fld('帳號有效期限（含當日，空白＝永久）', inp('expires_at', u.expires_at||'', 'date', self?'disabled':'') + (self ? '<div class="note" style="margin-top:4px">不能變更自己的有效期限</div>' :
         `<div style="margin-top:6px;font-size:12px"><a href="javascript:void 0" onclick="setExp(addMonths(1))">1 個月</a>｜<a href="javascript:void 0" onclick="setExp(addMonths(3))">3 個月</a>｜<a href="javascript:void 0" onclick="setExp(addMonths(6))">6 個月</a>｜<a href="javascript:void 0" onclick="setExp(addMonths(12))">1 年</a>｜<a href="javascript:void 0" onclick="setExp('')">永久</a></div>`), 1) +
-    `<div class="f full"><label>可使用頁面與功能　<a href="javascript:void 0" onclick="permPreset('all')">全部勾選</a>｜<a href="javascript:void 0" onclick="permPreset('view')">僅檢視</a>｜<a href="javascript:void 0" onclick="permPreset('none')">清除</a></label>
-       <div id="perm-box">${permMatrix(u.perms, u.role==='admin')}</div>
+    `<div class="f full"><label>此角色的頁面與功能權限（唯讀）</label>
+       <div id="perm-box"></div>
        <div class="note" id="perm-note"></div></div>` + domBlock(u.domain_perms, u.role==='admin'),
     (!self ? `<button class="danger" onclick="delUser(${id})">刪除帳號</button>` : '') +
     `<button onclick="resetUserPw(${id})" ${u.reset_requested_at?'class="ok"':''}>重設密碼</button>` +
@@ -3969,13 +4151,10 @@ function editUser(id, ed){
     `<span class="sp"></span><button onclick="closeModal()">取消</button>` +
     (u.status==='pending' || u.status==='unverified' ? `<button class="danger" onclick="saveUser(${id},'rejected')">駁回</button><button class="ok" onclick="saveUser(${id},'active')">授權開通</button>` : '') +
     `<button class="pri" onclick="saveUser(${id})">儲存</button>`);
-  const box = $('perm-box'), rs = $('m-body').querySelector('[name=role]');
-  const note = () => $('perm-note').textContent = rs.value==='admin' ? '管理者擁有全部權限與管理後台，不需個別設定。'
-    : (u.status==='unverified' ? '此帳號尚未完成 Email 驗證；若已確認為本人（例如系統尚未設定寄信），可直接授權開通。' : '未勾選「檢視」的頁面不會出現在選單中，其他功能也會一併關閉。');
+  const rs = $('m-body').querySelector('[name=role_id]');
+  const note = () => { rolePermBox(); if(u.status==='unverified') $('perm-note').textContent += '　此帳號尚未完成 Email 驗證；若已確認為本人（例如系統尚未設定寄信），可直接授權開通。'; };
   note();
-  box.onchange = e => { const c=e.target; if(c.dataset.a==='view' && !c.checked) box.querySelectorAll(`[data-p="${c.dataset.p}"]`).forEach(x=>x.checked=false);
-                        if(c.dataset.a!=='view' && c.checked) box.querySelector(`[data-p="${c.dataset.p}"][data-a="view"]`).checked=true; };
-  rs.onchange = () => { box.querySelectorAll('input').forEach(x=>x.disabled = rs.value==='admin'); note(); };
+  rs.addEventListener('change', note);
   wireDom();
 }
 // 帳號檢視模式：沿用編輯畫面的內容，全部欄位唯讀、只留「進入編輯模式」與「關閉」
@@ -3987,7 +4166,8 @@ editUser._view = function(u){
   b.querySelectorAll('label').forEach(l=>{ if(l.querySelector('a[onclick]')) l.textContent = l.firstChild.textContent.trim(); });   // 快速勾選連結
   b.querySelectorAll('a[onclick]').forEach(a=>{ (a.parentElement.tagName==='DIV' ? a.parentElement : a).style.display = 'none'; });   // 有效期限快速設定
   b.insertAdjacentHTML('afterbegin', '<div class="f full ro" style="background:#f4f7fb;color:#4a5568">檢視模式：要修改請按下方「✎ 進入編輯模式」。</div>');
-  $('m-foot').innerHTML = `<span class="sp"></span><button onclick="closeModal()">關閉</button><button class="pri" onclick="editUser(${u.id},1)">✎ 進入編輯模式</button>`;
+  $('m-foot').innerHTML = `<span class="sp"></span><button onclick="closeModal()">關閉</button>` +
+    (can('adm_users','edit') && (isAdmin() || u.role!=='admin') ? `<button class="pri" onclick="editUser(${u.id},1)">✎ 進入編輯模式</button>` : '');
 };
 // ---------- 帳號的應用領域範圍
 function domMatrix(dp, disabled){
@@ -4015,10 +4195,10 @@ function domMatrix(dp, disabled){
 }
 function wireDom(){
   const box = $('dom-box'); if(!box) return;
-  const allv = $('dp-allv'), alle = $('dp-alle'), role = $('m-body').querySelector('[name=role]');
+  const allv = $('dp-allv'), alle = $('dp-alle'), role = $('m-body').querySelector('[name=role_id]');
   const q = (a, k) => box.querySelector(`[data-${a}="${CSS.escape(k)}"]`);
   const sync = () => {
-    const admin = role && role.value==='admin';
+    const admin = !!(role && roleById(role.value) && roleById(role.value).sys==='admin');
     if(alle.checked) allv.checked = true;
     allv.disabled = admin || alle.checked; alle.disabled = admin;
     ['dv','de'].forEach(a=>{ const all = a==='dv' ? allv : alle;
@@ -4048,11 +4228,11 @@ const domBlock = (dp, disabled) => `<div class="f full"><label>可查看／編�
 function permPreset(k){ $('perm-box').querySelectorAll('input:not(:disabled)').forEach(x=>x.checked = k==='all' || (k==='view' && x.dataset.a==='view')); }
 function readPerms(){ const p={}; $('perm-box').querySelectorAll('input').forEach(x=>{ (p[x.dataset.p] ||= {})[x.dataset.a]=x.checked; }); return p; }
 async function saveUser(id, status){
-  const d = formData(), u = S.users.find(x=>x.id===id), perms = readPerms();
-  const body = {name:d.name, dept:d.dept, role:d.role||u.role, status:status||d.status||u.status, perms, domain_perms:readDom()};
+  const d = formData(), u = S.users.find(x=>x.id===id);
+  const body = {name:d.name, dept:d.dept, role_id:+d.role_id || u.role_id || null, status:status||d.status||u.status, domain_perms:readDom()};
   if(u.id!==S.me.id) body.expires_at = d.expires_at || '';
   if(body.expires_at && daysLeft(body.expires_at)<0 && body.status==='active' && !confirm(`有效期限 ${body.expires_at} 已過，此帳號將無法登入。確定儲存？`)) return;
-  if(body.status==='active' && body.role!=='admin' && !Object.values(perms).some(p=>p.view)) return toast('請至少勾選一個頁面的「檢視」權限', 1);
+  if(body.status==='active' && !body.role_id) return toast('請選擇角色', 1);
   if(status==='rejected' && !confirm(`確定駁回 ${u.email} 的申請？`)) return;
   try{ await send('/api/admin/users/'+id, 'PUT', body); closeModal(); toast(status==='active'?'已授權開通':status==='rejected'?'已駁回':'已儲存'); await loadAll(); }catch(e){ toast(e.message,1); }
 }
