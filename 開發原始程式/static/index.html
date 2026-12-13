@@ -707,7 +707,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
     <div class="bar">
       <h2>專案</h2>
       <input id="pmp-q" placeholder="搜尋案件ID／代號／名稱／客戶" style="width:240px">
-      <select id="pmp-status"></select><select id="pmp-type"></select>
+      <div class="msel" id="pmp-status" title="可複選專案狀態；不勾＝全部；預設＝進行中（不含暫停、已結案、取消）"></div><div class="msel" id="pmp-type" title="可複選專案類型；不勾＝全部"></div>
       <label class="ck"><input type="checkbox" id="pmp-mine"> 只看我參與的</label>
       <span class="sp"></span>
       <button class="pri" data-perm="pm_projects.create" onclick="pmEditProject(0)">＋ 新增專案</button>
@@ -723,7 +723,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 <section class="page" id="p-pm_gantt">
   <div class="bar">
     <h2>專案期程</h2>
-    <input id="pmg-q" placeholder="搜尋專案" style="width:180px"><select id="pmg-status"></select><select id="pmg-type"></select>
+    <input id="pmg-q" placeholder="搜尋專案" style="width:180px"><div class="msel" id="pmg-status" title="可複選專案狀態；不勾＝全部；預設＝進行中（不含暫停、已結案、取消）"></div><div class="msel" id="pmg-type" title="可複選專案類型；不勾＝全部"></div>
     <label class="ck"><input type="checkbox" id="pmg-mine"> 只看我參與的</label>
     <span class="sp"></span>
     <button onclick="pmgShift(-3)">‹ 前 3 個月</button><input type="month" id="pmg-from"><select id="pmg-n"><option value="6">6 個月</option><option value="12" selected>12 個月</option><option value="18">18 個月</option><option value="24">24 個月</option></select><button onclick="pmgShift(3)">後 3 個月 ›</button>
@@ -1589,8 +1589,8 @@ function mselDraw(el){
   el.querySelector('[data-x=clr]').onclick = () => { if(!el._v.length) return; el._v = []; mselDraw(el); el.onchange && el.onchange(); };
 }
 // 一般複選下拉（沿用 .msel 外觀）：items＝[{v, t}]；值存在 el._v（陣列，空＝全部）
-function mselSimple(id, label, items, onchange){
-  const el = $(id); if(!el) return;
+function mselSimple(id, label, items, onchange, presets){
+  const el = $(id); if(!el) return; el._pre = presets || [];
   const keep = new Set(el._v || []);
   el._items = items; el._v = items.map(x=>x.v).filter(v=>keep.has(v)); el.onchange = onchange;
   if(!el._init){ el._init = 1;
@@ -1605,12 +1605,14 @@ function mselSimple(id, label, items, onchange){
 }
 function mselSimpleDraw(el, label){
   const set = new Set(el._v), n = el._v.length, b = el.querySelector('.mb');
-  const txt = n ? el._items.filter(x=>set.has(x.v)).map(x=>x.t||x.v).join('、') : '全部';
+  const pre = n && el._pre.find(p=>p.v.length===n && p.v.every(v=>set.has(v)));
+  const txt = pre ? pre.t : n ? el._items.filter(x=>set.has(x.v)).map(x=>x.t||x.v).join('、') : '全部';
   b.textContent = label + '：' + txt; b.title = label + '：' + txt; b.classList.toggle('act', !!n);
-  el.querySelector('.mp').innerHTML = `<div class="mh"><span>可複選，不勾＝全部</span><span class="sp"></span><a data-x="all">全選</a><a data-x="clr">清除（全部）</a></div>` +
+  el.querySelector('.mp').innerHTML = `<div class="mh"><span>可複選，不勾＝全部</span><span class="sp"></span>${el._pre.map((p,i)=>`<a data-p="${i}">${esc(p.s||p.t)}</a>`).join('')}<a data-x="all">全選</a><a data-x="clr">清除（全部）</a></div>` +
     el._items.map(x=>`<label><input type="checkbox" data-v="${esc(x.v)}" ${set.has(x.v)?'checked':''}>${esc(x.t||x.v)}</label>`).join('');
   el.querySelector('[data-x=clr]').onclick = () => { if(!el._v.length) return; el._v = []; mselSimpleDraw(el, label); el.onchange && el.onchange(); };
   el.querySelector('[data-x=all]').onclick = () => { el._v = el._items.map(x=>x.v); mselSimpleDraw(el, label); el.onchange && el.onchange(); };
+  el.querySelectorAll('[data-p]').forEach(a => a.onclick = () => { const s = new Set(el._pre[+a.dataset.p].v); el._v = el._items.map(x=>x.v).filter(v=>s.has(v)); mselSimpleDraw(el, label); el.onchange && el.onchange(); });
 }
 document.addEventListener('click', ()=>document.querySelectorAll('.msel.on').forEach(m=>m.classList.remove('on')));
 document.addEventListener('keydown', e=>{ if(e.key==='Escape') document.querySelectorAll('.msel.on').forEach(m=>m.classList.remove('on')); });
@@ -3524,19 +3526,22 @@ async function pmOpenCheck(kid){
   if(page()==='pm_projects') render(); else location.hash = 'pm_projects';
 }
 
+// 專案狀態、類型複選篩選（預設＝進行中：不含暫停、已結案、取消）；f＝總覽帶入的條件
+function pmStTyMsel(sid, tid, onchange, f){
+  const all = S.options.pm_status||[], act = all.filter(x=>!pmInactive(x)), el = $(sid);
+  if(f) el._v = f.status ? [f.status] : act; else if(!el._init) el._v = act;
+  mselSimple(sid, '狀態', all.map(x=>({v:x})), onchange, [{t:'進行中', s:'只選進行中', v:act}]);
+  mselSimple(tid, '類型', (S.options.pm_type||[]).map(x=>({v:x})), onchange);
+  const ss = new Set(mselVal(sid)), ts = new Set(mselVal(tid));
+  return p => (!ss.size || ss.has(p.status)) && (!ts.size || ts.has(p.ptype));
+}
 // ---------- 專案清單
 function renderPmProjects(){
   if(S.pmCur) return pmDetail(S.pmCur);
   $('pmp-list').classList.remove('hidden'); $('pmp-detail').classList.add('hidden');
-  const st = $('pmp-status'), cur = S.pmF?.status ?? st.value;
-  st.innerHTML = '<option value="__act">進行中（不含暫停、已結案、取消）</option><option value="">全部狀態</option>' + (S.options.pm_status||[]).map(x=>`<option>${esc(x)}</option>`).join('');
-  st.value = cur || (S.pmF ? '' : '__act'); if(st.selectedIndex<0) st.value = '__act';
-  if(S.pmF && !S.pmF.status) st.value = '__act';
-  S.pmF = null;
-  const ty = $('pmp-type'), tv = ty.value;
-  ty.innerHTML = '<option value="">全部類型</option>' + (S.options.pm_type||[]).map(x=>`<option>${esc(x)}</option>`).join(''); ty.value = tv;
-  const q = $('pmp-q').value.trim().toLowerCase(), sv = st.value, mine = $('pmp-mine').checked;
-  const list = (S.pmP?.rows||[]).filter(p=>(sv==='__act' ? !pmInactive(p.status) : !sv || p.status===sv) && (!ty.value || p.ptype===ty.value) && (!mine || p.mine) &&
+  const okST = pmStTyMsel('pmp-status', 'pmp-type', renderPmProjects, S.pmF); S.pmF = null;
+  const q = $('pmp-q').value.trim().toLowerCase(), mine = $('pmp-mine').checked;
+  const list = (S.pmP?.rows||[]).filter(p=>okST(p) && (!mine || p.mine) &&
     (!q || [p.case_id, p.project_no, p.name, p.customer, p.note].some(v=>(v||'').toLowerCase().includes(q))));
   const lr = pmLeadRole();
   grid('pmp-table', [
@@ -3549,7 +3554,7 @@ function renderPmProjects(){
     {k:'lead', t:'PJM 主責', v:p=>pmLead(p, lr)}, {k:'amount', t:'訂單金額', type:'money'},
   ], list, {sort:'open_date', dir:-1, filters:1, click:'pmOpen', rerender:renderPmProjects, empty:'沒有符合的專案'});
 }
-['pmp-q','pmp-status','pmp-type','pmp-mine'].forEach(id=>$(id).oninput=renderPmProjects);
+['pmp-q','pmp-mine'].forEach(id=>$(id).oninput=renderPmProjects);
 function pmOpen(id){ S.pmCur = id; S.pmTab = S.pmTab || 'checks'; renderPmProjects(); }
 function pmBack(){ S.pmCur = null; renderPmProjects(); }
 
@@ -3877,19 +3882,15 @@ async function pmTplDel(id){
 
 // ---------- 專案期程（甘特圖）
 function renderPmGantt(){
-  const st = $('pmg-status'), cv = st.value;
-  st.innerHTML = '<option value="__act">進行中（不含暫停、已結案、取消）</option><option value="">全部狀態</option>' + (S.options.pm_status||[]).map(x=>`<option>${esc(x)}</option>`).join('');
-  st.value = cv || '__act';
-  const ty = $('pmg-type'), tv = ty.value;
-  ty.innerHTML = '<option value="">全部類型</option>' + (S.options.pm_type||[]).map(x=>`<option>${esc(x)}</option>`).join(''); ty.value = tv;
+  const okST = pmStTyMsel('pmg-status', 'pmg-type', renderPmGantt);
   if(!S.pmgFrom){ const d = new Date(); d.setMonth(d.getMonth()-2); S.pmgFrom = d.toISOString().slice(0,7); }
   $('pmg-from').value = S.pmgFrom;
   const months = +$('pmg-n').value || 12, [fy, fm] = S.pmgFrom.split('-').map(Number);
   const start = new Date(fy, fm-1, 1), end = new Date(fy, fm-1+months, 1), span = end - start;
   const pos = d => { if(!d) return null; const t = new Date(d); return Math.max(0, Math.min(100, (t - start) / span * 100)); };
   const ms = []; for(let i=0;i<months;i++){ const d = new Date(fy, fm-1+i, 1); ms.push(`${d.getFullYear()}/${d.getMonth()+1}`); }
-  const q = $('pmg-q').value.trim().toLowerCase(), sv = st.value, mine = $('pmg-mine').checked;
-  const list = (S.pmP?.rows||[]).filter(p=>(sv==='__act' ? !pmInactive(p.status) : !sv || p.status===sv) && (!ty.value || p.ptype===ty.value) && (!mine || p.mine) &&
+  const q = $('pmg-q').value.trim().toLowerCase(), mine = $('pmg-mine').checked;
+  const list = (S.pmP?.rows||[]).filter(p=>okST(p) && (!mine || p.mine) &&
       (!q || [p.case_id, p.name, p.customer].some(v=>(v||'').toLowerCase().includes(q))))
     .sort((a,b)=>(a.open_date||'9').localeCompare(b.open_date||'9'));
   const tp = pos(today());
@@ -3904,7 +3905,7 @@ function renderPmGantt(){
           `${x.name}：${x.act_start?'實際 '+x.act_start+' ～ '+(x.act_end||'進行中'):'預計 '+(x.plan_start||'?')+' ～ '+(x.plan_end||'?')}`)).join('')}</div></div>`; }).join('')
      : '<div class="empty" style="padding:20px">沒有符合的專案</div>') + '</div>';
 }
-['pmg-q','pmg-status','pmg-type','pmg-mine','pmg-n'].forEach(id=>$(id).oninput=renderPmGantt);
+['pmg-q','pmg-mine','pmg-n'].forEach(id=>$(id).oninput=renderPmGantt);
 $('pmg-from').onchange = e => { if(e.target.value){ S.pmgFrom = e.target.value; renderPmGantt(); } };
 function pmgShift(n){ const [y,m] = S.pmgFrom.split('-').map(Number), d = new Date(y, m-1+n, 1); S.pmgFrom = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; renderPmGantt(); }
 
