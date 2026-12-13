@@ -319,6 +319,14 @@ tr.sel td{background:#f1f7ff}
 tr.flt th{top:35px;background:#fbfcfe;padding:4px 6px;z-index:1}
 tr.flt input{width:100%;min-width:70px;padding:3px 6px;font-size:12px;border-radius:4px;font-weight:400}
 tr.flt input.on{border-color:var(--pri);background:#eef4ff}
+tr.flt .fw{position:relative}tr.flt .fw input{padding-right:20px}
+tr.flt .fw .fb{position:absolute;right:1px;top:1px;bottom:1px;width:18px;border:0;background:transparent;padding:0;font-size:10px;color:#6b7686;cursor:pointer;border-radius:0 4px 4px 0}
+tr.flt .fw .fb:hover{background:#e6edf7;color:var(--ink)}tr.flt .fw .fb.on{color:#fff;background:var(--pri)}
+#fdd{position:fixed;z-index:200;background:#fff;border:1px solid #cdd3dd;border-radius:8px;box-shadow:0 8px 24px rgba(20,30,50,.18);width:260px;font-size:13px;font-weight:400;display:flex;flex-direction:column;max-height:min(60vh,440px)}
+#fdd .fh{padding:8px 8px 6px;border-bottom:1px solid #eef0f4}#fdd .fh input{width:100%;padding:4px 7px;font-size:12.5px}
+#fdd .fl{overflow:auto;padding:4px 0;flex:1}#fdd label{display:flex;align-items:center;gap:7px;padding:3px 10px;cursor:pointer;white-space:nowrap}#fdd label:hover{background:#f3f6fb}
+#fdd label span{flex:1;overflow:hidden;text-overflow:ellipsis}#fdd label i{font-style:normal;color:var(--muted);font-size:11.5px}
+#fdd .ff{display:flex;gap:10px;align-items:center;padding:6px 10px;border-top:1px solid #eef0f4;font-size:12px}#fdd .ff a{cursor:pointer;color:var(--pri)}
 .form2{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;max-width:760px}
 /* ---------- 簡報模式 */
 #pres{position:fixed;inset:0;z-index:300;background:#fff;display:none;flex-direction:column;color:#1d2433;user-select:none}
@@ -1052,7 +1060,8 @@ function grid(id, allCols, data, o={}){
   if(!cols.length) cols = allCols.slice(0,1);
   const fs = FS[id] ||= {};
   const total = list.length;
-  if(o.filters) list = list.filter(r=>cols.every(c=>!fs[c.k] || matchF(c, r, fs[c.k])));
+  const fvs = FSV[id] ||= {};
+  if(o.filters) list = list.filter(r=>cols.every(c=>(!fs[c.k] || matchF(c, r, fs[c.k])) && (!fvs[c.k] || fvs[c.k].has(fKey(c, r)))));
   const sc = allCols.find(c=>c.k===st.k);
   const vcmp = (x,y) => (isEmpty(x)||isEmpty(y)) ? (isEmpty(x)&&isEmpty(y)?0:isEmpty(x)?1:-1) : cmp(x,y)*st.d;
   if(sc && list.some(r=>r._head)){
@@ -1063,7 +1072,7 @@ function grid(id, allCols, data, o={}){
   } else if(sc) list.sort((a,b)=>vcmp(gv(sc,a), gv(sc,b)));
   const sel = o.sel ? (SEL[id] ||= new Set()) : null;
   if(sel){ const ok = new Set(list.filter(r=>r.id!=null).map(r=>r.id)); [...sel].forEach(x=>{ if(!ok.has(x)) sel.delete(x); }); }
-  TB[id] = {cols, allCols, list, o};
+  TB[id] = {cols, allCols, list, o, data};
   // 分頁：篩選後筆數改變就回到第 1 頁
   const pg = PG[id] ||= {page:1, n:-1};
   if(pg.n !== list.length){ pg.page = 1; pg.n = list.length; }
@@ -1084,7 +1093,7 @@ function grid(id, allCols, data, o={}){
     foot = '<tfoot><tr>' + (sel?'<td></td>':'') + cols.map((c,j)=>j===0 ? `<td colspan="${span}" style="white-space:nowrap">${o.footLabel||`合計 ${list.length.toLocaleString()} 筆${size&&pages>1?'（全部頁）':''}`}</td>`
       : (j<span ? '' : `<td class="${isNum(c)?'n':''}">${footText(c,list)}</td>`)).join('') + '</tr></tfoot>';
   }
-  const flt = o.filters ? `<tr class="flt">${sel?'<th></th>':''}${cols.map(c=>`<th>${c.k==='_i'||c.nf?'':`<input data-fid="${id}" data-k="${c.k}" class="${fs[c.k]?'on':''}" value="${esc(fs[c.k]||'')}" placeholder="篩選" title="文字＝包含；!文字＝不包含；=文字＝完全相同；!=文字＝不等於；數字或日期可用 > < >= <= =（例：>100000、>=2026-03、<2026）；以空白分隔多個條件">`}</th>`).join('')}</tr>` : '';
+  const flt = o.filters ? `<tr class="flt">${sel?'<th></th>':''}${cols.map(c=>`<th>${c.k==='_i'||c.nf?'':`<div class="fw"><button type="button" class="fb ${fvs[c.k]?'on':''}" onclick="fddOpen(event,'${id}','${c.k}')" title="從清單勾選（可複選）">▼</button><input data-fid="${id}" data-k="${c.k}" class="${fs[c.k]||fvs[c.k]?'on':''}" value="${esc(fs[c.k]||'')}" placeholder="${fvs[c.k] ? esc('已選 '+fvs[c.k].size+' 項') : '篩選'}" title="${fvs[c.k] ? esc('已勾選：'+[...fvs[c.k]].map(v=>v||'（空白）').join('、')+'\n') : ''}按 ▼ 從清單勾選；或輸入：文字＝包含；!文字＝不包含；=文字＝完全相同；!=文字＝不等於；數字或日期可用 > < >= <= =（例：>100000、>=2026-03、<2026）；以空白分隔多個條件"></div>`}</th>`).join('')}</tr>` : '';
   const ae = document.activeElement, keep = ae && ae.dataset && ae.dataset.fid===id ? [ae.dataset.k, ae.selectionStart] : null;
   $(id).innerHTML = `<thead><tr>${th}</tr>${flt}</thead><tbody>${body}</tbody>${foot}`;
   if(keep){ const e=$(id).querySelector(`input[data-k="${keep[0]}"]`); if(e){ e.focus(); e.setSelectionRange(keep[1],keep[1]); } }
@@ -1151,7 +1160,52 @@ document.addEventListener('input', e=>{
   (FS[el.dataset.fid] ||= {})[el.dataset.k] = el.value;
   const st = TS[el.dataset.fid]; st && st.re && st.re();
 });
-function clearColFilters(id){ FS[id] = {}; const st=TS[id]; st && st.re && st.re(); }
+function clearColFilters(id){ FS[id] = {}; FSV[id] = {}; fddClose(); const st=TS[id]; st && st.re && st.re(); }
+// ---------- 欄位篩選下拉（勾選值，可複選）：FSV[表格][欄位]＝Set(顯示值)；清單依「其他欄位」篩選後的資料產生
+const FSV = {};
+function fKey(c, r){
+  if(c.x){ const v = c.x(r); return String(v ?? '').trim(); }
+  const v = gv(c, r); if(isEmpty(v)) return '';
+  if(c.type==='money') return fmt(v);
+  if(c.type==='pct') return (v*100).toFixed(c.dp??0)+'%';
+  return String(v).trim();
+}
+function fddClose(){ const el = $('fdd'); if(el) el.remove(); }
+function fddOpen(ev, id, k){
+  ev.stopPropagation();
+  const old = $('fdd'); if(old && old.dataset.t===id+':'+k) return fddClose(); fddClose();
+  const tb = TB[id]; if(!tb) return;
+  const c = tb.cols.find(x=>x.k===k); if(!c) return;
+  const fs = FS[id]||{}, fvs = FSV[id]||{};
+  const rows = (tb.data||[]).filter(r=>tb.cols.every(x=>x.k===k || ((!fs[x.k] || matchF(x, r, fs[x.k])) && (!fvs[x.k] || fvs[x.k].has(fKey(x, r))))));
+  const cnt = new Map(), raw = new Map();
+  rows.forEach(r=>{ const v = fKey(c, r); cnt.set(v, (cnt.get(v)||0)+1); if(!raw.has(v)) raw.set(v, gv(c, r)); });
+  (fvs[k]||[]).forEach(v=>{ if(!cnt.has(v)){ cnt.set(v, 0); raw.set(v, v); } });
+  const vals = [...cnt.keys()].sort((a,b)=> a==='' ? 1 : b==='' ? -1 : (isEmpty(raw.get(a))||isEmpty(raw.get(b)) ? 0 : cmp(raw.get(a), raw.get(b))) || cmp(a,b));
+  const el = document.createElement('div'); el.id = 'fdd'; el.dataset.t = id+':'+k;
+  el.innerHTML = `<div class="fh"><input placeholder="搜尋「${esc(c.t)}」的值"></div><div class="fl"></div>
+    <div class="ff"><a data-a="all">全選（目前顯示）</a><a data-a="clr">清除</a><span class="sp" style="flex:1"></span><span class="muted">${vals.length} 個值</span></div>`;
+  document.body.appendChild(el);
+  const btn = ev.currentTarget || ev.target, rc = btn.closest('.fw').getBoundingClientRect();
+  el.style.left = Math.max(6, Math.min(rc.left, innerWidth - 270)) + 'px';
+  el.style.top = (rc.bottom + 4 + 300 > innerHeight && rc.top > 320 ? Math.max(6, rc.top - 4 - Math.min(440, innerHeight*.6)) : rc.bottom + 4) + 'px';
+  el.onclick = e => e.stopPropagation();
+  const q = el.querySelector('.fh input'), fl = el.querySelector('.fl');
+  const cur = () => FSV[id]?.[k] || new Set();
+  const apply = s => { (FSV[id] ||= {}); if(s.size) FSV[id][k] = s; else delete FSV[id][k]; const st = TS[id]; st && st.re && st.re(); };
+  const shown = () => { const t = q.value.trim().toLowerCase(); return vals.filter(v=>!t || (v||'（空白）').toLowerCase().includes(t)); };
+  const draw = () => { const s = cur(), sv = shown();
+    fl.innerHTML = sv.length ? sv.slice(0, 1000).map(v=>`<label><input type="checkbox" data-v="${esc(v)}" ${s.has(v)?'checked':''}><span title="${esc(v)}">${v==='' ? '<span class="muted">（空白）</span>' : esc(v)}</span><i>${cnt.get(v)}</i></label>`).join('')
+      + (sv.length>1000 ? `<div class="muted" style="padding:4px 10px">只顯示前 1000 個，請用搜尋縮小範圍</div>` : '') : '<div class="muted" style="padding:6px 10px">沒有符合的值</div>'; };
+  fl.onchange = e => { const v = e.target.dataset.v; if(v==null) return; const s = new Set(cur()); e.target.checked ? s.add(v) : s.delete(v); apply(s); };
+  el.querySelector('[data-a=all]').onclick = () => { const s = new Set(cur()); shown().forEach(v=>s.add(v)); apply(s); draw(); };
+  el.querySelector('[data-a=clr]').onclick = () => { apply(new Set()); draw(); };
+  q.oninput = draw; draw(); q.focus();
+}
+document.addEventListener('click', e=>{ if(!e.target.closest('#fdd')) fddClose(); });
+document.addEventListener('keydown', e=>{ if(e.key==='Escape') fddClose(); });
+document.addEventListener('scroll', e=>{ if(!(e.target.closest && e.target.closest('#fdd'))) fddClose(); }, true);
+addEventListener('resize', fddClose);
 const topRows = l => l.some(r=>r._child) ? l.filter(r=>!r._child) : l;      // 合計只算第1階（小計列），避免重複
 function footVal(c, list){ list = topRows(list); if(c.foot==='sum') return list.reduce((a,r)=>a+(+gv(c,r)||0),0); if(typeof c.foot==='function') return c.foot(list); return ''; }
 function footText(c, list){ const v=footVal(c,list); return isEmpty(v)?'':cellText(c,v); }
@@ -1183,10 +1237,13 @@ function xlsxVal(c, v){
 }
 function filterDesc(id){
   const bar = $(id).closest('.page, #adm-users')?.querySelector('.bar');
-  const cf = Object.entries(FS[id]||{}).filter(([,v])=>v).map(([k,v])=>{ const c=(TB[id].allCols||[]).find(c=>c.k===k); return `${c?c.t:k}「${v}」`; });
+  const ct = k => { const c=(TB[id].allCols||[]).find(c=>c.k===k); return c?c.t:k; };
+  const cf = [...Object.entries(FS[id]||{}).filter(([,v])=>v).map(([k,v])=>`${ct(k)}「${v}」`),
+    ...Object.entries(FSV[id]||{}).filter(([,s])=>s&&s.size).map(([k,s])=>`${ct(k)}＝${[...s].map(v=>v||'（空白）').join('／')}`)];
   if(!bar) return cf.join('、');
   return [...[...bar.querySelectorAll('input:not([type=file]), select')].filter(e=>e.value && e.offsetParent!==null)
-    .map(e=>e.tagName==='SELECT' ? e.selectedOptions[0].text : (e.placeholder&&e.type!=='date'?'搜尋「'+e.value+'」':e.value)), ...cf].join('、');
+    .map(e=>e.tagName==='SELECT' ? e.selectedOptions[0].text : (e.placeholder&&e.type!=='date'?'搜尋「'+e.value+'」':e.value)),
+    ...[...bar.querySelectorAll('.msel>.mb.act')].map(b=>b.textContent), ...cf].join('、');
 }
 // ---------- 格式選單（匯出、下載範本共用）：在按鈕下方彈出小選單；可在對話視窗內使用
 function pickFmt(anchor, items, cb){
@@ -1883,7 +1940,7 @@ function openDrill({page, pageName, title, note, cols, list, sort, dir=-1, sums=
      <div class="f full"><div class="tw"><table id="dr-table"></table></div></div>`,
     `<span class="sp"></span><button onclick="closeModal()">關閉</button>`);
   fitModal();
-  delete TS['dr-table']; delete FS['dr-table']; delete PG['dr-table'];
+  delete TS['dr-table']; delete FS['dr-table']; delete FSV['dr-table']; delete PG['dr-table'];
   const draw = () => {
     grid('dr-table', cols, list, {sort, dir, filters:1, foot:1, footLabel:'合計', noPage:1, rerender:draw, empty:'此期間沒有資料', click});
     const t = TB['dr-table'], cur = t ? t.list : list;
