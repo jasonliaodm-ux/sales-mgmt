@@ -7,6 +7,7 @@
       python server.py --lan    （開放同網段其他電腦連線）
 其他參數：--port 8765（連接埠）、--data <資料夾>（資料庫位置）、--no-browser（不自動開啟瀏覽器）
 """
+import decimal
 import collections
 import csv
 import datetime
@@ -38,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.66"
+APP_VERSION = "v0.67"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +61,7 @@ DEFAULT_OPTIONS = {
     "case_status": ["新案源", "持續追蹤", "等待客戶回覆", "暫緩"],
     "pm_role": ["業務（Sales）", "售前（Pre-sales）", "產品經理（PDM）", "專案經理（PJM）", "專案執行", "RD PM", "RD", "維運（PE）", "專案助理"],
     "pm_type": ["建置專案", "維運專案", "售前", "產品開發", "內部/行政"],
+    "pm_src": ["標案", "民間案"],
     "pm_status": ["立案", "成案", "執行", "驗收", "保固", "結案", "暫停", "取消"],
     "pm_check_status": ["未開始", "進行中", "已完成", "不適用"],
     "site_location": ["臺北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣",
@@ -711,11 +713,12 @@ ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已�
                  "case_status": ("案件狀態", [("opportunities", "case_status", "機會案源")]),
                  "site_location": ("案場位置", [("opportunities", "site_location", "機會案源")]),
                  "pm_role": ("專案角色", [("pm_members", "role", "專案成員"), ("pm_checks", "role", "專案查核點"), ("pm_tpl_checks", "role", "範本查核點")]),
-                 "pm_type": ("專案類型", [("pm_projects", "ptype", "專案"), ("pm_templates", "ptype", "生命週期範本")]),
+                 "pm_type": ("專案性質", [("pm_projects", "ptype", "專案"), ("pm_templates", "ptype", "生命週期範本")]),
+                 "pm_src": ("案件來源", [("pm_projects", "src", "專案"), ("pm_templates", "src", "生命週期範本")]),
                  "pm_status": ("專案狀態", [("pm_projects", "status", "專案")]),
                  "pm_check_status": ("查核點狀態", [("pm_checks", "status", "專案查核點")])}
 # 系統固定使用、不可改名或刪除的選單項目
-OPT_FIXED = {"pm_check_status": ("未開始", "已完成", "不適用"), "pm_status": ("立案", "成案", "結案", "暫停", "取消")}
+OPT_FIXED = {"pm_check_status": ("未開始", "已完成", "不適用"), "pm_status": ("立案", "成案", "結案", "暫停", "取消"), "pm_src": ("標案",)}
 JSON_COLS = {("staff", "roles")}       # 以 JSON 陣列儲存多個值的欄位
 
 
@@ -3075,14 +3078,18 @@ PM_KINDS = ("主責", "協同")
 PM_FILE_MAX = 20 * 1024 * 1024
 PM_PROJ_FIELDS = ["case_id", "project_no", "name", "customer", "ptype", "status", "domain", "sub_domain", "open_date",
                   "due_date", "closed_date", "order_id", "opp_id", "note",
-                  "budget", "exp_award_date", "award_date", "award_amount", "complete_date", "warranty_start", "warranty_end"]
+                  "budget", "exp_award_date", "award_date", "award_amount", "complete_date", "warranty_start", "warranty_end",
+                  "src", "crole"]
 PM_NEW_COLS = (("budget", "INTEGER"), ("exp_award_date", "TEXT"), ("award_date", "TEXT"), ("award_amount", "INTEGER"),
-               ("complete_date", "TEXT"), ("warranty_start", "TEXT"), ("warranty_end", "TEXT"))
-PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專案名稱", "customer": "客戶", "ptype": "專案類型",
+               ("complete_date", "TEXT"), ("warranty_start", "TEXT"), ("warranty_end", "TEXT"), ("src", "TEXT"), ("crole", "TEXT"))
+PM_TENDER = "標案"                              # 案件來源「標案」才有承攬角色（固定項目）
+PM_CROLES = ("主標商", "共同投標", "分包商")
+PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專案名稱", "customer": "客戶", "ptype": "專案性質",
              "status": "專案狀態", "domain": "應用領域", "sub_domain": "第2階", "open_date": "立案日期", "due_date": "預計結案",
              "closed_date": "實際結案", "order_id": "對應訂單", "opp_id": "對應案源", "note": "備註",
              "budget": "預計預算金額", "exp_award_date": "預計成案日期", "award_date": "成案日期", "award_amount": "成案金額",
              "complete_date": "合約竣工日", "warranty_start": "保固起日", "warranty_end": "保固迄日",
+             "src": "案件來源", "crole": "承攬角色",
              "owner": "負責人", "due_date_c": "預計完成日", "done_date": "完成日期", "role": "負責角色", "kind": "類型",
              "staff": "人員", "pct": "參與%", "phase": "階段"}
 PM_CHECK_EDIT = ["status", "owner", "due_date", "done_date", "note"]
@@ -3112,6 +3119,9 @@ def pm_tables(c):
     CREATE INDEX IF NOT EXISTS ix_pm_ck ON pm_checks(project_id);
     CREATE INDEX IF NOT EXISTS ix_pm_mb ON pm_members(project_id);
     CREATE TABLE IF NOT EXISTS pm_file_blobs(file_id INTEGER PRIMARY KEY, data BLOB);
+    CREATE TABLE IF NOT EXISTS pm_parties(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER, kind TEXT, seq INTEGER, name TEXT, tax_id TEXT,
+        is_lead INTEGER DEFAULT 0, is_prime INTEGER DEFAULT 0, pending INTEGER DEFAULT 0, ratio REAL, amount INTEGER, items TEXT, note TEXT);
+    CREATE INDEX IF NOT EXISTS ix_pm_party ON pm_parties(project_id);
     CREATE TABLE IF NOT EXISTS db_backups(id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, note TEXT, size INTEGER, summary TEXT, data BLOB);
     """)
     if get_setting(c, "pm_init") is None:
@@ -3124,6 +3134,11 @@ def pm_tables(c):
         pm_status_v063(c)
     if get_setting(c, "pm_tpl_tender") is None:
         pm_seed_tender(c)
+    if "src" not in [r["name"] for r in c.execute("PRAGMA table_info(pm_templates)")]:
+        c.execute("ALTER TABLE pm_templates ADD COLUMN src TEXT")
+    if get_setting(c, "pm_src_v067") is None:          # 標案生命週期範本的預設案件來源＝標案
+        c.execute("UPDATE pm_templates SET src=? WHERE name IN ('標案生命週期（主包商）','標案生命週期（分包商）')", (PM_TENDER,))
+        set_setting(c, "pm_src_v067", now())
 
 
 # ---- 標案生命週期範本種子（v0.64；依《標案生命週期查核管理系統 Claude 開發需求書》v1.0 第3～8節）
@@ -3445,6 +3460,160 @@ def pm_clean_project(c, d, old=None):
     return o
 
 
+# ---------- 標案承攬關係（v0.67）：共同投標成員（kind=jv）、分包路徑節點（kind=sub，由終端業主往我方排序，最後一個＝直接上包商）
+def my_company(c):
+    v = get_setting(c, "my_company", None) or {}
+    return {"name": v.get("name") or "思納捷", "tax_id": v.get("tax_id") or ""}
+
+
+def tax_id_check(v, who=""):
+    """統一編號：選填；8 位數字並符合檢查碼（財政部 2023 年起之規則：加權和可被 5 整除；第 7 碼為 7 時加 1 亦可）"""
+    v = txt(v)
+    if not v:
+        return None
+    if not re.fullmatch(r"\d{8}", v):
+        raise ApiError("%s統一編號須為 8 位數字" % who)
+    w = (1, 2, 1, 2, 1, 2, 4, 1)
+    tot = sum(sum(divmod(int(d) * k, 10)) for d, k in zip(v, w))
+    if tot % 5 and not (v[6] == "7" and (tot + 1) % 5 == 0):
+        raise ApiError("%s統一編號「%s」檢查碼不正確" % (who, v))
+    return v
+
+
+def co_key(name):
+    return re.sub(r"\s+", "", (name or "")).replace("臺", "台").lower()
+
+
+def co_same(a, b):
+    """同一家公司：統一編號相同，或名稱相同（忽略空白、臺／台、大小寫）"""
+    if a.get("tax_id") and b.get("tax_id") and a["tax_id"] == b["tax_id"]:
+        return True
+    return co_key(a.get("name")) == co_key(b.get("name"))
+
+
+def pm_clean_parties(c, o, d):
+    """依案件來源與承攬角色驗證並回傳要寫入的承攬關係；不適用的資料一律拒絕（不讓隱藏欄位成為有效關係）"""
+    srcs = opt_list(c, "pm_src")
+    if o["src"] and o["src"] not in srcs:
+        raise ApiError("案件來源「%s」不在選單中" % o["src"])
+    pt = d.get("parties") if isinstance(d.get("parties"), dict) else {}
+    jv = [x for x in (pt.get("jv") or []) if isinstance(x, dict)]
+    sub = [x for x in (pt.get("sub") or []) if isinstance(x, dict)]
+    if o["src"] != PM_TENDER:
+        if o["crole"] or jv or sub:
+            raise ApiError("案件來源不是「標案」，不能設定承攬角色、共同投標成員或分包路徑")
+        o["crole"] = None
+        return []
+    if not o["customer"]:
+        raise ApiError("標案請填寫招標機關／終端業主")
+    if o["crole"] not in PM_CROLES:
+        raise ApiError("標案請選擇我方承攬角色（主標商、共同投標、分包商）")
+    me = my_company(c)
+    out = []
+
+    def base(x, label):
+        name = txt(x.get("name"))
+        if not name:
+            raise ApiError("%s請填寫公司名稱" % label)
+        if len(name) > 100:
+            raise ApiError("%s公司名稱不超過 100 字" % label)
+        return {"name": name, "tax_id": tax_id_check(x.get("tax_id"), "%s「%s」的" % (label, name))}
+    if o["crole"] == "主標商":
+        if jv or sub:
+            raise ApiError("主標商不需設定共同投標成員或分包路徑")
+        return []
+    if o["crole"] == "共同投標":
+        if sub:
+            raise ApiError("共同投標不能設定分包路徑")
+        leads = [x for x in jv if x.get("is_lead")]
+        if len(leads) != 1:
+            raise ApiError("共同投標須指定一家（且只能一家）主導公司")
+        if len(jv) < 2:
+            raise ApiError("共同投標須至少一家聯合提案公司")
+        tot = 0.0
+        for i, x in enumerate(jv):
+            label = "主導公司" if x.get("is_lead") else "聯合提案公司第 %d 家" % i
+            r = base(x, label)
+            for prev in out:
+                if co_same(prev, r):
+                    raise ApiError("共同投標成員重複：「%s」" % r["name"])
+            ratio = None
+            if txt(x.get("ratio")):
+                ratio = num(str(x["ratio"]).replace("%", ""))
+                if ratio is None or ratio < 0 or ratio > 100:
+                    raise ApiError("「%s」的承攬比例須為 0～100%%" % r["name"])
+                ratio = float(decimal.Decimal(str(ratio)).quantize(decimal.Decimal("0.01"), rounding=decimal.ROUND_HALF_UP))
+                tot += ratio
+            amount = int_amount(x.get("amount"), "「%s」的承攬金額（未稅）" % r["name"]) if txt(x.get("amount")) else None
+            if amount is not None and amount < 0:
+                raise ApiError("「%s」的承攬金額不可為負數" % r["name"])
+            items = [txt(t) for t in (x.get("items") or []) if txt(t)]
+            if len(items) > 50 or any(len(t) > 100 for t in items):
+                raise ApiError("「%s」的負責工項最多 50 筆、每筆 100 字以內" % r["name"])
+            r.update(kind="jv", seq=i, is_lead=1 if x.get("is_lead") else 0, is_prime=0, pending=0, ratio=ratio, amount=amount,
+                     items=json.dumps(items, ensure_ascii=False), note=txt(x.get("note")))
+            out.append(r)
+        if round(tot, 2) > 100:
+            raise ApiError("承攬比例合計 %s%% 超過 100%%" % ("%g" % round(tot, 2)))
+        if not any(co_same(r, me) for r in out):
+            raise ApiError("我方（%s）須為主導公司或聯合提案公司其中之一" % me["name"])
+        return out
+    # 分包商
+    if jv:
+        raise ApiError("分包商不能設定共同投標成員")
+    if not sub:
+        raise ApiError("分包商請至少填寫直接上包商")
+    owner = {"name": o["customer"], "tax_id": None}
+    for i, x in enumerate(sub):
+        last = i == len(sub) - 1
+        label = "直接上包商" if last else ("主標商" if i == 0 and x.get("is_prime") else "中間承攬商第 %d 層" % (i + 1))
+        r = base(x, label)
+        if co_same(r, me):
+            raise ApiError("分包路徑不可包含我方（%s）" % me["name"])
+        if co_same(r, owner):
+            raise ApiError("分包路徑不可包含招標機關／終端業主（%s）" % r["name"])
+        for prev in out:
+            if co_same(prev, r):
+                raise ApiError("分包路徑公司重複：「%s」" % r["name"])
+        if x.get("is_prime") and i != 0:
+            raise ApiError("只有最上層（最接近業主）的公司可以標示為主標商")
+        r.update(kind="sub", seq=i, is_lead=0, is_prime=1 if x.get("is_prime") else 0, pending=1 if x.get("pending") else 0,
+                 ratio=None, amount=None, items="[]", note=txt(x.get("note")))
+        out.append(r)
+    return out
+
+
+def pm_parties_get(c, pid):
+    out = rows(c.execute("SELECT * FROM pm_parties WHERE project_id=? ORDER BY kind, seq, id", (pid,)))
+    for x in out:
+        x["items"] = json.loads(x["items"] or "[]")
+    return out
+
+
+def pm_parties_text(ps):
+    """更新歷程用：承攬關係的文字摘要"""
+    jv = [x for x in ps if x["kind"] == "jv"]
+    sub = [x for x in ps if x["kind"] == "sub"]
+    out = []
+    if jv:
+        out.append("共同投標：" + "；".join("%s%s%s%s%s" % (
+            "【主導】" if x["is_lead"] else "", x["name"], "（%s）" % x["tax_id"] if x.get("tax_id") else "",
+            " %g%%" % x["ratio"] if x.get("ratio") is not None else "", " %s 元" % fmt_num(x["amount"]) if x.get("amount") is not None else "")
+            for x in jv))
+    if sub:
+        out.append("分包路徑：" + " → ".join("%s%s%s" % (x["name"], "（主標商）" if x["is_prime"] else "", "（待確認）" if x["pending"] else "")
+                                             for x in sub) + "（直接上包商）")
+    return "；".join(out)
+
+
+def pm_parties_save(c, pid, ps):
+    c.execute("DELETE FROM pm_parties WHERE project_id=?", (pid,))
+    cols = ("project_id", "kind", "seq", "name", "tax_id", "is_lead", "is_prime", "pending", "ratio", "amount", "items", "note")
+    for r in ps:
+        r = dict(r, project_id=pid)
+        c.execute("INSERT INTO pm_parties(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))), [r.get(k) for k in cols])
+
+
 def pm_structure_from_tpl(c, tpl_id):
     t = c.execute("SELECT * FROM pm_templates WHERE id=?", (tpl_id,)).fetchone()
     if not t:
@@ -3594,6 +3763,7 @@ def pm_project_full(c, pid):
         k["items"] = json.loads(k["items"] or "[]")
         k["files"] = files.get(k["id"], [])
     mb = rows(c.execute("SELECT * FROM pm_members WHERE project_id=? ORDER BY id", (pid,)))
+    p["parties"] = pm_parties_get(c, pid)
     if p["order_id"]:
         o = c.execute("SELECT project_no, amount, customer, project_name FROM orders WHERE id=?", (p["order_id"],)).fetchone()
         p["order"] = dict(o) if o else None
@@ -3778,10 +3948,36 @@ class Handler(BaseHTTPRequestHandler):
         # ---------- 基本資料：選單、範本清單
         if res == "meta" and method == "GET":
             return self.send_json({
-                "templates": rows(c.execute("""SELECT t.id, t.name, t.ptype, (SELECT COUNT(*) FROM pm_tpl_phases WHERE tpl_id=t.id) AS n_phases
+                "templates": rows(c.execute("""SELECT t.id, t.name, t.ptype, t.src, (SELECT COUNT(*) FROM pm_tpl_phases WHERE tpl_id=t.id) AS n_phases
                                                FROM pm_templates t ORDER BY sort, id""")),
                 "lead_roles": pm_lead_roles(c), "fixed_check": list(PM_CHECK_FIXED), "inactive": list(PM_INACTIVE),
-                "done": [PM_ACT, PM_NA], "mine": sorted(mine)})
+                "done": [PM_ACT, PM_NA], "mine": sorted(mine), "my_company": my_company(c), "tender": PM_TENDER, "croles": list(PM_CROLES)})
+
+        if res == "companies" and method == "GET":         # 公司名稱建議（承攬關係用）：專案廠商、可看到的訂單／案源／專案客戶
+            need("pm_projects")
+            seen, out = set(), []
+
+            def add(name, tax=None):
+                k = co_key(name)
+                if name and k not in seen:
+                    seen.add(k)
+                    out.append({"name": name, "tax_id": tax or ""})
+            me = my_company(c)
+            add(me["name"], me["tax_id"])
+            for r in c.execute("SELECT name, tax_id FROM pm_parties ORDER BY (tax_id IS NULL), name").fetchall():
+                add(r["name"], r["tax_id"])
+            for p in c.execute("SELECT customer, domain, sub_domain, open_date FROM pm_projects WHERE customer IS NOT NULL").fetchall():
+                if dom_ok(scope, "view", p["domain"], c, p["sub_domain"], p["open_date"]):
+                    add(p["customer"])
+            if user_perms(user)["orders"].get("view"):
+                w, a = dom_sql(c, scope)
+                for r in c.execute("SELECT o.customer FROM orders o WHERE %s AND COALESCE(o.customer,'')<>'' GROUP BY o.customer ORDER BY COUNT(*) DESC" % w, a).fetchall():
+                    add(r[0])
+            if user_perms(user)["opps"].get("view"):
+                w, a = dom_sql(c, scope, ycol="o.expected_month", src="opportunities o")
+                for r in c.execute("SELECT o.customer FROM opportunities o WHERE %s AND COALESCE(o.customer,'')<>'' GROUP BY o.customer ORDER BY COUNT(*) DESC" % w, a).fetchall():
+                    add(r[0])
+            return self.send_json({"rows": out[:3000]})
 
         if res == "next-id" and method == "GET":
             need("pm_projects")
@@ -3801,6 +3997,9 @@ class Handler(BaseHTTPRequestHandler):
                     x["members"] = rows(c.execute("SELECT phase_id, role, staff, kind FROM pm_members WHERE project_id=?", (p["id"],)))
                     x["mine"] = any(m["staff"] in mine for m in x["members"])
                     x["can_edit"] = pm_can_edit(c, user, scope, p)
+                    ps = rows(c.execute("SELECT kind, name, tax_id, is_lead, is_prime, pending FROM pm_parties WHERE project_id=? ORDER BY kind, seq", (p["id"],)))
+                    x["party_txt"] = " ".join("%s %s" % (r["name"], r["tax_id"] or "") for r in ps)
+                    x["jv_lead"] = next((r["name"] for r in ps if r["kind"] == "jv" and r["is_lead"]), None)
                     if p["order_id"]:
                         o = c.execute("SELECT amount FROM orders WHERE id=?", (p["order_id"],)).fetchone()
                         x["amount"] = o["amount"] if o else None
@@ -3816,11 +4015,14 @@ class Handler(BaseHTTPRequestHandler):
                 need("pm_projects", "create")
                 d = self.jbody()
                 o = pm_clean_project(c, d)
+                ps = pm_clean_parties(c, o, d)
                 need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
                 o["created_at"], o["created_by"], o["updated_at"] = now(), user["email"], now()
                 cols = PM_PROJ_FIELDS + ["created_at", "created_by", "updated_at"]
                 nid = c.execute("INSERT INTO pm_projects(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))), [o[k] for k in cols]).lastrowid
-                audit(c, user, "新增專案", pm_label(o), "", rec=("pm_projects", nid), changes=chg_snapshot_pm(o))
+                pm_parties_save(c, nid, ps)
+                snap = chg_snapshot_pm(o) + ([{"label": "承攬關係", "old": "", "new": pm_parties_text(ps)}] if ps else [])
+                audit(c, user, "新增專案", pm_label(o), "", rec=("pm_projects", nid), changes=snap)
                 p = c.execute("SELECT * FROM pm_projects WHERE id=?", (nid,)).fetchone()
                 if str(d.get("tpl_id") or "").isdigit():
                     t, phases = pm_structure_from_tpl(c, int(d["tpl_id"]))
@@ -3835,10 +4037,16 @@ class Handler(BaseHTTPRequestHandler):
                 p = get_project(pid, "edit")
                 d = self.jbody()
                 o = pm_clean_project(c, d, p)
+                ps = pm_clean_parties(c, o, d)
                 need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
                 c.execute("UPDATE pm_projects SET %s, updated_at=? WHERE id=?" % ",".join("%s=?" % k for k in PM_PROJ_FIELDS),
                           [o[k] for k in PM_PROJ_FIELDS] + [now(), pid])
+                old_ps = pm_parties_text(pm_parties_get(c, pid))
+                pm_parties_save(c, pid, ps)
                 ch = chg_list_pm(PM_PROJ_FIELDS, dict(p), o)
+                new_ps = pm_parties_text(pm_parties_get(c, pid))
+                if new_ps != old_ps:
+                    ch.append({"label": "承攬關係", "old": old_ps, "new": new_ps})
                 audit(c, user, "修改專案", pm_label(o), "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch),
                       rec=("pm_projects", pid), changes=ch)
                 return self.send_json({"ok": True})
@@ -3848,11 +4056,12 @@ class Handler(BaseHTTPRequestHandler):
                 data = {"row": dict(p), "phases": rows(c.execute("SELECT * FROM pm_phases WHERE project_id=?", (pid,))),
                         "checks": rows(c.execute("SELECT * FROM pm_checks WHERE project_id=?", (pid,))),
                         "members": rows(c.execute("SELECT * FROM pm_members WHERE project_id=?", (pid,))),
-                        "files": rows(c.execute("SELECT * FROM pm_files WHERE project_id=?", (pid,)))}
+                        "files": rows(c.execute("SELECT * FROM pm_files WHERE project_id=?", (pid,))),
+                        "parties": rows(c.execute("SELECT * FROM pm_parties WHERE project_id=?", (pid,)))}
                 trash_put(c, user, "pm_projects", pid, pm_label(p), "階段 %d；查核點 %d；成員 %d；附件 %d" % (
                     len(data["phases"]), len(data["checks"]), len(data["members"]), len(data["files"])), data,
                     p["domain"], p["sub_domain"], p["open_date"])
-                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members"):
+                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members", "pm_parties"):
                     c.execute("DELETE FROM %s WHERE project_id=?" % t, (pid,))
                 c.execute("DELETE FROM pm_projects WHERE id=?", (pid,))
                 audit(c, user, "刪除專案", pm_label(p), "移到回收桶", rec=("pm_projects", pid))
@@ -4239,14 +4448,14 @@ class Handler(BaseHTTPRequestHandler):
             t0 = c.execute("SELECT * FROM pm_templates WHERE id=?", (tid,)).fetchone()
             if not t0:
                 raise ApiError("找不到範本", 404)
-            c.execute("UPDATE pm_templates SET name=?, ptype=?, note=?, updated_at=?, updated_by=? WHERE id=?",
-                      (name, txt(d.get("ptype")), txt(d.get("note")), now(), user["email"], tid))
+            c.execute("UPDATE pm_templates SET name=?, ptype=?, src=?, note=?, updated_at=?, updated_by=? WHERE id=?",
+                      (name, txt(d.get("ptype")), txt(d.get("src")), txt(d.get("note")), now(), user["email"], tid))
             c.execute("DELETE FROM pm_tpl_checks WHERE phase_id IN (SELECT id FROM pm_tpl_phases WHERE tpl_id=?)", (tid,))
             c.execute("DELETE FROM pm_tpl_phases WHERE tpl_id=?", (tid,))
         else:
             srt = (c.execute("SELECT MAX(sort) FROM pm_templates").fetchone()[0] or 0) + 1
-            tid = c.execute("INSERT INTO pm_templates(name, ptype, note, sort, created_at, updated_at, updated_by) VALUES(?,?,?,?,?,?,?)",
-                            (name, txt(d.get("ptype")), txt(d.get("note")), srt, now(), now(), user["email"])).lastrowid
+            tid = c.execute("INSERT INTO pm_templates(name, ptype, src, note, sort, created_at, updated_at, updated_by) VALUES(?,?,?,?,?,?,?,?)",
+                            (name, txt(d.get("ptype")), txt(d.get("src")), txt(d.get("note")), srt, now(), now(), user["email"])).lastrowid
         n_ck = 0
         for i, ph in enumerate(phases):
             days = int(num(ph.get("days"))) if num(ph.get("days")) else None
@@ -4363,7 +4572,7 @@ class Handler(BaseHTTPRequestHandler):
             if c.execute("SELECT 1 FROM pm_projects WHERE case_id=?", (row["case_id"],)).fetchone():
                 raise ApiError("已有案件ID「%s」的專案，無法還原（請先改掉其中一個的案件ID）" % row["case_id"])
             row_insert(c, "pm_projects", row)
-            for t2 in ("phases", "checks", "members", "files"):
+            for t2 in ("phases", "checks", "members", "files", "parties"):
                 for x in data.get(t2) or []:
                     row_insert(c, "pm_" + t2, x)
             audit(c, user, "還原專案", pm_label(row), "自回收桶還原", rec=("pm_projects", row["id"]))
@@ -5548,7 +5757,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 conf = dict(smtp_conf(c))
                 conf["password_set"] = bool(conf.pop("password", ""))
-                return self.send_json({"smtp": conf, "allowed_domains": get_setting(c, "allowed_domains", [])})
+                return self.send_json({"smtp": conf, "allowed_domains": get_setting(c, "allowed_domains", []), "company": my_company(c)})
             if method == "PUT":
                 d = self.jbody()
                 if "smtp" in d:
@@ -5559,6 +5768,14 @@ class Handler(BaseHTTPRequestHandler):
                         s["password"] = ""
                     set_setting(c, "smtp", s)
                     audit(c, user, "修改寄信設定", s.get("host") or "")
+                if isinstance(d.get("company"), dict):
+                    nm = txt(d["company"].get("name"))
+                    if not nm:
+                        raise ApiError("請填寫我方公司名稱")
+                    co = {"name": nm, "tax_id": tax_id_check(d["company"].get("tax_id"), "我方公司") or ""}
+                    old = my_company(c)
+                    set_setting(c, "my_company", co)
+                    audit(c, user, "修改我方公司", nm, "%s（%s）→ %s（%s）" % (old["name"], old["tax_id"] or "無統編", nm, co["tax_id"] or "無統編"))
                 if "allowed_domains" in d:
                     doms = [x.strip().lower().lstrip("@") for x in d["allowed_domains"] if x.strip()]
                     set_setting(c, "allowed_domains", doms)

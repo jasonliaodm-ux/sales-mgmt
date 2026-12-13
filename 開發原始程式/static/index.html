@@ -456,6 +456,14 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 .cbx-list .it.clr{padding-left:12px;color:var(--muted)}
 .cbx-list .it.sel{font-weight:600;color:#1f4e8c}.cbx-list .it.act{background:#1f4e8c;color:#fff}
 .cbx-list .none{padding:8px 12px;color:var(--muted)}
+/* 標案承攬關係（v0.67） */
+.ptbl input{width:100%;min-width:0}.ptbl td,.ptbl th{padding:3px 4px}.ptbl .n input{text-align:right}
+.ptpath{display:flex;flex-direction:column;gap:2px;align-items:flex-start}
+.ptpath .nd{display:flex;gap:6px;align-items:center;flex-wrap:wrap;border:1px solid #dfe5ee;border-radius:8px;padding:5px 8px;background:#fafcff}
+.ptpath .nd.own{background:#f3f6fa}.ptpath .nd.us{background:#eaf6ee;border-color:#b9e0c5;font-weight:600}
+.ptpath .arr{color:#9aa6b6;padding-left:18px;line-height:1}
+.ptchips{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.ptchips .c{border:1px solid #dfe5ee;border-radius:14px;padding:2px 10px;background:#fafcff}
+.ptchips .c.us{background:#eaf6ee;border-color:#b9e0c5;font-weight:600}
 </style>
 </head>
 <body>
@@ -715,7 +723,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
     <div class="bar">
       <h2>專案</h2>
       <input id="pmp-q" placeholder="搜尋案件ID／代號／名稱／客戶" style="width:240px">
-      <div class="msel" id="pmp-status" title="可複選專案狀態；不勾＝全部；預設＝進行中（不含暫停、結案、取消）"></div><div class="msel" id="pmp-type" title="可複選專案類型；不勾＝全部"></div>
+      <div class="msel" id="pmp-status" title="可複選專案狀態；不勾＝全部；預設＝進行中（不含暫停、結案、取消）"></div><div class="msel" id="pmp-type" title="可複選專案性質；不勾＝全部"></div><div class="msel" id="pmp-src" title="可複選案件來源；不勾＝全部"></div><div class="msel" id="pmp-crole" title="可複選承攬角色（只有標案有承攬角色）；不勾＝全部"></div>
       <label class="ck"><input type="checkbox" id="pmp-mine"> 只看我參與的</label>
       <span class="sp"></span>
       <button class="pri" data-perm="pm_projects.create" onclick="pmEditProject(0)">＋ 新增專案</button>
@@ -731,7 +739,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 <section class="page" id="p-pm_gantt">
   <div class="bar">
     <h2>專案期程</h2>
-    <input id="pmg-q" placeholder="搜尋專案" style="width:180px"><div class="msel" id="pmg-status" title="可複選專案狀態；不勾＝全部；預設＝進行中（不含暫停、結案、取消）"></div><div class="msel" id="pmg-type" title="可複選專案類型；不勾＝全部"></div>
+    <input id="pmg-q" placeholder="搜尋專案" style="width:180px"><div class="msel" id="pmg-status" title="可複選專案狀態；不勾＝全部；預設＝進行中（不含暫停、結案、取消）"></div><div class="msel" id="pmg-type" title="可複選專案性質；不勾＝全部"></div><div class="msel" id="pmg-src" title="可複選案件來源；不勾＝全部"></div><div class="msel" id="pmg-crole" title="可複選承攬角色（只有標案有承攬角色）；不勾＝全部"></div>
     <label class="ck"><input type="checkbox" id="pmg-mine"> 只看我參與的</label>
     <span class="sp"></span>
     <button onclick="pmgShift(-3)">‹ 前 3 個月</button><input type="month" id="pmg-from"><select id="pmg-n"><option value="6">6 個月</option><option value="12" selected>12 個月</option><option value="18">18 個月</option><option value="24">24 個月</option></select><button onclick="pmgShift(3)">後 3 個月 ›</button>
@@ -864,6 +872,13 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
         <span class="sp"></span>
         <input id="smtp-to" placeholder="測試收件 Email" style="width:220px"><button data-perm="adm_config.edit" onclick="testSmtp()">寄測試信</button>
       </div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3>我方公司</h3>
+      <div class="note" style="margin:-6px 0 10px">專案的標案承攬關係（共同投標成員、分包路徑）以此判斷哪一家是我方；有填統一編號時優先以統一編號比對。</div>
+      <div class="form2" style="max-width:560px"><div class="f"><label>我方公司名稱 <em>*</em></label><input id="cfg-co-name"></div>
+        <div class="f"><label>統一編號（選填）</label><input id="cfg-co-tax" maxlength="8" inputmode="numeric" placeholder="8 位數字"></div></div>
+      <div style="margin-top:10px"><button class="pri" data-perm="adm_config.edit" onclick="saveCompany()">儲存</button></div>
     </div>
     <div class="card" style="margin-top:12px">
       <h3>允許申請的 Email 網域</h3>
@@ -3599,9 +3614,162 @@ function pmStTyMsel(sid, tid, onchange, f){
   const all = S.options.pm_status||[], act = all.filter(x=>!pmInactive(x)), el = $(sid);
   if(f) el._v = f.status ? [f.status] : act; else if(!el._init) el._v = act;
   mselSimple(sid, '狀態', all.map(x=>({v:x})), onchange, [{t:'進行中', s:'只選進行中', v:act}]);
-  mselSimple(tid, '類型', (S.options.pm_type||[]).map(x=>({v:x})), onchange);
-  const ss = new Set(mselVal(sid)), ts = new Set(mselVal(tid));
-  return p => (!ss.size || ss.has(p.status)) && (!ts.size || ts.has(p.ptype));
+  mselSimple(tid, '性質', (S.options.pm_type||[]).map(x=>({v:x})), onchange);
+  // 案件來源（含未分類）、承攬角色（只有標案有；來源篩選不含標案時停用並清除）
+  const pre = sid.slice(0, 3), srcId = pre + '-src', crId = pre + '-crole';
+  mselSimple(srcId, '來源', (S.options.pm_src||[]).map(x=>({v:x})).concat([{v:'', t:'未分類'}]), onchange);
+  const srcV = mselVal(srcId), crOn = !srcV.length || srcV.includes(PM_TENDER), cr = $(crId);
+  if(!crOn && cr._v && cr._v.length) cr._v = [];
+  mselSimple(crId, '承攬角色', PM_CROLES.map(x=>({v:x})).concat([{v:'', t:'未設定'}]), onchange);
+  cr.style.opacity = crOn ? '' : .45; cr.style.pointerEvents = crOn ? '' : 'none';
+  cr.title = crOn ? '可複選承攬角色（只有標案有承攬角色）；不勾＝全部' : '案件來源未包含「標案」，承攬角色不適用';
+  const ss = new Set(mselVal(sid)), ts = new Set(mselVal(tid)), rs = new Set(srcV), cs = new Set(mselVal(crId));
+  return p => (!ss.size || ss.has(p.status)) && (!ts.size || ts.has(p.ptype)) && (!rs.size || rs.has(p.src||'')) &&
+    (!cs.size || (p.src===PM_TENDER && cs.has(p.crole||'')));
+}
+// ---------- 標案承攬關係（v0.67）：案件來源＝標案時，記錄我方承攬角色；共同投標成員、分包路徑（業主 → … → 直接上包商 → 我方）
+const PM_TENDER = '標案', PM_CROLES = ['主標商','共同投標','分包商'];
+function pmMe(){ return S.pmMeta?.my_company || {name:'思納捷', tax_id:''}; }
+function pmCoKey(n){ return (n||'').replace(/\s+/g,'').replace(/臺/g,'台').toLowerCase(); }
+function pmIsMe(x){ const m = pmMe(); return (x.tax_id && m.tax_id && x.tax_id===m.tax_id) || pmCoKey(x.name)===pmCoKey(m.name); }
+function pmTaxOk(v){ if(!v) return true; if(!/^\d{8}$/.test(v)) return false; const w = [1,2,1,2,1,2,4,1]; let t = 0;
+  for(let i=0;i<8;i++){ const x = +v[i]*w[i]; t += Math.floor(x/10) + x%10; } return t%5===0 || (v[6]==='7' && (t+1)%5===0); }
+function pmItems(v){ return Array.isArray(v) ? v : String(v||'').split(/[、,，;；\n]/).map(s=>s.trim()).filter(Boolean); }
+function pmNum(v){ const s = String(v??'').replace(/[,%]/g,'').trim(); return s!=='' && !isNaN(+s) ? +s : null; }
+function pmRatioSum(jv){ return Math.round(jv.reduce((s,x)=>s + (pmNum(x.ratio)||0), 0)*100)/100; }
+function pmAmtSum(jv){ const L = jv.map(x=>pmNum(x.amount)).filter(v=>v!=null); return L.length ? L.reduce((a,b)=>a+b, 0) : null; }
+function pmPartiesView(p){
+  if(p.src!==PM_TENDER) return '';
+  const me = pmMe(), jv = (p.parties||[]).filter(x=>x.kind==='jv'), sub = (p.parties||[]).filter(x=>x.kind==='sub');
+  let h = '';
+  if(p.crole==='主標商') h = `<div class="ptchips"><span class="c">${esc(p.customer||'招標機關')}</span>→<span class="c us">${esc(me.name)}（我方，主標商）</span></div>`;
+  else if(p.crole==='共同投標'){
+    const rs = pmRatioSum(jv), as = pmAmtSum(jv);
+    h = `<table class="ptbl"><thead><tr><th>角色</th><th>公司名稱</th><th>統一編號</th><th class="n">承攬比例</th><th class="n">承攬金額（未稅）</th><th>負責工項</th></tr></thead><tbody>` +
+      jv.map(x=>`<tr><td>${x.is_lead?'<span class="tag">主導公司</span>':'聯合提案'}</td><td>${pmIsMe(x)?'<b>'+esc(x.name)+'（我方）</b>':esc(x.name)}</td><td>${esc(x.tax_id||'')}</td>
+        <td class="n">${x.ratio!=null?x.ratio+'%':'<span class="muted">未填</span>'}</td><td class="n">${x.amount!=null?fmt(x.amount):'<span class="muted">未填</span>'}</td><td>${esc((x.items||[]).join('、'))}</td></tr>`).join('') +
+      `<tr><th colspan="3" style="text-align:right">合計</th><th class="n">${rs}%${rs<100?' <span class="tag warn">未達 100%</span>':''}</th><th class="n">${as!=null?fmt(as):''}</th><th>${
+        as!=null && p.award_amount!=null && as!==p.award_amount ? `<span class="tag warn">與成案金額差 ${fmt(as - p.award_amount)}</span>` : ''}</th></tr></tbody></table>`;
+  } else if(p.crole==='分包商'){
+    h = `<div class="ptchips"><span class="c">${esc(p.customer||'終端業主')}</span>` + sub.map((x,i)=>`→<span class="c">${esc(x.name)}${x.tax_id?' <span class="muted">'+esc(x.tax_id)+'</span>':''}${
+        x.is_prime?' <span class="tag">主標商</span>':''}${i===sub.length-1?' <span class="tag">直接上包商</span>':''}${x.pending?' <span class="tag warn">待確認</span>':''}</span>`).join('') +
+      `→<span class="c us">${esc(me.name)}（我方）</span></div>`;
+  } else h = '<span class="muted">尚未設定承攬角色</span>';
+  return `<div class="card" style="margin-top:12px"><h3>承攬關係${p.crole?'：'+esc(p.crole):''}</h3>${h}</div>`;
+}
+// 編輯表單內的承攬關係（狀態在 S.pmPt；輸入框不設 name，避免被 formData 收走）
+function pmPtInit(p){
+  S.pmPt = {jv: (p.parties||[]).filter(x=>x.kind==='jv').map(x=>({...x, items:(x.items||[]).join('、'), ratio:x.ratio??'', amount:x.amount!=null?fmt(x.amount):''})),
+            sub: (p.parties||[]).filter(x=>x.kind==='sub').map(x=>({...x}))};
+  api('/api/pm/companies').then(r=>{ S.pmCos = r.rows; const dl = $('pm-cos'); if(dl) dl.innerHTML = r.rows.map(x=>`<option value="${esc(x.name)}">${esc(x.tax_id||'')}</option>`).join(''); }).catch(()=>{});
+}
+function pmPtDraw(){
+  const b = $('m-body'), box = $('pm-pt'); if(!box) return;
+  const src = b.querySelector('[name=src]').value, role = b.querySelector('[name=crole]').value, P = S.pmPt, me = pmMe(), td = src===PM_TENDER;
+  b.querySelectorAll('[data-g=tender]').forEach(e=>e.classList.toggle('hidden', !td));
+  const cl = b.querySelector('[name=customer]').closest('.f').querySelector('label'); cl.innerHTML = td ? '招標機關／終端業主 <em>*</em>' : '客戶';
+  if(!td || !role){ box.innerHTML = td ? '<div class="note">請選擇我方承攬角色。</div>' : ''; return; }
+  const ti = (kind, i, k, v, extra='') => `<input data-kind="${kind}" data-i="${i}" data-k="${k}" value="${esc(v??'')}" ${extra}>`;
+  const bt = (kind, i, a, t, dis) => `<button type="button" class="sm" ${dis?'disabled':''} onclick="pmPtAct('${kind}',${i},'${a}')">${t}</button>`;
+  if(role==='主標商') box.innerHTML = `<div class="note">我方（${esc(me.name)}）為主標商，直接對招標機關／終端業主承攬，不需填其他公司。</div>`;
+  else if(role==='共同投標'){
+    box.innerHTML = `<div class="note">請列出全部共同投標成員（含我方「${esc(me.name)}」），並指定一家主導公司。比例、金額可空白（＝未知）；金額為未稅。</div>
+      <table class="ptbl"><thead><tr><th>主導</th><th style="min-width:180px">公司名稱 <em>*</em></th><th style="width:110px">統一編號</th><th style="width:90px" class="n">比例 %</th><th style="width:130px" class="n">金額（未稅）</th><th style="min-width:160px">負責工項（以「、」分隔）</th><th></th></tr></thead><tbody>` +
+      P.jv.map((x,i)=>`<tr><td><input type="radio" name="_lead" data-kind="jv" data-i="${i}" data-k="is_lead" ${x.is_lead?'checked':''}></td>
+        <td>${ti('jv',i,'name',x.name,'list="pm-cos"')}</td><td>${ti('jv',i,'tax_id',x.tax_id,'maxlength="8" inputmode="numeric"')}</td>
+        <td class="n">${ti('jv',i,'ratio',x.ratio,'inputmode="decimal"')}</td><td class="n">${ti('jv',i,'amount',x.amount,'inputmode="numeric"')}</td>
+        <td>${ti('jv',i,'items',x.items)}</td><td style="white-space:nowrap">${bt('jv',i,'up','↑',!i)}${bt('jv',i,'down','↓',i===P.jv.length-1)}${bt('jv',i,'del','✕')}</td></tr>`).join('') +
+      `</tbody></table><div style="margin-top:6px;display:flex;gap:10px;align-items:center"><button type="button" onclick="pmPtAct('jv',-1,'add')">＋ 新增成員</button><span id="pm-pt-tot" class="note"></span></div>`;
+    pmPtTot();
+  } else {
+    const n = P.sub.length;
+    box.innerHTML = `<div class="note">由招標機關／終端業主往我方排列；最下面一家＝我方的直接上包商。最上層若是主標商請勾選；資訊未確認可勾「待確認」。</div>
+      <div class="ptpath"><div class="nd own" id="pm-pt-own">業主：${esc(b.querySelector('[name=customer]').value||'（請填上方「招標機關／終端業主」）')}</div>` +
+      P.sub.map((x,i)=>`<div class="arr">↓</div><div class="nd">${ti('sub',i,'name',x.name,'list="pm-cos" placeholder="公司名稱" style="width:220px"')}
+        ${ti('sub',i,'tax_id',x.tax_id,'maxlength="8" inputmode="numeric" placeholder="統一編號（選填）" style="width:130px"')}
+        ${i===0?`<label><input type="checkbox" data-kind="sub" data-i="0" data-k="is_prime" ${x.is_prime?'checked':''}> 主標商</label>`:''}
+        <label><input type="checkbox" data-kind="sub" data-i="${i}" data-k="pending" ${x.pending?'checked':''}> 待確認</label>
+        ${i===n-1?'<span class="tag">直接上包商</span>':''}${bt('sub',i,'up','↑',!i)}${bt('sub',i,'down','↓',i===n-1)}${bt('sub',i,'del','✕')}</div>`).join('') +
+      `<div class="arr">↓</div><div class="nd us">我方：${esc(me.name)}</div></div>
+      <div style="margin-top:6px"><button type="button" onclick="pmPtAct('sub',-1,'add')">＋ 新增一層（加在我方上方）</button></div>`;
+  }
+}
+function pmPtTot(){
+  const el = $('pm-pt-tot'); if(!el) return;
+  const jv = S.pmPt.jv, rs = pmRatioSum(jv), as = pmAmtSum(jv), aw = pmNum($('m-body').querySelector('[name=award_amount]')?.value);
+  el.innerHTML = `比例合計 <b>${rs}%</b>${rs>100?' <span class="tag bad">超過 100%</span>':rs<100?' <span class="tag warn">未達 100%</span>':''}` +
+    (as!=null ? `　金額合計 <b>${fmt(as)}</b>` + (aw!=null && aw!==as ? ` <span class="tag warn">與成案金額差 ${fmt(as - aw)}</span>` : '') : '');
+}
+function pmPtAct(kind, i, a){
+  const L = S.pmPt[kind];
+  if(a==='add') L.push({name:'', tax_id:''});
+  else if(a==='del') L.splice(i, 1);
+  else { const j = a==='up' ? i-1 : i+1; [L[i], L[j]] = [L[j], L[i]]; }
+  if(kind==='sub') L.forEach((x,k)=>{ if(k) x.is_prime = 0; });
+  pmPtDraw();
+}
+function pmPtHook(){
+  const b = $('m-body'), box = $('pm-pt');
+  box.addEventListener('input', e => { const t = e.target, k = t.dataset.k; if(!k || t.type==='checkbox' || t.type==='radio') return;
+    const x = S.pmPt[t.dataset.kind][+t.dataset.i]; x[k] = t.value;
+    if(k==='name'){ const m = (S.pmCos||[]).find(c=>c.name===t.value); const tx = t.closest('tr,.nd').querySelector('[data-k=tax_id]');
+      if(m && m.tax_id && tx && !tx.value){ tx.value = m.tax_id; x.tax_id = m.tax_id; } }
+    if(t.dataset.kind==='jv') pmPtTot(); });
+  box.addEventListener('change', e => { const t = e.target, k = t.dataset.k; if(!k || (t.type!=='checkbox' && t.type!=='radio')) return;
+    const L = S.pmPt[t.dataset.kind];
+    if(k==='is_lead') L.forEach((x,j)=>x.is_lead = j===+t.dataset.i ? 1 : 0); else L[+t.dataset.i][k] = t.checked ? 1 : 0; });
+  const srcEl = b.querySelector('[name=src]'), roleEl = b.querySelector('[name=crole]');
+  let ps = srcEl.value, pr = roleEl.value;
+  const filled = L => L.some(x=>(x.name||'').trim() || (x.tax_id||'').trim());
+  const lost = role => role==='共同投標' && filled(S.pmPt.jv) ? `共同投標成員 ${S.pmPt.jv.filter(x=>(x.name||'').trim()).length} 家` :
+                       role==='分包商' && filled(S.pmPt.sub) ? `分包路徑 ${S.pmPt.sub.filter(x=>(x.name||'').trim()).length} 層` : '';
+  const init = role => { const P = S.pmPt, me = pmMe();
+    if(role==='共同投標' && !P.jv.length) P.jv = [{name:me.name, tax_id:me.tax_id, is_lead:1}, {name:'', tax_id:''}];
+    if(role==='分包商' && !P.sub.length) P.sub = [{name:'', tax_id:''}]; };
+  srcEl.addEventListener('change', () => {
+    if(ps===PM_TENDER && srcEl.value!==PM_TENDER){
+      const ls = [pr ? `承攬角色「${pr}」` : '', lost(pr)].filter(Boolean);
+      if(ls.length && !confirm(`案件來源改為「${srcEl.value||'未分類'}」後，以下標案資料會清除：\n・${ls.join('\n・')}\n\n確定修改？`)){ srcEl.value = ps; return; }
+      roleEl.value = ''; pr = ''; S.pmPt = {jv:[], sub:[]};
+    }
+    ps = srcEl.value; pmPtDraw(); pmAutoTpl(); });
+  roleEl.addEventListener('change', () => {
+    const l = lost(pr);
+    if(l && !confirm(`承攬角色由「${pr}」改為「${roleEl.value||'未設定'}」後，${l}會清除。\n\n確定修改？`)){ roleEl.value = pr; return; }
+    if(pr==='共同投標') S.pmPt.jv = []; if(pr==='分包商') S.pmPt.sub = [];
+    pr = roleEl.value; init(pr); pmPtDraw(); pmAutoTpl(); });
+  b.querySelector('[name=customer]').addEventListener('input', e => { const o = $('pm-pt-own'); if(o) o.textContent = '業主：' + (e.target.value || '（請填上方「招標機關／終端業主」）'); });
+  b.querySelector('[name=award_amount]')?.addEventListener('input', pmPtTot);
+  init(pr); pmPtDraw();
+}
+// 新增專案：依案件來源／承攬角色自動帶入生命週期範本（使用者自己選過就不再自動改）
+function pmAutoTpl(){
+  const b = $('m-body'), ts = b.querySelector('[name=tpl_id]'); if(!ts || (ts.value && !ts._auto)) return;
+  const src = b.querySelector('[name=src]').value, role = b.querySelector('[name=crole]').value, T = S.pmMeta?.templates||[];
+  let t = null;
+  if(src===PM_TENDER){ const L = T.filter(x=>x.src===PM_TENDER); t = role==='分包商' ? L.find(x=>x.name.includes('分包')) : (L.find(x=>x.name.includes('主包')) || L[0]); }
+  else if(src) t = T.find(x=>x.src===src);
+  if(t){ ts.value = t.id; ts._auto = 1; } else if(ts._auto){ ts.value = ''; }
+}
+function pmPtCollect(d){
+  delete d._lead;
+  if(d.src!==PM_TENDER){ d.crole = ''; d.parties = {}; return ''; }
+  if(!d.crole) return '標案請選擇我方承攬角色';
+  if(!(d.customer||'').trim()) return '標案請填寫招標機關／終端業主';
+  const P = S.pmPt, clean = L => L.filter(x=>(x.name||'').trim() || (x.tax_id||'').trim());
+  if(d.crole==='共同投標'){
+    const jv = clean(P.jv);
+    for(const x of jv) if(!pmTaxOk((x.tax_id||'').trim())) return `「${x.name||'未命名'}」的統一編號須為 8 位數字且檢查碼正確`;
+    d.parties = {jv: jv.map(x=>({name:x.name, tax_id:x.tax_id, is_lead:x.is_lead?1:0, ratio:x.ratio, amount:x.amount, items:pmItems(x.items), note:x.note}))};
+    const rs = pmRatioSum(jv);
+    if(rs>100) return `承攬比例合計 ${rs}% 超過 100%`;
+    if(rs<100 && jv.some(x=>pmNum(x.ratio)!=null) && !confirm(`承攬比例合計 ${rs}%，未達 100%。仍要儲存？`)) return '-';
+  } else if(d.crole==='分包商'){
+    const sub = clean(P.sub);
+    for(const x of sub) if(!pmTaxOk((x.tax_id||'').trim())) return `「${x.name||'未命名'}」的統一編號須為 8 位數字且檢查碼正確`;
+    d.parties = {sub: sub.map(x=>({name:x.name, tax_id:x.tax_id, is_prime:x.is_prime?1:0, pending:x.pending?1:0, note:x.note}))};
+  } else d.parties = {};
+  return '';
 }
 // ---------- 專案清單
 function renderPmProjects(){
@@ -3610,11 +3778,13 @@ function renderPmProjects(){
   const okST = pmStTyMsel('pmp-status', 'pmp-type', renderPmProjects, S.pmF); S.pmF = null;
   const q = $('pmp-q').value.trim().toLowerCase(), mine = $('pmp-mine').checked;
   const list = (S.pmP?.rows||[]).filter(p=>okST(p) && (!mine || p.mine) &&
-    (!q || [p.case_id, p.project_no, p.name, p.customer, p.note].some(v=>(v||'').toLowerCase().includes(q))));
+    (!q || [p.case_id, p.project_no, p.name, p.customer, p.note, p.party_txt].some(v=>(v||'').toLowerCase().includes(q))));
   const lr = pmLeadRole();
   grid('pmp-table', [
     {k:'case_id', t:'案件ID'}, {k:'project_no', t:'專案代號'}, {k:'name', t:'專案名稱', w:1, h:p=>`<b>${esc(p.name)}</b>`}, {k:'customer', t:'客戶'},
-    {k:'ptype', t:'類型'}, {k:'status', t:'狀態', h:p=>pmStatusTag(p.status)}, {k:'dom', t:'應用領域', v:p=>[p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP)},
+    {k:'ptype', t:'性質'}, {k:'src', t:'案件來源', v:p=>p.src||'未分類'},
+    {k:'crole', t:'承攬角色', v:p=>p.src===PM_TENDER ? (p.crole||'未設定') : p.src ? '不適用' : '', h:p=>p.src===PM_TENDER ? esc(p.crole||'未設定') + (p.crole==='共同投標'&&p.jv_lead?` <span class="muted">主導：${esc(p.jv_lead)}</span>`:'') : `<span class="muted">${p.src?'不適用':''}</span>`},
+    {k:'status', t:'狀態', h:p=>pmStatusTag(p.status)}, {k:'dom', t:'應用領域', v:p=>[p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP)},
     {k:'open_date', t:'立案日期'}, {k:'due_date', t:'預計結案'}, {k:'tpl_name', t:'生命週期'}, {k:'cur_phase', t:'目前階段'},
     {k:'prog', t:'查核點進度', type:'pct', v:p=>p.checks_all ? p.checks_done/p.checks_all : null,
       h:p=>p.checks_all ? `<span class="pmbar"><i style="width:${Math.round(100*p.checks_done/p.checks_all)}%"></i></span> ${p.checks_done}/${p.checks_all}` : '<span class="muted">—</span>'},
@@ -3639,7 +3809,7 @@ async function pmDetail(id){
   const dt = (a,b) => a||b ? `${a?a.slice(5).replace('-','/'):'?'}～${b?b.slice(5).replace('-','/'):'?'}` : '';
   $('pmp-detail').innerHTML = `
   <div class="bar"><button onclick="pmBack()">← 返回專案清單</button>
-    <h2 style="margin:0 8px">${esc(p.case_id)}　${esc(p.name)}</h2>${pmStatusTag(p.status)}<span class="muted">${esc(p.ptype||'')}</span>
+    <h2 style="margin:0 8px">${esc(p.case_id)}　${esc(p.name)}</h2>${pmStatusTag(p.status)}<span class="muted">${esc([p.ptype, p.src, p.src===PM_TENDER?p.crole:''].filter(Boolean).join('｜'))}</span>
     <span class="sp"></span>
     ${ph.length && (ed||lead) ? `<button class="pri" onclick="pmAdvance()" ${curI>=ph.length-1?'disabled title="已是最後一個階段"':''}>推進到下一階段 ›</button>` : ''}
     ${ed && p.status===PM_OPEN ? `<button class="pri" onclick="pmAwardDlg()" title="記錄成案金額、合約竣工日、保固期，並可建立或對應已簽約訂單">✔ 轉成案</button>` : ''}
@@ -3731,14 +3901,15 @@ async function pmAdvance(to){
 function pmTabInfo(){
   const p = S.pmD.project, row = (l,v) => `<tr><th style="width:140px;text-align:left">${l}</th><td>${v||'<span class="muted">—</span>'}</td></tr>`;
   $('pm-tab').innerHTML = `<div class="card"><table class="kv">` + row('案件ID', esc(p.case_id)) + row('專案代號', esc(p.project_no)) + row('專案名稱', esc(p.name)) +
-    row('客戶', esc(p.customer)) + row('專案類型', esc(p.ptype)) + row('專案狀態', pmStatusTag(p.status)) + row('應用領域', esc([p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP))) +
+    row(p.src===PM_TENDER ? '招標機關／終端業主' : '客戶', esc(p.customer)) + row('專案性質', esc(p.ptype)) + row('案件來源', esc(p.src||'未分類')) +
+    (p.src===PM_TENDER ? row('我方承攬角色', esc(p.crole||'未設定')) : '') + row('專案狀態', pmStatusTag(p.status)) + row('應用領域', esc([p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP))) +
     row('立案日期', esc(p.open_date)) + row('預計結案', esc(p.due_date)) + row('實際結案', esc(p.closed_date)) + row('生命週期', esc(p.tpl_name)) +
     row('預計預算金額', p.budget!=null ? fmt(p.budget)+' 元（未稅）' : '') + row('預計成案日期', esc(p.exp_award_date)) +
     row('成案日期', esc(p.award_date)) + row('成案金額', p.award_amount!=null ? fmt(p.award_amount)+' 元（未稅）' : '') + row('合約竣工日', esc(p.complete_date)) +
     row('保固期', p.warranty_start||p.warranty_end ? `${esc(p.warranty_start||'?')} ～ ${esc(p.warranty_end||'?')}` : '') +
     row('對應訂單', p.order ? `${esc(p.order.project_no)}｜${esc(p.order.customer||'')}｜${esc(p.order.project_name||'')}｜${fmt(p.order.amount)} 元（未稅）` : '') +
     row('對應案源', p.opp ? `${esc(p.opp.customer||'')}｜${esc(p.opp.content||'')}｜預估 ${fmt(p.opp.est_amount)} 元` : '') +
-    row('備註', esc(p.note)) + row('建立', `${esc(p.created_at||'')} ${esc(p.created_by||'')}`) + `</table></div>`;
+    row('備註', esc(p.note)) + row('建立', `${esc(p.created_at||'')} ${esc(p.created_by||'')}`) + `</table></div>` + pmPartiesView(p);
 }
 function pmTabMembers(){
   const {project:p, phases:ph, members:mb} = S.pmD, ok = p.can_edit || p.is_lead;
@@ -3770,7 +3941,7 @@ async function pmDelMember(mid){
 }
 
 // ---------- 新增／編輯專案
-function pmTplSel(cur){ return `<select name="tpl_id"><option value="">— 不套用 —</option>${(S.pmMeta?.templates||[]).map(t=>`<option value="${t.id}" ${t.id===cur?'selected':''}>${esc(t.name)}${t.ptype?'（'+esc(t.ptype)+'）':''}</option>`).join('')}</select>`; }
+function pmTplSel(cur){ return `<select name="tpl_id"><option value="">— 不套用 —</option>${(S.pmMeta?.templates||[]).map(t=>`<option value="${t.id}" ${t.id===cur?'selected':''}>${esc(t.name)}${t.ptype||t.src?'（'+esc([t.src,t.ptype].filter(Boolean).join('／'))+'）':''}</option>`).join('')}</select>`; }
 function pmProjSel(name, exclude){ return `<select name="${name}"><option value="">— 請選擇專案 —</option>${(S.pmP?.rows||[]).filter(x=>x.id!==exclude && x.phases.length).map(x=>`<option value="${x.id}">${esc(x.case_id)}｜${esc(x.name)}（${x.phases.length} 個階段）</option>`).join('')}</select>`; }
 function pmEditProject(id, preset){
   const p = id ? S.pmD.project : (preset || {status:PM_OPEN, open_date:today()});
@@ -3785,7 +3956,9 @@ function pmEditProject(id, preset){
     fld('案件ID', inp('case_id', p.case_id, 'text', `placeholder="空白＝自動產生（有專案代號用代號，同代號加 -2；售前案為 PS01…）"`)) +
     fld('專案代號', inp('project_no', p.project_no, 'text', 'placeholder="例：E2601016"')) +
     fld('專案名稱', inp('name', p.name), 1, 1) + fld('客戶', inp('customer', p.customer)) +
-    fld('專案類型', sel('ptype', S.options.pm_type, p.ptype)) + fld('專案狀態', sel('status', S.options.pm_status, p.status)) +
+    fld('專案性質', sel('ptype', S.options.pm_type, p.ptype)) + fld('專案狀態', sel('status', S.options.pm_status, p.status)) +
+    fld('案件來源', sel('src', S.options.pm_src, p.src, '— 未分類 —')) + g('tender', fld('我方承攬角色', sel('crole', PM_CROLES, p.crole), 0, 1)) +
+    g('tender', `<div class="f full"><label>承攬關係</label><div id="pm-pt"></div><datalist id="pm-cos"></datalist></div>`) +
     domFields(p) + fld('立案日期', inp('open_date', p.open_date, 'date')) + fld('預計結案', inp('due_date', p.due_date, 'date')) +
     (id ? fld('實際結案', inp('closed_date', p.closed_date, 'date')) : '') +
     g('pre', `<div class="f full note" style="margin:4px 0 -4px"><b>未成案資訊</b>（狀態為「${PM_OPEN}」時填寫；成案後請在專案頁按「轉成案」）</div>`) +
@@ -3806,6 +3979,7 @@ function pmEditProject(id, preset){
     $('m-body').querySelectorAll('[data-g=pre]').forEach(e=>e.classList.toggle('hidden', !pre));
     $('m-body').querySelectorAll('[data-g=aw]').forEach(e=>e.classList.toggle('hidden', pre)); };
   stEl.addEventListener('change', grp); grp();
+  pmPtInit(p); pmPtHook();
   if(id) return;
   const b = $('m-body'), set = (k,v) => { const e = b.querySelector(`[name=${k}]`); if(e && v!=null){ e.value = v; e.dispatchEvent(new Event('change', {bubbles:true})); } };
   b.querySelectorAll('[name=_src]').forEach(r=>r.onchange=()=>{ const v = b.querySelector('[name=_src]:checked').value;
@@ -3818,14 +3992,22 @@ function pmEditProject(id, preset){
     set('order_id', o.id); set('opp_id',''); set('project_no', full.project_no); set('name', full.project_name); set('customer', full.customer); set('open_date', full.open_date);
     set('status', PM_AWARD); set('award_date', full.open_date); if(full.amount!=null) set('award_amount', fmt(full.amount));
     set('domain', full.domain); setTimeout(()=>set('sub_domain', full.sub_domain), 0);
+    pmPrefillSrc(full.order_type);
     const ty = b.querySelector('[name=ptype]'); if(ty && !ty.value) set('ptype', (S.options.pm_type||[])[0]); };
   $('pm-opp').onchange = e => { const o = (S.opps||[]).find(x=>x.id===+e.target.value); if(!o) return;
     set('opp_id', o.id); set('order_id',''); set('name', o.content); set('customer', o.customer); set('domain', o.domain); setTimeout(()=>set('sub_domain', o.sub_domain), 0);
-    if((S.options.pm_type||[]).includes('售前')) set('ptype','售前'); set('status', PM_OPEN);
+    if((S.options.pm_type||[]).includes('售前')) set('ptype','售前'); set('status', PM_OPEN); pmPrefillSrc(o.order_type, 1);
     if(o.est_amount) set('budget', fmt(o.est_amount)); if(o.expected_month) set('exp_award_date', o.expected_month.slice(0,7)+'-01'); };
   cbx($('pm-order')); cbx($('pm-opp'));
   const ty = b.querySelector('[name=ptype]'), ts = b.querySelector('[name=tpl_id]');
-  ty.addEventListener('change', ()=>{ const t = (S.pmMeta?.templates||[]).find(x=>x.ptype===ty.value); if(t && !ts.value) ts.value = t.id; });
+  ty.addEventListener('change', ()=>{ const t = (S.pmMeta?.templates||[]).find(x=>x.ptype===ty.value); if(t && (!ts.value || ts._auto)){ ts.value = t.id; ts._auto = 1; } });
+  ts.addEventListener('change', ()=>{ ts._auto = 0; });
+  // 由訂單／案源帶入：訂單類型「標案」→ 案件來源＝標案；維運類 → 專案性質＝維運專案；其他不自動判斷
+  function pmPrefillSrc(ot, keepType){
+    const se = b.querySelector('[name=src]');
+    if(ot===PM_TENDER && (S.options.pm_src||[]).includes(PM_TENDER) && se.value!==PM_TENDER){ se.value = PM_TENDER; se.dispatchEvent(new Event('change')); }
+    if(!keepType && /維運|持續性收入/.test(ot||'') && (S.options.pm_type||[]).includes('維運專案')) set('ptype', '維運專案');
+  }
 }
 // ---------- 轉成案（立案 → 成案）
 function pmAwardDlg(){
@@ -3874,6 +4056,7 @@ async function pmSaveProject(id){
   if(!d.name) return toast('請填寫專案名稱',1);
   if(!id){ if(d._lc==='proj') d.tpl_id = ''; else d.src_project_id = ''; }
   delete d._src; delete d._lc;
+  const pe = pmPtCollect(d); if(pe){ if(pe!=='-') toast(pe,1); return; }
   try{
     const r = await send('/api/pm/projects' + (id ? '/'+id : ''), id ? 'PUT' : 'POST', d);
     closeModal(); toast(id ? '專案已儲存' : `已建立專案 ${r.case_id}`); await pmLoad();
@@ -3976,7 +4159,7 @@ async function renderPmTemplates(){
   if(S.pmTpl) return;               // 編輯中
   $('pmt-list').classList.remove('hidden'); $('pmt-edit').classList.add('hidden');
   try{ S.pmT = await api('/api/pm/templates'); }catch(e){ return toast(e.message,1); }
-  grid('pmt-table', [{k:'name', t:'範本名稱', h:t=>`<b>${esc(t.name)}</b>`}, {k:'ptype', t:'預設適用專案類型'}, {k:'n_phases', t:'階段數', type:'int'},
+  grid('pmt-table', [{k:'name', t:'範本名稱', h:t=>`<b>${esc(t.name)}</b>`}, {k:'ptype', t:'預設適用專案性質'}, {k:'src', t:'預設適用案件來源'}, {k:'n_phases', t:'階段數', type:'int'},
     {k:'n_checks', t:'查核點數', type:'int'}, {k:'n_projects', t:'套用中的專案', type:'int'}, {k:'note', t:'說明', w:1}, {k:'updated_at', t:'更新時間'}],
     S.pmT.rows, {click:'pmTplOpen', rerender:renderPmTemplates, empty:'尚無範本'});
 }
@@ -3990,7 +4173,8 @@ async function pmTplOpen(id, ed){
       ${ro ? (can('pm_templates','edit') ? `<button class="pri" onclick="pmTplOpen(${id},1)">✎ 進入編輯模式</button>` : '') :
         (id ? `<button class="danger" onclick="pmTplDel(${id})">刪除範本</button>` : '') + `<button onclick="pmTplClose()">取消</button><button class="pri" onclick="pmTplSave()">儲存</button>`}</div>
     <div class="card" style="margin-bottom:12px"><div class="form" id="pmt-form">
-      ${fld('範本名稱', inp('name', t.name, 'text', ro?'disabled':''), 0, 1)}${fld('預設適用專案類型', sel('ptype', S.options.pm_type, t.ptype).replace('<select', ro?'<select disabled':'<select'))}
+      ${fld('範本名稱', inp('name', t.name, 'text', ro?'disabled':''), 0, 1)}${fld('預設適用專案性質', sel('ptype', S.options.pm_type, t.ptype).replace('<select', ro?'<select disabled':'<select'))}
+      ${fld('預設適用案件來源', sel('src', S.options.pm_src, t.src).replace('<select', ro?'<select disabled':'<select'))}
       ${fld('說明', inp('note', t.note, 'text', ro?'disabled':''), 1)}</div>
       <div class="note">「預計天數」用來排出各階段的預計起訖日；查核點的「完成天數」＝階段開始後幾天內完成，系統自動算出預計完成日。修改範本不會影響已套用的專案，專案可按「同步範本變更」補上新增的項目。</div></div>
     <div id="pmt-se"></div>`;
@@ -4001,7 +4185,7 @@ async function pmTplSave(){
   const f = $('pmt-form'), g = n => f.querySelector(`[name=${n}]`).value, m = $('pmt-se')._model, err = seCheck(m);
   if(!g('name').trim()) return toast('請填寫範本名稱',1); if(err) return toast(err,1);
   const id = S.pmTpl.id;
-  try{ const r = await send('/api/pm/templates' + (id ? '/'+id : ''), id ? 'PUT' : 'POST', {name:g('name'), ptype:g('ptype'), note:g('note'), phases:m});
+  try{ const r = await send('/api/pm/templates' + (id ? '/'+id : ''), id ? 'PUT' : 'POST', {name:g('name'), ptype:g('ptype'), src:g('src'), note:g('note'), phases:m});
        toast('範本已儲存'); await pmLoad(); S.pmTpl = null; pmTplOpen(r.id); }catch(e){ toast(e.message,1); }
 }
 async function pmTplDel(id){
@@ -4021,7 +4205,7 @@ function renderPmGantt(){
   const ms = []; for(let i=0;i<months;i++){ const d = new Date(fy, fm-1+i, 1); ms.push(`${d.getFullYear()}/${d.getMonth()+1}`); }
   const q = $('pmg-q').value.trim().toLowerCase(), mine = $('pmg-mine').checked;
   const list = (S.pmP?.rows||[]).filter(p=>okST(p) && (!mine || p.mine) &&
-      (!q || [p.case_id, p.name, p.customer].some(v=>(v||'').toLowerCase().includes(q))))
+      (!q || [p.case_id, p.name, p.customer, p.party_txt].some(v=>(v||'').toLowerCase().includes(q))))
     .sort((a,b)=>(a.open_date||'9').localeCompare(b.open_date||'9'));
   const tp = pos(today());
   const bar = (a, b, cls, title) => { const x = pos(a), y = pos(b ? new Date(new Date(b).getTime()+864e5).toISOString().slice(0,10) : null);
@@ -4220,7 +4404,7 @@ async function delStaff(id){
 }
 
 // ======================================================= 管理後台：選單管理
-const OPT_CATS = ['order_type','case_status','site_location','pm_type','pm_status','pm_role','pm_check_status'];
+const OPT_CATS = ['order_type','case_status','site_location','pm_src','pm_type','pm_status','pm_role','pm_check_status'];
 // ---------- 拖拉排序（選單管理、案件類型）：列需有 data-di＝索引；放在目標列上半部＝之前、下半部＝之後
 // ---------- 拖拉時自動捲動：游標靠近捲動區（對話視窗、表格區或整個網頁）上下邊緣時自動往上／往下捲，越靠近越快；
 // 游標移出視窗外時持續捲動，放開或取消拖拉即停止。所有拖拉排序（選單管理、年度設定、欄位設定）共用
@@ -5032,6 +5216,13 @@ async function renderConfig(){
     i('寄件人 Email', 'from_addr', s.from_addr, 'email', '留空則使用登入帳號') +
     i('寄件人名稱', 'from_name', s.from_name||'業績管理系統');
   $('cfg-domains').value = (c.allowed_domains||[]).join('\n');
+  $('cfg-co-name').value = c.company?.name || ''; $('cfg-co-tax').value = c.company?.tax_id || '';
+}
+async function saveCompany(){
+  const name = $('cfg-co-name').value.trim(), tax = $('cfg-co-tax').value.trim();
+  if(!name) return toast('請填寫我方公司名稱',1);
+  if(!pmTaxOk(tax)) return toast('統一編號須為 8 位數字且檢查碼正確',1);
+  try{ await send('/api/admin/config','PUT',{company:{name, tax_id:tax}}); toast('我方公司已儲存'); if(S.pmMeta) S.pmMeta.my_company = {name, tax_id:tax}; }catch(e){ toast(e.message,1); }
 }
 async function saveSmtp(){
   const g = n => $('smtp-'+n).value;

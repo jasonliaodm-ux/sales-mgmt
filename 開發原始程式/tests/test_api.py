@@ -1032,6 +1032,106 @@ def run(log):
     run_v063(log)
     run_v064(log)
     run_v066(log)
+    run_v067(log)
+
+
+def run_v067(log):
+    """v0.67：專案性質更名、案件來源、標案承攬角色（主標商／共同投標／分包商）、統一編號"""
+    A = ADMIN_OP[0]
+    opt = call(A, "GET", "/api/options")[1]
+    check("案件來源：預設 標案、民間案", opt.get("pm_src") == ["標案", "民間案"], opt.get("pm_src"))
+    lbl = json.dumps([call(A, "GET", "/api/admin/options/" + k)[1].get("label") for k in ("pm_type", "pm_src")], ensure_ascii=False)
+    check("選單管理：專案類型更名為專案性質、新增案件來源", "專案性質" in lbl and "案件來源" in lbl and "專案類型" not in lbl)
+    check("案件來源：標案不能刪除", call(A, "DELETE", "/api/admin/options/pm_src", {"value": "標案"})[0] == 400)
+    tp = {r["name"]: r for r in call(A, "GET", "/api/pm/meta")[1]["templates"]}
+    check("範本：標案生命週期範本預設案件來源＝標案", tp["標案生命週期（主包商）"]["src"] == "標案" and tp["標案生命週期（分包商）"]["src"] == "標案")
+    s, r = call(A, "PUT", "/api/admin/config", {"company": {"name": "思納捷科技", "tax_id": "12345678"}})
+    check("我方公司：統一編號檢查碼錯誤會擋", s == 400 and "檢查碼" in r.get("error", ""), r)
+    s, r = call(A, "PUT", "/api/admin/config", {"company": {"name": "思納捷科技", "tax_id": "53212539"}})
+    check("我方公司：可設定名稱與統一編號", s == 200 and call(A, "GET", "/api/admin/config")[1]["company"]["tax_id"] == "53212539", r)
+    me = {"name": "思納捷科技", "tax_id": "53212539"}
+    base = {"name": "承攬測試", "status": "立案"}
+    P = lambda **k: call(A, "POST", "/api/pm/projects", dict(base, **k))  # noqa: E731
+    # 非標案
+    s, r = P(src="民間案")
+    check("民間案：不需承攬角色", s == 200, r)
+    p = call(A, "GET", "/api/pm/projects/%d" % r["id"])[1]["project"]
+    check("民間案：承攬角色為空、無承攬關係", p["src"] == "民間案" and p["crole"] is None and p["parties"] == [], p)
+    check("民間案：不能帶承攬角色", P(src="民間案", crole="主標商")[0] == 400)
+    check("民間案：不能帶分包路徑", P(src="民間案", parties={"sub": [{"name": "甲"}]})[0] == 400)
+    check("未分類：可不填案件來源", P()[0] == 200)
+    check("案件來源：不在選單會擋", P(src="不存在")[0] == 400)
+    # 標案
+    check("標案：須選承攬角色", P(src="標案", customer="臺北市政府")[0] == 400)
+    check("標案：須填招標機關／終端業主", P(src="標案", crole="主標商")[0] == 400)
+    s, r = P(src="標案", crole="主標商", customer="臺北市政府")
+    check("主標商：可建立、不需其他公司", s == 200, r)
+    check("主標商：不能帶共同投標成員", P(src="標案", crole="主標商", customer="臺北市政府", parties={"jv": [dict(me, is_lead=1)]})[0] == 400)
+    # 共同投標
+    J = lambda jv, **k: P(src="標案", crole="共同投標", customer="臺北市政府", parties={"jv": jv}, **k)  # noqa: E731
+    check("共同投標：須一家主導公司", J([dict(me), {"name": "乙公司"}])[0] == 400)
+    check("共同投標：不能兩家主導", J([dict(me, is_lead=1), {"name": "乙公司", "is_lead": 1}])[0] == 400)
+    check("共同投標：至少一家聯合提案公司", J([dict(me, is_lead=1)])[0] == 400)
+    check("共同投標：我方須在成員中", J([{"name": "甲公司", "is_lead": 1}, {"name": "乙公司"}])[0] == 400)
+    check("共同投標：同名公司（臺／台、空白）視為重複", J([dict(me, is_lead=1), {"name": "台灣 甲公司"}, {"name": "臺灣甲公司"}])[0] == 400)
+    check("共同投標：同統一編號視為重複", J([dict(me, is_lead=1), {"name": "甲", "tax_id": "04595257"}, {"name": "乙", "tax_id": "04595257"}])[0] == 400)
+    check("共同投標：比例合計超過 100% 會擋", J([dict(me, is_lead=1, ratio=60), {"name": "乙公司", "ratio": "40.01"}])[0] == 400)
+    check("共同投標：比例超出 0～100 會擋", J([dict(me, is_lead=1, ratio=-1), {"name": "乙公司"}])[0] == 400)
+    check("共同投標：金額不可為負數", J([dict(me, is_lead=1, amount=-5), {"name": "乙公司"}])[0] == 400)
+    check("共同投標：統一編號格式錯誤會擋", J([dict(me, is_lead=1), {"name": "乙公司", "tax_id": "1234"}])[0] == 400)
+    s, r = J([{"name": "甲公司", "tax_id": "04595257", "is_lead": 1, "ratio": "55.555", "amount": "5,000,000", "items": ["土建", "機電"]},
+              dict(me, ratio=40, items=["系統整合"]), {"name": "乙公司"}])
+    check("共同投標：我方為聯合提案公司可建立", s == 200, r)
+    jid = r.get("id")
+    p = call(A, "GET", "/api/pm/projects/%d" % jid)[1]["project"]
+    jv = [x for x in p["parties"] if x["kind"] == "jv"]
+    check("共同投標：保存順序、主導、比例到小數 2 位、金額、工項、未填為空", len(jv) == 3 and jv[0]["is_lead"] == 1 and jv[0]["ratio"] == 55.56
+          and jv[0]["amount"] == 5000000 and jv[0]["items"] == ["土建", "機電"] and jv[2]["ratio"] is None and jv[2]["amount"] is None, jv)
+    lst = [x for x in call(A, "GET", "/api/pm/projects")[1]["rows"] if x["id"] == jid][0]
+    check("清單：可用公司名稱與統一編號搜尋", "04595257" in lst["party_txt"] and "乙公司" in lst["party_txt"] and lst["jv_lead"] == "甲公司", lst)
+    # 改角色時，未清除的資料會被拒絕；清除後可改
+    s, r = call(A, "PUT", "/api/pm/projects/%d" % jid, dict(p, crole="分包商", parties={"jv": jv}))
+    check("改承攬角色：舊角色資料未清除會擋", s == 400, r)
+    s, r = call(A, "PUT", "/api/pm/projects/%d" % jid, dict(p, crole="分包商", parties={"sub": [{"name": "丙營造", "is_prime": 1}, {"name": "丁工程", "pending": 1}]}))
+    check("改承攬角色：共同投標→分包商", s == 200, r)
+    p = call(A, "GET", "/api/pm/projects/%d" % jid)[1]["project"]
+    check("改承攬角色：舊共同投標成員已清除", [x["kind"] for x in p["parties"]] == ["sub", "sub"], p["parties"])
+    h = call(A, "GET", "/api/history/pm_projects/%d" % jid)[1]["rows"]
+    ch = [c for x in h for c in x["changes"] if c["label"] == "承攬關係"]
+    check("更新歷程：記錄承攬關係變更", ch and "共同投標" in ch[0]["old"] and "丙營造（主標商）" in ch[0]["new"] and "丁工程（待確認）" in ch[0]["new"], ch)
+    # 分包商
+    S = lambda sub, **k: P(src="標案", crole="分包商", customer="臺北市政府", parties={"sub": sub}, **k)  # noqa: E731
+    check("分包商：至少一個直接上包商", S([])[0] == 400)
+    check("分包商：路徑不可含我方", S([{"name": "丙營造"}, {"name": "思納捷科技"}])[0] == 400)
+    check("分包商：以統一編號判斷我方", S([{"name": "思納捷", "tax_id": "53212539"}])[0] == 400)
+    check("分包商：路徑不可含業主", S([{"name": "台北市政府"}])[0] == 400)
+    check("分包商：路徑公司不可重複", S([{"name": "丙營造"}, {"name": "丙營造"}])[0] == 400)
+    check("分包商：只有最上層可標示主標商", S([{"name": "丙營造"}, {"name": "丁工程", "is_prime": 1}])[0] == 400)
+    s, r = S([{"name": "丙營造", "is_prime": 1}])
+    check("分包商：單一節點可同時為主標商與直接上包商", s == 200, r)
+    s, r = S([{"name": "丙營造", "is_prime": 1}, {"name": "戊公司"}, {"name": "丁工程", "tax_id": "22099131"}])
+    check("分包商：多層路徑", s == 200, r)
+    p = call(A, "GET", "/api/pm/projects/%d" % r["id"])[1]["project"]
+    check("分包商：保存路徑順序", [x["name"] for x in p["parties"]] == ["丙營造", "戊公司", "丁工程"] and p["parties"][0]["is_prime"] == 1, p["parties"])
+    co = call(A, "GET", "/api/pm/companies")[1]["rows"]
+    cm = {x["name"]: x["tax_id"] for x in co}
+    check("公司建議：含我方、承攬公司與統一編號", cm.get("思納捷科技") == "53212539" and cm.get("丁工程") == "22099131", co[:5])
+    # 轉成民間案：未清除承攬關係會擋；清除後可存
+    check("改案件來源：標案資料未清除會擋", call(A, "PUT", "/api/pm/projects/%d" % r["id"], dict(p, src="民間案", crole=None, parties={"sub": p["parties"]}))[0] == 400)
+    s, r2 = call(A, "PUT", "/api/pm/projects/%d" % r["id"], dict(p, src="民間案", crole=None, parties={}))
+    p = call(A, "GET", "/api/pm/projects/%d" % r["id"])[1]["project"]
+    check("改案件來源：標案→民間案後承攬關係清除", s == 200 and p["parties"] == [] and p["crole"] is None, r2)
+    # 刪除、還原帶承攬關係
+    call(A, "DELETE", "/api/pm/projects/%d" % jid)
+    tr = [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["kind"] == "pm_projects"]
+    s, r = call(A, "POST", "/api/trash/%d/restore" % tr[0]["id"])
+    p = call(A, "GET", "/api/pm/projects/%d" % jid)[1]["project"]
+    check("回收桶：還原專案連同承攬關係", s == 200 and len(p["parties"]) == 2, r)
+    # 選單更名同步
+    s, r = call(A, "PUT", "/api/admin/options/pm_src", {"old": "民間案", "value": "民間委託", "cascade": True})
+    srcs = {x["src"] for x in call(A, "GET", "/api/pm/projects")[1]["rows"]}
+    check("案件來源：選單更名同步到專案", s == 200 and "民間委託" in srcs and "民間案" not in srcs, r)
+    call(A, "PUT", "/api/admin/options/pm_src", {"old": "民間委託", "value": "民間案", "cascade": True})
 
 
 def run_v066(log):
