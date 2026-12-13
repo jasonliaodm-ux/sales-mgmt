@@ -735,7 +735,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 <section class="page" id="p-pm_load">
   <div class="bar">
     <h2>人員投入</h2>
-    <select id="pml-role"></select>
+    <div class="msel" id="pml-role" title="可複選專案角色；不勾＝全部角色"></div>
     <label class="ck"><input type="checkbox" id="pml-cur"> 只計目前階段（全期成員一律計入）</label>
     <label class="ck"><input type="checkbox" id="pml-all"> 含暫停、已結案、取消的專案</label>
     <span class="sp"></span>
@@ -1588,6 +1588,30 @@ function mselDraw(el){
     el._items.map(x=>{ const par = x.p && set.has(x.p), on = set.has(x.v) || par;
       return `<label class="${x.p?'c':''}${par?' dis':''}"><input type="checkbox" data-v="${esc(x.v)}" ${on?'checked':''} ${par?'disabled':''}>${x.p?'└ ':''}${esc(x.t||x.v)}</label>`; }).join('');
   el.querySelector('[data-x=clr]').onclick = () => { if(!el._v.length) return; el._v = []; mselDraw(el); el.onchange && el.onchange(); };
+}
+// 一般複選下拉（沿用 .msel 外觀）：items＝[{v, t}]；值存在 el._v（陣列，空＝全部）
+function mselSimple(id, label, items, onchange){
+  const el = $(id); if(!el) return;
+  const keep = new Set(el._v || []);
+  el._items = items; el._v = items.map(x=>x.v).filter(v=>keep.has(v)); el.onchange = onchange;
+  if(!el._init){ el._init = 1;
+    el.innerHTML = '<button type="button" class="mb"></button><div class="mp"></div>';
+    el.querySelector('.mb').onclick = e => { e.stopPropagation(); document.querySelectorAll('.msel.on').forEach(m=>{ if(m!==el) m.classList.remove('on'); }); el.classList.toggle('on'); };
+    el.querySelector('.mp').onclick = e => e.stopPropagation();
+    el.querySelector('.mp').onchange = e => { const cb = e.target; if(!cb.dataset || cb.dataset.v==null) return;
+      const set = new Set(el._v); cb.checked ? set.add(cb.dataset.v) : set.delete(cb.dataset.v);
+      el._v = el._items.map(x=>x.v).filter(x=>set.has(x)); mselSimpleDraw(el, label); el.onchange && el.onchange(); };
+  }
+  mselSimpleDraw(el, label);
+}
+function mselSimpleDraw(el, label){
+  const set = new Set(el._v), n = el._v.length, b = el.querySelector('.mb');
+  const txt = n ? el._items.filter(x=>set.has(x.v)).map(x=>x.t||x.v).join('、') : '全部';
+  b.textContent = label + '：' + txt; b.title = label + '：' + txt; b.classList.toggle('act', !!n);
+  el.querySelector('.mp').innerHTML = `<div class="mh"><span>可複選，不勾＝全部</span><span class="sp"></span><a data-x="all">全選</a><a data-x="clr">清除（全部）</a></div>` +
+    el._items.map(x=>`<label><input type="checkbox" data-v="${esc(x.v)}" ${set.has(x.v)?'checked':''}>${esc(x.t||x.v)}</label>`).join('');
+  el.querySelector('[data-x=clr]').onclick = () => { if(!el._v.length) return; el._v = []; mselSimpleDraw(el, label); el.onchange && el.onchange(); };
+  el.querySelector('[data-x=all]').onclick = () => { el._v = el._items.map(x=>x.v); mselSimpleDraw(el, label); el.onchange && el.onchange(); };
 }
 document.addEventListener('click', ()=>document.querySelectorAll('.msel.on').forEach(m=>m.classList.remove('on')));
 document.addEventListener('keydown', e=>{ if(e.key==='Escape') document.querySelectorAll('.msel.on').forEach(m=>m.classList.remove('on')); });
@@ -3888,17 +3912,16 @@ function pmgShift(n){ const [y,m] = S.pmgFrom.split('-').map(Number), d = new Da
 // ---------- 人員投入分析
 async function renderPmLoad(){
   try{ S.pmL = await api('/api/pm/load'); }catch(e){ return toast(e.message,1); }
-  const rs = $('pml-role'), rv = rs.value;
-  rs.innerHTML = '<option value="">全部角色</option>' + (S.options.pm_role||[]).map(x=>`<option>${esc(x)}</option>`).join(''); rs.value = rv;
+  mselSimple('pml-role', '專案角色', (S.options.pm_role||[]).map(x=>({v:x})), pmLoadDraw);
   pmLoadDraw();
 }
 function pmLoadDraw(){
-  const role = $('pml-role').value, curOnly = $('pml-cur').checked, all = $('pml-all').checked;
-  const rows = (S.pmL?.rows||[]).filter(r=>(all || !pmInactive(r.status)) && (!role || r.role===role) && (!curOnly || r.current));
+  const rsel = mselVal('pml-role'), curOnly = $('pml-cur').checked, all = $('pml-all').checked;
+  const rows = (S.pmL?.rows||[]).filter(r=>(all || !pmInactive(r.status)) && (!rsel.length || rsel.includes(r.role)) && (!curOnly || r.current));
   const by = {};
   rows.forEach(r=>{ const x = by[r.staff] ||= {staff:r.staff, lead:0, co:0, pids:new Set(), roles:{}, list:[]};
     x[r.kind==='主責'?'lead':'co']++; x.pids.add(r.pid); const rr = x.roles[r.role] ||= {lead:0, co:0}; rr[r.kind==='主責'?'lead':'co']++; x.list.push(r); });
-  const roles = role ? [role] : (S.options.pm_role||[]).filter(rl=>rows.some(r=>r.role===rl));
+  const roles = (rsel.length ? rsel : (S.options.pm_role||[])).filter(rl=>rows.some(r=>r.role===rl));
   const staff = Object.values(by).map(x=>{ const p = (S.staff||[]).find(s=>s.name_zh===x.staff) || {}; return {...x, id:x.staff, dept:p.dept||'', title:p.title||'', n:x.pids.size}; });
   S.pmLB = by;
   grid('pml-table', [{k:'staff', t:'人員', h:x=>`<b>${esc(x.staff)}</b>`}, {k:'dept', t:'部門'}, {k:'title', t:'職稱'},
@@ -3907,7 +3930,7 @@ function pmLoadDraw(){
       h:x=>x.roles[rl] ? [x.roles[rl].lead?`主責 ${x.roles[rl].lead}`:'', x.roles[rl].co?`協同 ${x.roles[rl].co}`:''].filter(Boolean).join('、') : ''}))],
     staff, {sort:'n', dir:-1, filters:1, click:'pmLoadOpen', rerender:pmLoadDraw, empty:'沒有符合的成員資料'});
 }
-['pml-role','pml-cur','pml-all'].forEach(id=>$(id).oninput=pmLoadDraw);
+['pml-cur','pml-all'].forEach(id=>$(id).oninput=pmLoadDraw);
 function pmLoadOpen(name){
   const x = S.pmLB[name]; if(!x) return;
   openModal(`${name} 的專案參與`, `<div class="tw" style="max-height:60vh"><table><thead><tr><th>案件ID</th><th>專案</th><th>專案狀態</th><th>階段</th><th>角色</th><th>類型</th><th>參與%</th></tr></thead><tbody>` +
