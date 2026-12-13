@@ -34,7 +34,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.62"
+APP_VERSION = "v0.63"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -56,7 +56,7 @@ DEFAULT_OPTIONS = {
     "case_status": ["新案源", "持續追蹤", "等待客戶回覆", "暫緩"],
     "pm_role": ["業務（Sales）", "售前（Pre-sales）", "產品經理（PDM）", "專案經理（PJM）", "專案執行", "RD PM", "RD", "維運（PE）", "專案助理"],
     "pm_type": ["建置專案", "維運專案", "售前", "產品開發", "內部/行政"],
-    "pm_status": ["售前", "開發中", "執行中", "維運中", "暫停", "已結案", "取消"],
+    "pm_status": ["立案", "成案", "執行", "驗收", "保固", "結案", "暫停", "取消"],
     "pm_check_status": ["未開始", "進行中", "已完成", "不適用"],
     "site_location": ["臺北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣",
                       "嘉義市", "嘉義縣", "臺南市", "高雄市", "屏東縣", "宜蘭縣", "花蓮縣", "臺東縣", "澎湖縣", "金門縣", "連江縣"],
@@ -422,7 +422,7 @@ ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已�
                  "pm_status": ("專案狀態", [("pm_projects", "status", "專案")]),
                  "pm_check_status": ("查核點狀態", [("pm_checks", "status", "專案查核點")])}
 # 系統固定使用、不可改名或刪除的選單項目
-OPT_FIXED = {"pm_check_status": ("未開始", "已完成", "不適用"), "pm_status": ("暫停", "已結案", "取消")}
+OPT_FIXED = {"pm_check_status": ("未開始", "已完成", "不適用"), "pm_status": ("立案", "成案", "結案", "暫停", "取消")}
 JSON_COLS = {("staff", "roles")}       # 以 JSON 陣列儲存多個值的欄位
 
 
@@ -2684,14 +2684,21 @@ PM_ACT = "已完成"                   # 查核點狀態：完成（不可改名
 PM_NA = "不適用"
 PM_TODO = "未開始"
 PM_CHECK_FIXED = (PM_TODO, PM_ACT, PM_NA)
-PM_INACTIVE = ("暫停", "已結案", "取消")   # 不列入提醒、人員投入的專案狀態（不可改名或刪除）
+PM_INACTIVE = ("暫停", "結案", "取消")   # 不列入提醒、人員投入的專案狀態（不可改名或刪除）
+PM_ST_OPEN, PM_ST_AWARD = "立案", "成案"    # 大流程：立案（未成案）→ 成案 → 執行 → 驗收 → 保固 → 結案（v0.63）
+PM_ST_MAP_V063 = {"售前": "立案", "開發中": "執行", "執行中": "執行", "維運中": "保固", "已結案": "結案"}
 PM_KINDS = ("主責", "協同")
 PM_FILE_MAX = 20 * 1024 * 1024
 PM_PROJ_FIELDS = ["case_id", "project_no", "name", "customer", "ptype", "status", "domain", "sub_domain", "open_date",
-                  "due_date", "closed_date", "order_id", "opp_id", "note"]
+                  "due_date", "closed_date", "order_id", "opp_id", "note",
+                  "budget", "exp_award_date", "award_date", "award_amount", "complete_date", "warranty_start", "warranty_end"]
+PM_NEW_COLS = (("budget", "INTEGER"), ("exp_award_date", "TEXT"), ("award_date", "TEXT"), ("award_amount", "INTEGER"),
+               ("complete_date", "TEXT"), ("warranty_start", "TEXT"), ("warranty_end", "TEXT"))
 PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專案名稱", "customer": "客戶", "ptype": "專案類型",
              "status": "專案狀態", "domain": "應用領域", "sub_domain": "第2階", "open_date": "立案日期", "due_date": "預計結案",
              "closed_date": "實際結案", "order_id": "對應訂單", "opp_id": "對應案源", "note": "備註",
+             "budget": "預計預算金額", "exp_award_date": "預計成案日期", "award_date": "成案日期", "award_amount": "成案金額",
+             "complete_date": "合約竣工日", "warranty_start": "保固起日", "warranty_end": "保固迄日",
              "owner": "負責人", "due_date_c": "預計完成日", "done_date": "完成日期", "role": "負責角色", "kind": "類型",
              "staff": "人員", "pct": "參與%", "phase": "階段"}
 PM_CHECK_EDIT = ["status", "owner", "due_date", "done_date", "note"]
@@ -2723,6 +2730,27 @@ def pm_tables(c):
     """)
     if get_setting(c, "pm_init") is None:
         pm_seed(c)
+    have = [r["name"] for r in c.execute("PRAGMA table_info(pm_projects)")]
+    for col, typ in PM_NEW_COLS:
+        if col not in have:
+            c.execute("ALTER TABLE pm_projects ADD COLUMN %s %s" % (col, typ))
+    if get_setting(c, "pm_status_v063") is None:
+        pm_status_v063(c)
+
+
+def pm_status_v063(c):
+    """v0.63：專案狀態改為大流程（立案、成案、執行、驗收、保固、結案＋暫停、取消），舊狀態依對照改名；自訂狀態保留"""
+    for old, new in PM_ST_MAP_V063.items():
+        c.execute("UPDATE pm_projects SET status=? WHERE status=?", (new, old))
+    cur = opt_list(c, "pm_status")
+    if cur:
+        std = DEFAULT_OPTIONS["pm_status"]
+        extra = [v for v in cur if v not in PM_ST_MAP_V063 and v not in std]
+        new = std[:6] + extra + std[6:]
+        c.execute("DELETE FROM options WHERE category='pm_status'")
+        for i, v in enumerate(new):
+            c.execute("INSERT INTO options(category, value, sort) VALUES('pm_status',?,?)", (v, i))
+    set_setting(c, "pm_status_v063", now())
 
 
 def pm_seed(c):
@@ -2843,10 +2871,14 @@ def pm_clean_project(c, d, old=None):
     o = {k: txt(d.get(k)) for k in PM_PROJ_FIELDS}
     if not o["name"]:
         raise ApiError("請填寫專案名稱")
-    for k, lbl in (("open_date", "立案日期"), ("due_date", "預計結案"), ("closed_date", "實際結案")):
-        o[k] = pm_date(d.get(k), lbl)
+    for k in ("open_date", "due_date", "closed_date", "exp_award_date", "award_date", "complete_date", "warranty_start", "warranty_end"):
+        o[k] = pm_date(d.get(k), PM_LABELS[k])
     if o["open_date"] and o["due_date"] and o["due_date"] < o["open_date"]:
         raise ApiError("預計結案不可早於立案日期")
+    if o["warranty_start"] and o["warranty_end"] and o["warranty_end"] < o["warranty_start"]:
+        raise ApiError("保固迄日不可早於保固起日")
+    for k in ("budget", "award_amount"):
+        o[k] = int_amount(d.get(k), PM_LABELS[k] + "（未稅）") if txt(d.get(k)) else None
     o["order_id"] = int(d["order_id"]) if str(d.get("order_id") or "").isdigit() else None
     o["opp_id"] = int(d["opp_id"]) if str(d.get("opp_id") or "").isdigit() else None
     if o["order_id"] and not c.execute("SELECT 1 FROM orders WHERE id=?", (o["order_id"],)).fetchone():
@@ -3239,6 +3271,62 @@ class Handler(BaseHTTPRequestHandler):
                 c.execute("DELETE FROM pm_projects WHERE id=?", (pid,))
                 audit(c, user, "刪除專案", pm_label(p), "移到回收桶", rec=("pm_projects", pid))
                 return self.send_json({"ok": True})
+            # 轉成案（v0.63）：立案 → 成案；記成案日期、金額、合約竣工日、保固起訖；可建立新訂單、對應既有訂單或不建立
+            if method == "POST" and pid and sub == "award":
+                p = get_project(pid, "edit")
+                if p["status"] != PM_ST_OPEN:
+                    raise ApiError("只有「%s」狀態的專案可以轉成案（目前為「%s」）" % (PM_ST_OPEN, p["status"] or "未設定"))
+                d = self.jbody()
+                a = {k: pm_date(d.get(k), PM_LABELS[k]) for k in ("award_date", "complete_date", "warranty_start", "warranty_end")}
+                if not a["award_date"]:
+                    raise ApiError("請填寫成案日期")
+                a["award_amount"] = int_amount(d.get("award_amount"), "成案金額（未稅）")
+                if a["warranty_start"] and a["warranty_end"] and a["warranty_end"] < a["warranty_start"]:
+                    raise ApiError("保固迄日不可早於保固起日")
+                mode = d.get("order_mode") or "none"
+                order_id, note = p["order_id"], ""
+                if mode == "new":
+                    need("orders", "create")
+                    od = d.get("order") if isinstance(d.get("order"), dict) else {}
+                    o = fix_dom(c, clean_order({
+                        "project_no": od.get("project_no") or p["project_no"], "open_date": od.get("open_date") or a["award_date"],
+                        "customer": p["customer"], "project_name": p["name"], "order_type": od.get("order_type"), "sales": od.get("sales"),
+                        "domain": p["domain"], "sub_domain": p["sub_domain"], "amount": a["award_amount"], "note": od.get("note")}))
+                    need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
+                    check_order(c, o)
+                    opp = c.execute("SELECT * FROM opportunities WHERE id=?", (p["opp_id"],)).fetchone() if p["opp_id"] else None
+                    use_opp = opp is not None and not opp["converted_order_id"]
+                    order_id = insert(c, "orders", EDIT_FIELDS, o, {"source_opp_id": opp["id"]} if use_opp else None)
+                    sync_collected(c, order_id)
+                    audit(c, user, "新增訂單", o["project_no"], "由專案 %s 轉成案建立" % p["case_id"], rec=("orders", order_id),
+                          changes=chg_snapshot(EDIT_FIELDS, o))
+                    if use_opp:
+                        c.execute("UPDATE opportunities SET converted_order_id=?, conv_status='已轉訂單', stage=?, probability=1, status='進行中', updated_at=? WHERE id=?",
+                                  (order_id, "100% 報價單/合約簽回", now(), opp["id"]))
+                        new_o = dict(c.execute("SELECT * FROM opportunities WHERE id=?", (opp["id"],)).fetchone())
+                        audit(c, user, "案源轉訂單", o["project_no"], "由專案 %s 轉成案" % p["case_id"], rec=("opportunities", opp["id"]),
+                              changes=chg_list(OPP_FIELDS, dict(opp), new_o))
+                    note = "；建立訂單 %s" % o["project_no"]
+                    if not p["project_no"]:
+                        a["project_no"] = o["project_no"]
+                elif mode == "link":
+                    if not str(d.get("order_id") or "").isdigit():
+                        raise ApiError("請選擇要對應的訂單")
+                    od = c.execute("SELECT * FROM orders WHERE id=?", (int(d["order_id"]),)).fetchone()
+                    if not od or not dom_ok(scope, "view", od["domain"], c, od["sub_domain"], od["open_date"]):
+                        raise ApiError("找不到這筆訂單，或您沒有查看權限")
+                    order_id = od["id"]
+                    note = "；對應訂單 %s" % od["project_no"]
+                    if not p["project_no"]:
+                        a["project_no"] = od["project_no"]
+                elif mode != "none":
+                    raise ApiError("訂單選項不正確")
+                a["status"], a["order_id"] = PM_ST_AWARD, order_id
+                ks = list(a)
+                c.execute("UPDATE pm_projects SET %s, updated_at=? WHERE id=?" % ",".join("%s=?" % k for k in ks), [a[k] for k in ks] + [now(), pid])
+                ch = chg_list_pm(ks, dict(p), a)
+                audit(c, user, "專案轉成案", pm_label(p), "成案金額 %s%s" % (fmt_num(a["award_amount"]), note), rec=("pm_projects", pid), changes=ch)
+                return self.send_json({"ok": True, "order_id": order_id})
             # 套用範本或其他專案
             if method == "POST" and pid and sub == "apply":
                 p = get_project(pid, "edit")

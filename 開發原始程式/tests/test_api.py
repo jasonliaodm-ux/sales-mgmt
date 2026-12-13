@@ -1004,6 +1004,64 @@ def run(log):
     check("一般匯入維持原行為", call(A, "POST", "/api/import/opps", raw="客戶名稱,預估金額(未稅)\n一般匯入客,100\n".encode())[1]["imported"] == 1)
     run_v057(log)
     run_v058(log)
+    run_v063(log)
+
+
+def run_v063(log):
+    """v0.63：專案大流程狀態、未成案資訊、轉成案（建立／對應訂單、保固期）"""
+    A = ADMIN_OP[0]
+    opt = call(A, "GET", "/api/options")[1]
+    check("大流程：專案狀態預設", opt["pm_status"] == ["立案", "成案", "執行", "驗收", "保固", "結案", "暫停", "取消"], opt["pm_status"])
+    check("大流程：立案、成案不能刪除", call(A, "DELETE", "/api/admin/options/pm_status", {"value": "立案"})[0] == 400
+          and call(A, "DELETE", "/api/admin/options/pm_status", {"value": "成案"})[0] == 400)
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "未成案甲", "customer": "成案客", "status": "立案", "domain": "智慧能源",
+                                                "open_date": "2026-11-01", "budget": "1,200,000", "exp_award_date": "2026-12-20"})
+    pid = r.get("id")
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    check("未成案：預計預算金額、預計成案日期", s == 200 and p["budget"] == 1200000 and p["exp_award_date"] == "2026-12-20", p)
+    check("未成案：金額格式檢查", call(A, "POST", "/api/pm/projects", {"name": "x", "budget": "abc"})[0] == 400)
+    check("轉成案：須填成案日期", call(A, "POST", "/api/pm/projects/%d/award" % pid, {"award_amount": 100})[0] == 400)
+    check("轉成案：保固迄日不可早於起日", call(A, "POST", "/api/pm/projects/%d/award" % pid, {
+        "award_date": "2026-12-01", "warranty_start": "2027-06-01", "warranty_end": "2027-01-01"})[0] == 400)
+    check("轉成案：建立新訂單需專案編號", call(A, "POST", "/api/pm/projects/%d/award" % pid, {
+        "award_date": "2026-12-01", "award_amount": 1150000, "order_mode": "new", "order": {}})[0] == 400)
+    n0 = len(call(A, "GET", "/api/orders")[1])
+    s, r = call(A, "POST", "/api/pm/projects/%d/award" % pid, {
+        "award_date": "2026-12-01", "award_amount": "1,150,000", "complete_date": "2027-05-31", "warranty_start": "2027-06-01",
+        "warranty_end": "2029-05-31", "order_mode": "new", "order": {"project_no": "AW-001", "sales": "", "order_type": ""}})
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    od = [o for o in call(A, "GET", "/api/orders")[1] if o["project_no"] == "AW-001"]
+    check("轉成案：狀態改為成案並記錄成案資訊", s == 200 and p["status"] == "成案" and p["award_amount"] == 1150000
+          and p["complete_date"] == "2027-05-31" and p["warranty_end"] == "2029-05-31" and p["project_no"] == "AW-001", (r, p))
+    check("轉成案：建立已簽約訂單（金額＝成案金額、帶入客戶與名稱）", len(call(A, "GET", "/api/orders")[1]) == n0 + 1 and od
+          and od[0]["amount"] == 1150000 and od[0]["customer"] == "成案客" and od[0]["project_name"] == "未成案甲"
+          and od[0]["open_date"] == "2026-12-01" and p["order_id"] == od[0]["id"], od)
+    check("轉成案：已成案不能再轉", call(A, "POST", "/api/pm/projects/%d/award" % pid, {"award_date": "2026-12-02"})[0] == 400)
+    h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]
+    check("轉成案：記錄在更新歷程", any("轉成案" in (x.get("action") or "") for x in (h if isinstance(h, list) else h.get("rows", []))), h)
+    # 由機會案源建立 → 轉成案建立訂單時，案源標示已轉訂單
+    s, r = call(A, "POST", "/api/opportunities", {"customer": "案源轉專案客", "content": "案源專案", "est_amount": 300000, "domain": "智慧能源"})
+    opp_id = r["id"]
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "案源專案", "customer": "案源轉專案客", "status": "立案", "opp_id": opp_id, "domain": "智慧能源"})
+    pid2 = r["id"]
+    s, r = call(A, "POST", "/api/pm/projects/%d/award" % pid2, {"award_date": "2026-12-05", "award_amount": 280000, "order_mode": "new",
+                                                                 "order": {"project_no": "AW-002"}})
+    opp = [o for o in call(A, "GET", "/api/opportunities")[1] if o["id"] == opp_id][0]
+    check("轉成案：對應案源標示已轉訂單", s == 200 and opp["converted_order_id"] == r["order_id"] and opp["conv_status"] == "已轉訂單", (r, opp))
+    # 對應既有訂單、不建立
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "對應訂單案", "status": "立案"})
+    pid3 = r["id"]
+    s, r = call(A, "POST", "/api/pm/projects/%d/award" % pid3, {"award_date": "2026-12-06", "award_amount": 0, "order_mode": "link", "order_id": od[0]["id"]})
+    p = call(A, "GET", "/api/pm/projects/%d" % pid3)[1]["project"]
+    check("轉成案：對應既有訂單（專案代號帶入）", s == 200 and p["order_id"] == od[0]["id"] and p["project_no"] == "AW-001" and p["status"] == "成案", p)
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "不建立訂單案", "status": "立案"})
+    pid4 = r["id"]
+    n1 = len(call(A, "GET", "/api/orders")[1])
+    s, r = call(A, "POST", "/api/pm/projects/%d/award" % pid4, {"award_date": "2026-12-07", "award_amount": 5000, "order_mode": "none"})
+    check("轉成案：不建立訂單", s == 200 and len(call(A, "GET", "/api/orders")[1]) == n1
+          and call(A, "GET", "/api/pm/projects/%d" % pid4)[1]["project"]["order_id"] is None)
+    for x in (pid, pid2, pid3, pid4):
+        call(A, "DELETE", "/api/pm/projects/%d" % x)
 
 
 def run_v057(log):
@@ -1134,7 +1192,7 @@ def run_v058(log):
     opt = call(A, "GET", "/api/options")[1]
     check("專案管理：預設選單", "專案經理（PJM）" in opt["pm_role"] and "已完成" in opt["pm_check_status"] and "建置專案" in opt["pm_type"])
     check("專案管理：固定項目不能改名", call(A, "PUT", "/api/admin/options/pm_check_status", {"old": "已完成", "value": "完成"})[0] == 400)
-    check("專案管理：固定項目不能刪除", call(A, "DELETE", "/api/admin/options/pm_status", {"value": "已結案"})[0] == 400)
+    check("專案管理：固定項目不能刪除", call(A, "DELETE", "/api/admin/options/pm_status", {"value": "結案"})[0] == 400)
     check("專案管理：查核點狀態可新增", call(A, "POST", "/api/admin/options/pm_check_status", {"value": "待確認"})[0] == 200)
     s, t = call(A, "GET", "/api/pm/templates")
     check("範本：預設範例", s == 200 and any(x["name"] == "建置專案（範例）" and x["n_phases"] == 5 for x in t["rows"]), t)
