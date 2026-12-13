@@ -4,7 +4,8 @@
 
 - 後端：`開發原始程式/server.py`（Python 3.8 以上，只用標準函式庫）
 - 前端：`開發原始程式/static/index.html`（單一檔案，原生 JavaScript）
-- 資料庫：SQLite（`data/sales.db`，不在版本控管內）
+- 資料庫：本機 SQLite（`data/sales.db`，不在版本控管內）；雲端設定 `DATABASE_URL` 改用 PostgreSQL（需 `requirements.txt` 的 psycopg）
+- 雲端測試環境：Render＋Neon，見 `雲端部署說明.md`
 
 ## 文件
 | 文件 | 對象 |
@@ -19,7 +20,8 @@
 ## 開發
 ```
 cd 開發原始程式
-python -B tests/test_api.py      # 自動測試
+python -B tests/test_api.py      # 自動測試（SQLite）
+TEST_PG_URL=postgresql://… python -B tests/test_api.py   # PostgreSQL（會清空該測試資料庫）
 啟動開發伺服器.bat                # http://127.0.0.1:8766，測試資料庫
 發佈到安裝後程式.bat              # 測試通過後更新正式環境
 ```

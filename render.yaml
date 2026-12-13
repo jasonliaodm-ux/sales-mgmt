@@ -1,0 +1,28 @@
+# Render 部署設定（Blueprint）：免費網站主機＋Neon PostgreSQL
+# 敏感值（DATABASE_URL、初始管理者密碼）標示 sync: false，在 Render 網頁輸入，不進 Git
+services:
+  - type: web
+    name: sales-mgmt
+    runtime: python
+    plan: free
+    region: singapore
+    branch: claude/deploy
+    autoDeploy: true
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -u 開發原始程式/server.py --no-browser
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: TZ
+        value: Asia/Taipei
+      - key: CLOUD
+        value: "1"
+      - key: DEMO_DATA
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+      - key: INITIAL_ADMIN_EMAIL
+        sync: false
+      - key: INITIAL_ADMIN_PASSWORD
+        sync: false

@@ -1,0 +1,2 @@
+# 只有雲端（PostgreSQL）需要；本機 SQLite 版不需安裝任何套件
+psycopg[binary]==3.3.10

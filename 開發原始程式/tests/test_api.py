@@ -3,6 +3,8 @@
 業績管理系統 自動測試（只用 Python 內建模組）
 執行：python tests/test_api.py
 會在暫存資料夾啟動一個測試用伺服器（連接埠 8799），不會動到正式資料。
+PostgreSQL：設定 TEST_PG_URL（測試專用資料庫，會清空 public schema）後執行，例：
+      TEST_PG_URL=postgresql://postgres@localhost:5432/salestest python tests/test_api.py
 """
 import http.cookiejar
 import io
@@ -20,6 +22,9 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+TEST_PG_URL = os.environ.get("TEST_PG_URL", "").strip()
+if TEST_PG_URL:
+    os.environ["DATABASE_URL"] = TEST_PG_URL
 import server  # noqa: E402
 
 PORT = 8799
@@ -86,10 +91,30 @@ def code_from_log(log, email, title):
     return m[-1] if m else None
 
 
+def db_exec(log, sql, params=()):
+    """測試直接修改資料庫（模擬時間經過等）：SQLite 或 PostgreSQL"""
+    if TEST_PG_URL:
+        import psycopg
+        with psycopg.connect(TEST_PG_URL) as cn:
+            cn.execute(sql.replace("?", "%s") if params else sql, params or None)
+        return
+    import sqlite3
+    db_ = sqlite3.connect(os.path.join(os.path.dirname(log), "sales.db"))
+    db_.execute(sql, params)
+    db_.commit()
+    db_.close()
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="sales_test_")
     log = os.path.join(tmp, "server.log")
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    if TEST_PG_URL:
+        import psycopg
+        with psycopg.connect(TEST_PG_URL, autocommit=True) as cn:
+            cn.execute("DROP SCHEMA public CASCADE")
+            cn.execute("CREATE SCHEMA public")
+        print("測試資料庫：PostgreSQL")
     proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py"), "--port", str(PORT), "--data", tmp, "--no-browser"],
                             stdout=open(log, "w", encoding="utf-8"), stderr=subprocess.STDOUT, env=env)
     try:
@@ -223,8 +248,8 @@ def run(log):
     check("連續失敗 5 次鎖定", call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})[0] == 429)
     call(A, "POST", "/api/admin/users/%d/unlock" % amy["id"])
     check("管理者解除鎖定", call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})[0] == 200)
-    call(A, "PUT", "/api/admin/users/%d" % amy["id"], {"name": "Amy", "role": "user", "status": "active", "perms": perms, "expires_at": "2020-01-01"})
-    check("到期後既有登入失效", call(U, "GET", "/api/orders")[0] == 401)
+    pr = call(A, "PUT", "/api/admin/users/%d" % amy["id"], {"name": "Amy", "role": "user", "status": "active", "perms": perms, "expires_at": "2020-01-01"})
+    check("到期後既有登入失效", call(U, "GET", "/api/orders")[0] == 401, pr)
     s, r = call(X, "POST", "/api/auth/login", {"email": "amy@corp.com.tw", "password": "abc12345"})
     check("到期帳號不可登入", s == 403 and r["status"] == "expired")
     check("不可改自己的有效期限", call(A, "PUT", "/api/admin/users/1", {"role": "admin", "status": "active", "perms": {}, "expires_at": "2020-01-01"})[0] == 400)
@@ -239,7 +264,7 @@ def run(log):
     check("忘記密碼不透露帳號是否存在", s_ == 200 and s2 == 200 and r["requested"] and r2["requested"] and
           r["message"].replace("nobody", "amy") == r2["message"])
     ua = [u for u in call(A, "GET", "/api/admin/users")[1]["users"] if u["email"] == "amy@corp.com.tw"][0]
-    check("管理者看得到密碼重設申請", ua["reset_requested_at"] and
+    check("管理者看得到密碼重設申請", (ua["reset_requested_at"] or print(ua)) and
           any(x["action"] == "申請重設密碼" for x in call(A, "GET", "/api/admin/audit")[1]))
     check("一般使用者不可替他人重設密碼", call(X, "POST", "/api/admin/users/%d/password" % ua["id"], {"password": "Temp12345"})[0] in (401, 403))
     call(A, "POST", "/api/admin/users/%d/password" % ua["id"], {"password": "Temp12345", "must_change": True})
@@ -344,7 +369,7 @@ def run(log):
     check("新增選單項目", call(A, "POST", "/api/admin/options/domain", {"value": "智慧醫療"})[0] == 200)
     check("不可新增重複項目", call(A, "POST", "/api/admin/options/domain", {"value": "智慧醫療"})[0] == 400)
     s, r = call(A, "PUT", "/api/admin/options/domain", {"old": "硬體設備", "value": "硬體設備銷售", "cascade": True})
-    check("修改名稱並同步更新既有資料", s == 200 and r["updated"] >= 1 and
+    check("修改名稱並同步更新既有資料", (s == 200 or print(s, r)) and r["updated"] >= 1 and
           any(o["domain"] == "硬體設備銷售" for o in call(A, "GET", "/api/orders")[1]))
     s, r = call(A, "DELETE", "/api/admin/options/domain", {"value": "硬體設備銷售", "replace": "智慧醫療"})
     check("刪除並把既有資料改為其他項目", s == 200 and r["updated"] >= 1 and
@@ -545,7 +570,7 @@ def run(log):
         s1, b1 = call(A, "GET", "/api/template/%s?fmt=xlsx" % k)
         s2, b2 = call(A, "GET", "/api/template/%s?fmt=csv" % k)
         s3, j3 = call(A, "GET", "/api/template/%s?fmt=json" % k)
-        check("匯入範本 %s（xlsx／csv／說明）" % k, s1 == 200 and b1[:2] == b"PK" and s2 == 200 and b2[:3] == b"\xef\xbb\xbf" and s3 == 200 and j3["fields"])
+        check("匯入範本 %s（xlsx／csv／說明）" % k, (s1 == 200 or print(s1, b1, s2, s3)) and b1[:2] == b"PK" and s2 == 200 and b2[:3] == b"\xef\xbb\xbf" and s3 == 200 and j3["fields"], (s1, s2, s3, str(b1)[:200], str(b2)[:200], str(j3)[:200]))
     # 範本第一列即可直接匯入（xlsx 範本的第一張工作表、csv 範本）
     hdr = call(A, "GET", "/api/template/opps?fmt=csv")[1].decode("utf-8-sig").strip()
     s_, r = call(A, "POST", "/api/import/opps", raw=(hdr + "\r\n範本客戶,範本案,,,,,500000,2026/06,80%,,,否,,,\r\n").encode("utf-8"))
@@ -1194,11 +1219,11 @@ def run_v057(log):
           and call(E_, "POST", "/api/trash/%d/restore" % te["id"])[0] == 200)
     # 超過 90 天自動清除
     call(A, "DELETE", "/api/opportunities/%d" % r["id"])
-    import sqlite3 as _sq
-    db_ = _sq.connect(os.path.join(os.path.dirname(log), "sales.db"))
-    db_.execute("UPDATE trash SET deleted_at='2020-01-01 00:00:00' WHERE label LIKE '編者案%'")
-    db_.commit(); db_.close()
+    db_exec(log, "UPDATE trash SET deleted_at='2020-01-01 00:00:00' WHERE label LIKE '編者案%'")
     check("回收桶：超過 90 天自動永久刪除", not [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["label"].startswith("編者案")])
+    if TEST_PG_URL:          # PostgreSQL 由資料庫服務備份，不做 SQLite 升級前備份
+        return
+    import sqlite3 as _sq
     tmp2 = tempfile.mkdtemp(prefix="sales_up_")
     db2 = os.path.join(tmp2, "sales.db")
     cx = _sq.connect(db2); cx.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")

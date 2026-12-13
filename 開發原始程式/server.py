@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-業績管理系統 - 本機伺服器
-只使用 Python 內建模組（http.server + sqlite3 + smtplib），不需另外安裝套件。
+業績管理系統 - 伺服器
+本機：只使用 Python 內建模組（http.server + sqlite3 + smtplib），不需另外安裝套件。
+雲端：設定環境變數 DATABASE_URL 改用 PostgreSQL（需 psycopg，見 requirements.txt 與 雲端部署說明.md）。
 啟動：python server.py          （預設 http://127.0.0.1:8765，只有本機可連）
       python server.py --lan    （開放同網段其他電腦連線）
 其他參數：--port 8765（連接埠）、--data <資料夾>（資料庫位置）、--no-browser（不自動開啟瀏覽器）
@@ -21,6 +22,7 @@ import sqlite3
 import ssl
 import sys
 import threading
+import time
 import unicodedata
 import webbrowser
 import zipfile
@@ -34,7 +36,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.64"
+APP_VERSION = "v0.65"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -123,8 +125,288 @@ class ApiError(Exception):
 
 
 # ================================================================ DB
+# 資料庫：預設 SQLite（本機）；設定環境變數 DATABASE_URL 時改用 PostgreSQL（雲端，例：Neon）。
+# 程式其他部分一律寫 SQLite 語法，PostgreSQL 由下方轉接層自動轉換（參數 ?、INSERT OR IGNORE/REPLACE、
+# 自動編號、PRAGMA table_info、建表型別）。PostgreSQL 需要 psycopg（requirements.txt），本機 SQLite 不需要。
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+PG = bool(DATABASE_URL)
+CLOUD = os.environ.get("CLOUD", "") == "1"          # 雲端主機（Render）：停用網頁初始設定、以環境變數建立第一位管理者、信任代理伺服器標頭
+_pg_pool, _pg_lock = [], threading.Lock()
+_pg_meta = {}          # 表名 → {"cols": [...], "pk": [...]}
+
+
+class PGRow(tuple):
+    """與 sqlite3.Row 相同用法：r[0]、r["欄名"]、dict(r)、r.keys()"""
+    __slots__ = ()
+    _names = ()
+
+    def __getitem__(self, k):
+        if isinstance(k, str):
+            return tuple.__getitem__(self, self._names.index(k))
+        return tuple.__getitem__(self, k)
+
+    def keys(self):
+        return list(self._names)
+
+
+def _pg_row_factory(cursor):
+    names = tuple(d.name for d in (cursor.description or ()))
+    cls = type("R", (PGRow,), {"__slots__": (), "_names": names})
+    return lambda values: cls(values)
+
+
+def _pg_split(script):
+    """以分號切開 SQL（略過引號內的分號）"""
+    out, buf, q = [], [], None
+    for ch in script:
+        if q:
+            if ch == q:
+                q = None
+        elif ch in ("'", '"'):
+            q = ch
+        elif ch == ";":
+            s = "".join(buf).strip()
+            if s:
+                out.append(s)
+            buf = []
+            continue
+        buf.append(ch)
+    s = "".join(buf).strip()
+    if s:
+        out.append(s)
+    return out
+
+
+def _pg_params(sql):
+    """? → %s；字面 % → %%（引號內的 ? 不轉）"""
+    out, q = [], None
+    for ch in sql:
+        if q:
+            if ch == q:
+                q = None
+            out.append("%%" if ch == "%" else ch)
+            continue
+        if ch in ("'", '"'):
+            q = ch
+            out.append(ch)
+        elif ch == "?":
+            out.append("%s")
+        elif ch == "%":
+            out.append("%%")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _pg_ddl(sql):
+    s = re.sub(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", "BIGSERIAL PRIMARY KEY", sql, flags=re.I)
+    s = re.sub(r"\bid\s+INTEGER\s+PRIMARY\s+KEY\b", "id BIGSERIAL PRIMARY KEY", s, flags=re.I)
+    s = re.sub(r"\bREAL\b", "DOUBLE PRECISION", s, flags=re.I)
+    s = re.sub(r"\bBLOB\b", "BYTEA", s, flags=re.I)
+    return s
+
+
+class PGCursor:
+    def __init__(self, cur=None, rows=None, lastrowid=None):
+        self._cur, self._rows, self.lastrowid = cur, rows, lastrowid
+        self.rowcount = cur.rowcount if cur is not None else (len(rows) if rows is not None else 0)
+
+    def fetchone(self):
+        if self._rows is not None:
+            return self._rows.pop(0) if self._rows else None
+        return self._cur.fetchone() if self._cur is not None and self._cur.description else None
+
+    def fetchall(self):
+        if self._rows is not None:
+            r, self._rows = self._rows, []
+            return r
+        return self._cur.fetchall() if self._cur is not None and self._cur.description else []
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+class PGConn:
+    """把 SQLite 寫法的 SQL 轉成 PostgreSQL 後執行；介面與 sqlite3.Connection 相同的部分：execute、executescript、commit、rollback"""
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    # ---------- 資料表結構（快取）
+    def meta(self, table):
+        t = table.lower()
+        if t not in _pg_meta:
+            cur = self.raw.cursor()
+            cur.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=%s ORDER BY ordinal_position", (t,))
+            cols = [r[0] for r in cur.fetchall()]
+            cur.execute("""SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=ANY(i.indkey)
+                           WHERE i.indrelid=to_regclass(%s) AND i.indisprimary ORDER BY array_position(i.indkey, a.attnum)""", (t,))
+            pk = [r[0] for r in cur.fetchall()]
+            if not cols:
+                return {"cols": [], "pk": []}
+            _pg_meta[t] = {"cols": cols, "pk": pk}
+        return _pg_meta[t]
+
+    def execute(self, sql, params=()):
+        s = sql.strip()
+        up = s[:40].upper()
+        if up.startswith("PRAGMA"):
+            m = re.match(r"PRAGMA\s+table_info\((\w+)\)", s, re.I)
+            if not m:
+                return PGCursor(rows=[])
+            cols = self.meta(m.group(1))["cols"]
+            cls = type("R", (PGRow,), {"__slots__": (), "_names": ("cid", "name")})
+            return PGCursor(rows=[cls((i, n)) for i, n in enumerate(cols)])
+        if up.startswith(("CREATE", "ALTER", "DROP")):
+            _pg_meta.clear()
+            cur = self.raw.cursor()
+            cur.execute(_pg_params(_pg_ddl(s)), tuple(params) or None)
+            return PGCursor(cur)
+        tail, table, explicit_id = "", None, False
+        m = re.match(r"INSERT\s+(OR\s+(IGNORE|REPLACE)\s+)?INTO\s+(\w+)\s*(\(([^)]*)\))?", s, re.I)
+        if m:
+            table = m.group(3)
+            md = self.meta(table)
+            cols = [x.strip() for x in m.group(5).split(",")] if m.group(4) else md["cols"]
+            explicit_id = "id" in [x.lower() for x in cols] and "id" in md["cols"]
+            kind = (m.group(2) or "").upper()
+            s = re.sub(r"^INSERT\s+OR\s+(IGNORE|REPLACE)\s+INTO", "INSERT INTO", s, flags=re.I)
+            if kind == "IGNORE":
+                tail = " ON CONFLICT DO NOTHING"
+            elif kind == "REPLACE":
+                pk = md["pk"]
+                upd = [x for x in cols if x not in pk]
+                tail = " ON CONFLICT (%s) DO %s" % (",".join(pk), "UPDATE SET " + ",".join("%s=EXCLUDED.%s" % (x, x) for x in upd) if upd else "NOTHING")
+            if "id" in md["cols"] and not re.search(r"\bRETURNING\b", s, re.I):
+                tail += " RETURNING id"
+        cur = self.raw.cursor()
+        cur.execute(_pg_params(s + tail), tuple(params) if params else None)
+        lastrowid = None
+        if table and tail.endswith("RETURNING id"):
+            r = cur.fetchone()
+            lastrowid = r[0] if r else None
+            if explicit_id:          # 指定編號寫入（如回收桶還原）後，自動編號接續最大值
+                self.raw.cursor().execute("SELECT setval(pg_get_serial_sequence(%s,'id'), GREATEST((SELECT MAX(id) FROM " + table + "), 1))", (table,))
+            pc = PGCursor(cur)
+            pc._rows, pc.lastrowid = [], lastrowid
+            return pc
+        return PGCursor(cur)
+
+    def executescript(self, script):
+        for st in _pg_split(script):
+            self.execute(st)
+
+    def create_function(self, *a, **k):
+        raise RuntimeError("PostgreSQL 不支援自訂函式")
+
+    def commit(self):
+        self.raw.commit()
+
+    def rollback(self):
+        self.raw.rollback()
+
+
+def _pg_new():
+    import psycopg
+    from psycopg.adapt import Dumper, Loader
+
+    class _Lit(Dumper):          # 數字、布林以字面值傳入，由 PostgreSQL 依欄位型別轉換（與 SQLite 寬鬆型別相近）
+        oid = 0
+
+        def dump(self, obj):
+            return str(int(obj) if isinstance(obj, bool) else obj).encode()
+
+        def quote(self, obj):
+            return b"'" + self.dump(obj) + b"'"
+
+    class _Num(Loader):          # NUMERIC（SUM 的結果）→ int／float
+        def load(self, data):
+            s = bytes(data).decode()
+            f = float(s)
+            return int(f) if f.is_integer() and "e" not in s.lower() and abs(f) < 2 ** 53 else f
+
+    raw = psycopg.connect(DATABASE_URL, cursor_factory=psycopg.ClientCursor, row_factory=_pg_row_factory, connect_timeout=15)
+    for t in (int, float, bool):
+        raw.adapters.register_dumper(t, _Lit)
+    raw.adapters.register_loader("numeric", _Num)
+    raw.execute("SET TIME ZONE 'Asia/Taipei'")
+    raw.commit()
+    return raw
+
+
+def _pg_reaper():
+    """背景：關閉閒置超過 60 秒的連線，讓雲端資料庫（Neon）可以自動暫停、不耗用運算額度"""
+    while True:
+        time.sleep(30)
+        with _pg_lock:
+            keep, old = [], []
+            for raw, t in _pg_pool:
+                (old if time.time() - t > 60 else keep).append((raw, t))
+            _pg_pool[:] = keep
+        for raw, _ in old:
+            try:
+                raw.close()
+            except Exception:
+                pass
+
+
+def _pg_get():
+    if not getattr(_pg_get, "started", False):
+        _pg_get.started = True
+        threading.Thread(target=_pg_reaper, daemon=True).start()
+    with _pg_lock:
+        while _pg_pool:
+            raw, t = _pg_pool.pop()
+            if raw.closed:
+                continue
+            if time.time() - t > 60:            # 閒置較久的連線先確認仍可用（雲端資料庫會關閉閒置連線）
+                try:
+                    raw.execute("SELECT 1")
+                    raw.rollback()
+                except Exception:
+                    try:
+                        raw.close()
+                    except Exception:
+                        pass
+                    continue
+            return raw
+    return _pg_new()
+
+
+def _pg_put(raw):
+    try:
+        if raw.closed or raw.info.transaction_status != 0:
+            raw.close()
+            return
+    except Exception:
+        return
+    with _pg_lock:
+        if len(_pg_pool) < 5:
+            _pg_pool.append((raw, time.time()))
+            return
+    raw.close()
+
+
 @contextmanager
 def tx():
+    if PG:
+        raw = _pg_get()
+        conn = PGConn(raw)
+        try:
+            yield conn
+            conn.commit()
+        except ApiError as e:
+            conn.commit() if e.commit else conn.rollback()
+            raise
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            _pg_put(raw)
+        return
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
@@ -151,6 +433,8 @@ def rows(cur):
 
 def pre_upgrade_backup():
     """版號與資料庫記錄的版號不同時（升級），先以 SQLite backup API 備份到 data/備份，再進行結構變更"""
+    if PG:          # PostgreSQL（雲端）：由資料庫服務的時間點還原與分支備份負責
+        return None
     if not os.path.exists(DB_PATH) or os.path.getsize(DB_PATH) == 0:
         return None
     src = sqlite3.connect(DB_PATH, timeout=10)
@@ -643,7 +927,7 @@ def move_targets(c, od, osub, nd, nsub, year=None):
                   (r["year"], od, r["sub_domain"], r["month"]))
         c.execute("""INSERT INTO domain_targets(year, domain, sub_domain, month, sign_target, revenue_target) VALUES(?,?,?,?,?,?)
                      ON CONFLICT(year, domain, sub_domain, month) DO UPDATE SET
-                     sign_target = sign_target + excluded.sign_target, revenue_target = revenue_target + excluded.revenue_target""",
+                     sign_target = domain_targets.sign_target + excluded.sign_target, revenue_target = domain_targets.revenue_target + excluded.revenue_target""",
                   (r["year"], nd, ns, r["month"], r["sign_target"] or 0, r["revenue_target"] or 0))
 
 
@@ -941,11 +1225,11 @@ TRASH_KINDS = {"orders": ("已簽約訂單", "orders"), "payments": ("收款明�
                "opportunities": ("機會案源", "opps"), "opp_logs": ("處理進度紀錄", "opps"), "pm_projects": ("專案", "pm_projects")}
 
 
-def trash_files_cleanup(t):
+def trash_files_cleanup(t, c=None):
     """永久刪除專案時一併刪除附件檔"""
     if t["kind"] == "pm_projects":
         for f in json.loads(t["data"] or "{}").get("files") or []:
-            pm_file_remove(f)
+            pm_file_remove(f, c)
 
 
 def trash_put(c, user, kind, rid, label, detail, data, dom=None, sub=None, ydate=None):
@@ -958,7 +1242,7 @@ def trash_purge(c, user=None):
     cut = (datetime.datetime.now() - datetime.timedelta(days=TRASH_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
     old = c.execute("SELECT id, kind, label, data FROM trash WHERE deleted_at < ?", (cut,)).fetchall()
     for t in old:
-        trash_files_cleanup(t)
+        trash_files_cleanup(t, c)
     if old:
         c.execute("DELETE FROM trash WHERE deleted_at < ?", (cut,))
         audit(c, user, "回收桶自動清除", "%d 筆" % len(old), "超過 %d 天：%s" % (
@@ -1094,14 +1378,22 @@ def dom_ok(scope, kind, dom, c=None, sub=None, y=None):
     return dom_rec_ok(dom_year_ctx(c), s, dom, sub, year_of(y))
 
 
-def dom_sql(c, scope, kind="view", dcol="o.domain", scol="o.sub_domain", ycol="o.open_date"):
-    """回傳 (SQL 條件, 參數)；全部可看時為 ("1", [])。以 SQLite 自訂函式依年度設定判斷每筆資料"""
+def dom_sql(c, scope, kind="view", dcol="o.domain", scol="o.sub_domain", ycol="o.open_date", src="orders o"):
+    """回傳 (SQL 條件, 參數)；全部可看時為 ("1=1", [])。SQLite：以自訂函式依年度設定判斷每筆資料；
+    PostgreSQL：先取出 src 資料表中（應用領域、第2階、年度）的所有組合，以 Python 判斷後組成 IN 條件"""
     s = scope[kind]
     if s == "*":
-        return "1", []
+        return "1=1", []
     if not s:
-        return "0", []
+        return "1=0", []
     get, lst = dom_year_ctx(c), set(s)
+    if PG:
+        ys = "SUBSTR(CAST(%s AS TEXT),1,4)" % ycol
+        combos = c.execute("SELECT DISTINCT %s, %s, %s FROM %s" % (dcol, scol, ys, src)).fetchall()
+        ok = [chr(31).join((d or "", sb or "", y or "")) for d, sb, y in combos if dom_rec_ok(get, lst, d, sb, year_of(y))]
+        if not ok:
+            return "1=0", []
+        return "(COALESCE(%s,'')||CHR(31)||COALESCE(%s,'')||CHR(31)||COALESCE(%s,'')) IN (%s)" % (dcol, scol, ys, ",".join("?" * len(ok))), ok
     name = "domperm_" + kind
     c.create_function(name, 3, lambda d, sb, y: 1 if dom_rec_ok(get, lst, d, sb, year_of(y)) else 0)
     return "%s(%s,%s,%s)" % (name, dcol, scol, ycol), []
@@ -1488,7 +1780,7 @@ def menu_lists(c):
         "轉訂單": ["未轉訂單", CONV_DONE], "是否為關係企業": ["是", "否"],
         "狀態": ["在職", "離職"],
         "所屬部門": [r[0] for r in c.execute("SELECT DISTINCT dept FROM staff WHERE COALESCE(dept,'')<>'' ORDER BY dept")],
-        "專案編號": [r[0] for r in c.execute("SELECT DISTINCT project_no FROM orders WHERE COALESCE(project_no,'')<>'' ORDER BY open_date DESC LIMIT 3000")],
+        "專案編號": [r[0] for r in c.execute("SELECT project_no FROM orders WHERE COALESCE(project_no,'')<>'' GROUP BY project_no ORDER BY MAX(open_date) DESC LIMIT 3000")],
         "月份": list(range(1, 13)) + ["全年"],
     }
     return L
@@ -2727,6 +3019,7 @@ def pm_tables(c):
     CREATE INDEX IF NOT EXISTS ix_pm_ph ON pm_phases(project_id);
     CREATE INDEX IF NOT EXISTS ix_pm_ck ON pm_checks(project_id);
     CREATE INDEX IF NOT EXISTS ix_pm_mb ON pm_members(project_id);
+    CREATE TABLE IF NOT EXISTS pm_file_blobs(file_id INTEGER PRIMARY KEY, data BLOB);
     """)
     if get_setting(c, "pm_init") is None:
         pm_seed(c)
@@ -3120,7 +3413,7 @@ def pm_apply(c, user, p, phases, src_label, tpl_id=None):
     keep = c.execute("SELECT * FROM pm_checks WHERE project_id=? AND status IN (?,?)", (pid, PM_ACT, PM_NA)).fetchall()
     drop = [r["id"] for r in c.execute("SELECT id FROM pm_checks WHERE project_id=? AND status NOT IN (?,?)", (pid, PM_ACT, PM_NA)).fetchall()]
     for fid_row in c.execute("SELECT * FROM pm_files WHERE check_id IN (%s)" % ",".join("?" * len(drop)), drop).fetchall() if drop else []:
-        pm_file_remove(fid_row)
+        pm_file_remove(fid_row, c)
     if drop:
         c.execute("DELETE FROM pm_files WHERE check_id IN (%s)" % ",".join("?" * len(drop)), drop)
         c.execute("DELETE FROM pm_checks WHERE id IN (%s)" % ",".join("?" * len(drop)), drop)
@@ -3160,11 +3453,41 @@ def pm_file_dir(pid):
     return os.path.join(os.path.dirname(DB_PATH), "附件", "專案管理", str(pid))
 
 
-def pm_file_remove(f):
+def pm_file_remove(f, c=None):
+    """刪除附件檔：SQLite 存在 data/附件；PostgreSQL（雲端主機沒有永久磁碟）存在資料表 pm_file_blobs"""
+    if PG:
+        if c is not None:
+            c.execute("DELETE FROM pm_file_blobs WHERE file_id=?", (f["id"],))
+        return
     try:
         os.remove(f["path"])
     except (OSError, TypeError):
         pass
+
+
+def pm_file_save(c, fid, pid, name, b):
+    if PG:
+        c.execute("INSERT INTO pm_file_blobs(file_id, data) VALUES(?,?)", (fid, b))
+        return "db:%d" % fid
+    folder = pm_file_dir(pid)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "%d_%s" % (fid, name[:150]))
+    with open(path, "wb") as fh:
+        fh.write(b)
+    return path
+
+
+def pm_file_read(c, f):
+    if PG:
+        r = c.execute("SELECT data FROM pm_file_blobs WHERE file_id=?", (f["id"],)).fetchone()
+        if not r:
+            raise ApiError("附件檔案不存在", 404)
+        return bytes(r[0])
+    try:
+        with open(f["path"], "rb") as fh:
+            return fh.read()
+    except (OSError, TypeError):
+        raise ApiError("附件檔案不存在", 404)
 
 
 def pm_project_full(c, pid):
@@ -3248,7 +3571,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("資料格式錯誤")
 
     def cookie(self, token, max_age):
-        return "sid=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (token, max_age)
+        sec = "; Secure" if CLOUD or self.headers.get("X-Forwarded-Proto") == "https" else ""
+        return "sid=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d%s" % (token, max_age, sec)
 
     # ---------- 路由
     def route(self, method):
@@ -3256,6 +3580,11 @@ class Handler(BaseHTTPRequestHandler):
         p = u.path.rstrip("/") or "/"
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         try:
+            if p == "/healthz" and method == "GET":          # 健康檢查（不需登入）；預設不連資料庫（雲端資料庫閒置會自動暫停以節省免費額度），?db=1 才檢查資料庫
+                if q.get("db") == "1":
+                    with tx() as c:
+                        c.execute("SELECT 1").fetchone()
+                return self.send_json({"ok": True, "version": APP_VERSION, "db": "postgresql" if PG else "sqlite"})
             if p.startswith("/api/"):
                 # 防止跨站請求：非 GET 一律要求自訂標頭
                 if method != "GET" and self.headers.get("X-Req") != "1":
@@ -3654,11 +3983,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = re.sub(r'[\\/:*?"<>|\r\n]+', "_", os.path.basename(name)).strip() or "附件"
                 fid = c.execute("INSERT INTO pm_files(check_id, project_id, name, size, uploaded_by, uploaded_at) VALUES(?,?,?,?,?,?)",
                                 (pid, p["id"], name[:150], len(b), user["email"], now())).lastrowid
-                folder = pm_file_dir(p["id"])
-                os.makedirs(folder, exist_ok=True)
-                path = os.path.join(folder, "%d_%s" % (fid, name[:150]))
-                with open(path, "wb") as fh:
-                    fh.write(b)
+                path = pm_file_save(c, fid, p["id"], name, b)
                 c.execute("UPDATE pm_files SET path=? WHERE id=?", (path, fid))
                 audit(c, user, "上傳附件", pm_label(p), "%s：%s（%d KB）" % (k["name"], name, max(1, len(b) // 1024)), rec=("pm_checks", pid, p["id"]))
                 return self.send_json({"id": fid})
@@ -3671,11 +3996,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError("找不到附件", 404)
             p = get_project(f["project_id"])
             if method == "GET":
-                try:
-                    with open(f["path"], "rb") as fh:
-                        b = fh.read()
-                except (OSError, TypeError):
-                    raise ApiError("附件檔案不存在", 404)
+                b = pm_file_read(c, f)
                 self.send_response(200)
                 self.send_header("Content-Type", mimetypes.guess_type(f["name"])[0] or "application/octet-stream")
                 self.send_header("Content-Disposition", "attachment; filename*=UTF-8''%s" % quote(f["name"]))
@@ -3689,7 +4010,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not (pm_can_edit(c, user, scope, p) or (k and (k["owner"] or "") in mine) or pm_is_lead(c, user, p, mine)):
                     raise ApiError("您沒有刪除這個附件的權限", 403)
                 c.execute("DELETE FROM pm_files WHERE id=?", (pid,))
-                pm_file_remove(f)
+                pm_file_remove(f, c)
                 audit(c, user, "刪除附件", pm_label(p), "%s：%s" % (k["name"] if k else "", f["name"]), rec=("pm_checks", f["check_id"], p["id"]))
                 return self.send_json({"ok": True})
             raise ApiError("not found", 404)
@@ -3889,7 +4210,7 @@ class Handler(BaseHTTPRequestHandler):
                     n_new += 1
         gone_ck = [i for i in old_ck if i not in keep_ck]
         for f in c.execute("SELECT * FROM pm_files WHERE check_id IN (%s)" % ",".join("?" * len(gone_ck)), gone_ck).fetchall() if gone_ck else []:
-            pm_file_remove(f)
+            pm_file_remove(f, c)
         if gone_ck:
             c.execute("DELETE FROM pm_files WHERE check_id IN (%s)" % ",".join("?" * len(gone_ck)), gone_ck)
             c.execute("DELETE FROM pm_checks WHERE id IN (%s)" % ",".join("?" * len(gone_ck)), gone_ck)
@@ -3987,7 +4308,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- API
     def api(self, method, parts, q):
-        REQ.sid, REQ.ip = None, self.client_address[0]
+        REQ.sid, REQ.ip = None, client_ip(self)
         try:
             return self._api(method, parts, q)
         except ApiError as e:
@@ -3997,8 +4318,22 @@ class Handler(BaseHTTPRequestHandler):
             raise
 
     def _api(self, method, parts, q):
+        """回應先寫入暫存，交易提交（commit）後才送出：避免瀏覽器收到回應立即送出的下一個請求讀到尚未提交的資料"""
         REQ.user = None
-        with tx() as c:
+        real, buf, done = self.wfile, io.BytesIO(), False
+        self.wfile = buf
+        try:
+            with tx() as c:
+                r = self._api_tx(c, method, parts, q)
+            done = True
+        finally:
+            self.wfile = real
+            if done:
+                real.write(buf.getvalue())
+        return r
+
+    def _api_tx(self, c, method, parts, q):
+        if True:
             user = self.current_user(c)
             REQ.user = user
             res = parts[0]
@@ -4064,7 +4399,7 @@ class Handler(BaseHTTPRequestHandler):
     def api_auth(self, c, user, method, act):
         n_users = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if method == "GET" and act == "state":
-            return self.send_json({"setup_needed": n_users == 0, "user": public_user(user) if user else None,
+            return self.send_json({"setup_needed": n_users == 0 and not CLOUD, "user": public_user(user) if user else None,
                                    "version": APP_VERSION, "stage": APP_STAGE,
                                    "smtp": bool(smtp_conf(c).get("host")),
                                    "domains": get_setting(c, "allowed_domains", [])})
@@ -4075,6 +4410,8 @@ class Handler(BaseHTTPRequestHandler):
         if act == "setup":                                     # 第一次使用：建立管理者
             if n_users:
                 raise ApiError("系統已完成初始設定", 403)
+            if CLOUD:
+                raise ApiError("雲端環境不開放網頁初始設定，請在主機環境變數設定 INITIAL_ADMIN_EMAIL、INITIAL_ADMIN_PASSWORD 後重新啟動", 403)
             email = norm_email(d.get("email"))
             check_pw_rule(d.get("password"))
             c.execute("""INSERT INTO users(email,name,dept,pw_hash,role,status,perms,created_at,verified_at,approved_at,approved_by,role_id)
@@ -4529,7 +4866,7 @@ class Handler(BaseHTTPRequestHandler):
                         n = year_data_move(c, y, dn, sv, dn, v)
                     else:                                       # 不同步資料時，該年度目標仍跟著改名（目標不能留在已不存在的名稱下）
                         move_targets(c, dn, sv, dn, v, year=y)
-                    c.execute("UPDATE OR IGNORE domain_year_map SET to_sub=? WHERE year=? AND to_domain=? AND to_sub=?", (v, y, dn, sv))
+                    c.execute("UPDATE domain_year_map SET to_sub=? WHERE year=? AND to_domain=? AND to_sub=?", (v, y, dn, sv))
                     gc_master(c, dn, sv)
                 else:
                     if v != dn and v in tree:
@@ -4540,7 +4877,7 @@ class Handler(BaseHTTPRequestHandler):
                         n = year_data_move(c, y, dn, None, v, None)
                     else:
                         move_targets(c, dn, None, v, None, year=y)
-                    c.execute("UPDATE OR IGNORE domain_year_map SET to_domain=? WHERE year=? AND to_domain=?", (v, y, dn))
+                    c.execute("UPDATE domain_year_map SET to_domain=? WHERE year=? AND to_domain=?", (v, y, dn))
                     if v != dn:
                         for x in [r[0] for r in c.execute("SELECT value FROM domain_subs WHERE domain=?", (dn,))]:
                             gc_master(c, dn, x)
@@ -4595,7 +4932,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     n = year_data_move(c, y, dn, sv, td, sv)
                     c.execute("DELETE FROM domain_year_map WHERE year=? AND from_domain=? AND from_sub=?", (y, dn, sv))
-                c.execute("UPDATE OR REPLACE domain_year_map SET to_domain=? WHERE year=? AND to_domain=? AND to_sub=?", (td, y, dn, sv))
+                c.execute("UPDATE domain_year_map SET to_domain=? WHERE year=? AND to_domain=? AND to_sub=?", (td, y, dn, sv))
                 c.execute("DELETE FROM domain_year_map WHERE year=? AND from_domain=? AND from_sub=?", (y, td, sv))
                 if mode != "map":
                     gc_master(c, dn, sv)
@@ -4627,7 +4964,7 @@ class Handler(BaseHTTPRequestHandler):
                     new[parent].append(child)
                 put_items(new)
                 n = year_data_move(c, y, v, None, parent, child)
-                c.execute("UPDATE OR IGNORE domain_year_map SET to_domain=?, to_sub=? WHERE year=? AND to_domain=?", (parent, child, y, v))
+                c.execute("UPDATE domain_year_map SET to_domain=?, to_sub=? WHERE year=? AND to_domain=?", (parent, child, y, v))
                 gc_master(c, v)
                 audit(c, user, "轉為第2階", lbl, "「%s」改為「%s」；更新 %d 年資料 %d 筆" % (v, K(parent, child), y, n))
                 return self.send_json({"ok": True, "updated": n})
@@ -5121,7 +5458,7 @@ class Handler(BaseHTTPRequestHandler):
         need = lambda page, act="view": self.need(user, page, act)  # noqa: E731
         scope = dom_scope(user)
         ow, oa = dom_sql(c, scope)                                  # 訂單、收款（跟著所屬訂單）：依立案日期判斷年度
-        aw, aa = dom_sql(c, scope, ycol="o.expected_month")          # 案源、進度紀錄：依預計簽約時間判斷年度
+        aw, aa = dom_sql(c, scope, ycol="o.expected_month", src="opportunities o")          # 案源、進度紀錄：依預計簽約時間判斷年度
 
         if res == "track" and method == "POST":
             # 前端：切換頁面、開啟明細、每分鐘心跳（只更新最後活動時間）
@@ -5160,7 +5497,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(self.trash_restore(c, user, t))
             if method == "DELETE":
                 need("trash", "edit")
-                trash_files_cleanup(t)
+                trash_files_cleanup(t, c)
                 c.execute("DELETE FROM trash WHERE id=?", (t["id"],))
                 audit(c, user, "永久刪除", "%s｜%s" % (kname, t["label"] or ""), "自回收桶永久刪除")
                 return self.send_json({"ok": True})
@@ -5214,7 +5551,7 @@ class Handler(BaseHTTPRequestHandler):
                 out = rows(c.execute("""SELECT l.*, u.name, u.dept,
                         EXISTS(SELECT 1 FROM sessions s WHERE s.log_id=l.id AND s.expires>?) AS active
                         FROM session_log l LEFT JOIN users u ON u.id=l.user_id
-                        WHERE l.login_at BETWEEN ? AND ? ORDER BY l.login_at DESC LIMIT 50000""", (now(), dfrom, dto)))
+                        WHERE l.login_at BETWEEN ? AND ? ORDER BY l.login_at DESC, l.id DESC LIMIT 50000""", (now(), dfrom, dto)))
                 return self.send_json({"rows": out, "now": now(), "active_minutes": ACTIVE_MINUTES})
             if kind == "events":
                 out = rows(c.execute("""SELECT a.*, u.name, u.dept, l.login_at AS session_login, l.ua
@@ -5228,7 +5565,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (user_perms(user)["dashboard"]["view"] or user_perms(user)["revenue"]["view"]):
                 need("dashboard")
             # 只能看部分應用領域時：全公司目標改為可看領域的目標合計
-            dw, da = dom_sql(c, scope, dcol="domain", scol="sub_domain", ycol="year")
+            dw, da = dom_sql(c, scope, dcol="domain", scol="sub_domain", ycol="year", src="domain_targets")
             if scope["view"] == "*":
                 tg = rows(c.execute("SELECT * FROM targets"))
             else:
@@ -5814,21 +6151,99 @@ def arg(name, default=None):
     return default
 
 
+def client_ip(h):
+    """雲端主機在代理伺服器之後：以 X-Forwarded-For 第一個位址為使用者 IP"""
+    if CLOUD:
+        fw = (h.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        if fw:
+            return fw[:64]
+    return h.client_address[0]
+
+
+def cloud_init():
+    """雲端環境啟動時：沒有帳號時以環境變數建立第一位系統管理者（首次登入須變更密碼）；DEMO_DATA=1 時建立示範資料（只建一次）"""
+    with tx() as c:
+        if not c.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
+            email = norm_email(os.environ.get("INITIAL_ADMIN_EMAIL", ""))
+            pw = os.environ.get("INITIAL_ADMIN_PASSWORD", "")
+            if email and pw:
+                check_pw_rule(pw)
+                c.execute("""INSERT INTO users(email,name,dept,pw_hash,role,status,perms,created_at,verified_at,approved_at,approved_by,role_id,must_change_pw)
+                             VALUES(?,?,?,?, 'admin','active','{}',?,?,?, '初始設定',?,1)""",
+                          (email, os.environ.get("INITIAL_ADMIN_NAME", "") or email, None, hash_pw(pw), now(), now(), now(), admin_role_id(c)))
+                role_sync(c)
+                audit(c, {"email": email}, "初始設定", email, "由主機環境變數建立系統管理者（首次登入須變更密碼）")
+                print("已建立系統管理者：%s（首次登入須變更密碼）" % email)
+            else:
+                print("尚無帳號：請設定環境變數 INITIAL_ADMIN_EMAIL、INITIAL_ADMIN_PASSWORD 後重新啟動")
+        if os.environ.get("DEMO_DATA") == "1" and get_setting(c, "demo_seeded") is None:
+            if not c.execute("SELECT COUNT(*) FROM orders").fetchone()[0]:
+                n = seed_demo(c)
+                print("已建立示範資料：%s" % n)
+            set_setting(c, "demo_seeded", now())
+
+
+def seed_demo(c):
+    """示範資料（客戶、專案名稱皆標示「示範」，非真實資料）"""
+    import random
+    rnd = random.Random(2026)
+    y = datetime.date.today().year
+    doms = (opt_list(c, "domain") or DEFAULT_OPTIONS["domain"])[:5]
+    types = opt_list(c, "order_type") or DEFAULT_OPTIONS["order_type"]
+    people = [("示範業務甲", "業務處", "業務經理"), ("示範業務乙", "業務處", "業務專員"), ("示範售前丙", "業務處", "售前工程師"),
+              ("示範專案丁", "專案處", "專案經理"), ("示範研發戊", "研發處", "資深工程師"), ("示範維運己", "維運處", "維運工程師")]
+    for nm, dp, tt in people:
+        c.execute("INSERT OR IGNORE INTO staff(name_zh, dept, title, status, created_at, updated_at) VALUES(?,?,?,'active',?,?)", (nm, dp, tt, now(), now()))
+    sales = [p[0] for p in people[:3]]
+    no = 0
+    for m in range(1, 13):
+        for _ in range(rnd.randint(1, 3)):
+            no += 1
+            d = datetime.date(y, m, rnd.randint(1, 28)).isoformat()
+            amt = rnd.randrange(30, 900) * 10000
+            oid = c.execute("""INSERT INTO orders(order_type, domain, open_date, project_no, customer, project_name, amount, collected, sales, note, created_at, updated_at)
+                               VALUES(?,?,?,?,?,?,?,0,?,?,?,?)""", (rnd.choice(types), rnd.choice(doms), d, "DEMO-%d%03d" % (y, no),
+                                                                    "示範客戶%s" % "甲乙丙丁戊己庚辛"[no % 8], "示範專案 %d" % no, amt,
+                                                                    rnd.choice(sales), "示範資料", now(), now())).lastrowid
+            if datetime.date(y, m, 1) <= datetime.date.today():
+                for k in range(rnd.randint(0, 2)):
+                    pd = min(datetime.date.today(), datetime.date(y, m, 1) + datetime.timedelta(days=30 * (k + 1))).isoformat()
+                    c.execute("INSERT INTO payments(order_id, pay_date, amount, invoice_no, note, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                              (oid, pd, round(amt * rnd.choice((0.3, 0.4, 0.5))), "DM%08d" % rnd.randrange(10 ** 8), "示範資料", now(), now()))
+    sync_collected(c)
+    for i in range(24):
+        est = rnd.randrange(50, 1500) * 10000
+        mo = "%d-%02d" % (y + (1 if i % 5 == 0 else 0), rnd.randint(1, 12))
+        c.execute("""INSERT INTO opportunities(order_type, domain, owner, customer, content, est_amount, est_amount_tax, expected_month, probability,
+                     status, lead_unit, note, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,'進行中',?,?,?,?)""",
+                  (rnd.choice(types), rnd.choice(doms), rnd.choice(sales), "示範潛在客戶%d" % (i + 1), "示範案源 %d" % (i + 1), est,
+                   round(est * 1.05), mo, rnd.choice((0.1, 0.3, 0.5, 0.8, 0.9)), rnd.choice(("遠傳", "思納捷")), "示範資料", now(), now()))
+    for dm in doms:
+        for m in range(1, 13):
+            c.execute("INSERT OR IGNORE INTO domain_targets(year, domain, sub_domain, month, sign_target, revenue_target) VALUES(?,?,'',?,?,?)",
+                      (y, dm, m, 1500000, 1200000))
+    for m in range(1, 13):
+        c.execute("INSERT OR REPLACE INTO targets VALUES(?,?,?,?)", (y, m, 1500000 * len(doms), 1200000 * len(doms)))
+    return "訂單 %d 筆、案源 24 筆、人員 %d 位、%d 年目標" % (no, len(people), y)
+
+
 def main():
     global DB_PATH, PORT
-    PORT = int(arg("--port", PORT))
+    PORT = int(os.environ.get("PORT") or arg("--port", PORT))
     if arg("--data"):
         DB_PATH = os.path.join(os.path.abspath(arg("--data")), "sales.db")
     init_db()
-    host = "0.0.0.0" if "--lan" in sys.argv else "127.0.0.1"
+    if CLOUD or os.environ.get("INITIAL_ADMIN_EMAIL") or os.environ.get("DEMO_DATA") == "1":
+        cloud_init()
+    host = "0.0.0.0" if "--lan" in sys.argv or os.environ.get("PORT") else "127.0.0.1"
     srv = ThreadingHTTPServer((host, PORT), Handler)
     url = "http://127.0.0.1:%d" % PORT
     print("業績管理系統 %s（%s）已啟動：%s" % (APP_VERSION, APP_STAGE, url))
     if host == "0.0.0.0":
         print("已開放區網連線，其他電腦請用本機 IP:%d 開啟" % PORT)
-    print("資料庫位置：%s" % DB_PATH)
+    print("資料庫：%s" % ("PostgreSQL（DATABASE_URL）" if PG else DB_PATH))
     print("未設定寄信伺服器時，驗證碼會顯示在此視窗。關閉此視窗即停止系統。")
-    if "--no-browser" not in sys.argv:
+    if "--no-browser" not in sys.argv and not os.environ.get("PORT"):
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()

@@ -6,15 +6,16 @@
 - 介面、訊息、文件、commit 一律台灣繁體中文與台灣慣用語。
 
 ## 架構
-- `開發原始程式/server.py`：http.server＋sqlite3，零外部套件；寫入包在 `tx()`，`ApiError` 會還原交易。
+- `開發原始程式/server.py`：http.server＋sqlite3，本機零外部套件；寫入包在 `tx()`，`ApiError` 會還原交易；回應在交易提交後才送出。
+- SQL 一律寫 SQLite 語法；`DATABASE_URL` 有值時由 `PGConn` 轉成 PostgreSQL（雲端 Render＋Neon）。不可用 SQLite 自訂函式、`UPDATE OR …`、DISTINCT 搭配未選取欄位排序等 PostgreSQL 不支援的寫法。
 - `開發原始程式/static/index.html`：單一檔案前端；清單用 `grid()`、資料列用 `rowAct()`、明細用 `openModal()`。
 - 權限一律在伺服器端檢查（`need()`、`need_dom()`、`need_admin()`）；帳號權限來自角色（`role_sync()`）。
 
 ## 發佈流程（每次）
-1. 修改「開發原始程式」，`python3 -B tests/test_api.py` 全數通過（新功能補測試）。
+1. 修改「開發原始程式」，`python3 -B tests/test_api.py` 在 SQLite 與 PostgreSQL（`TEST_PG_URL=…`）都全數通過（新功能補測試）。
 2. 遞增 `APP_VERSION`；更新 `開發說明.md`、`發佈檔/使用說明.md`（同步複製到安裝後程式）、`規格與設計索引.md`、`HANDOFF.md`。
 3. 寫入「開發原始程式」與「安裝後程式」，比對兩邊 `server.py`、`static/index.html` 並確認版號。
-4. Git commit、打 `vX.Y` 標籤、推送 GitHub；同步規格索引到 Claude 專案文件。
+4. Git commit、打 `vX.Y` 標籤、推送 GitHub（`claude/vX.Y`，並推送到 `claude/deploy` 讓 Render 自動部署雲端測試環境）；同步規格索引到 Claude 專案文件。
 5. 使用者說「先不進版」時，不遞增版號、不部署。
 
 ## 資料安全
