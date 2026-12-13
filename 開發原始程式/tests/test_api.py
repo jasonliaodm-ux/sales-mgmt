@@ -1005,6 +1005,32 @@ def run(log):
     run_v057(log)
     run_v058(log)
     run_v063(log)
+    run_v064(log)
+
+
+def run_v064(log):
+    """v0.64：標案生命週期範本（主包商、分包商）"""
+    A = ADMIN_OP[0]
+    rs = {r["name"]: r for r in call(A, "GET", "/api/pm/templates")[1]["rows"]}
+    for name, code in (("標案生命週期（主包商）", "MCP"), ("標案生命週期（分包商）", "SCP")):
+        r = rs.get(name)
+        check("標案範本：%s 已建立（8 階段、63 查核點）" % code, r and r["n_phases"] == 8 and r["n_checks"] == 63, r)
+        if not r:
+            continue
+        ph = call(A, "GET", "/api/pm/templates/%d" % r["id"])[1]["phases"]
+        names = [k["name"] for p in ph for k in p["checks"]]
+        check("標案範本：%s 保留 01–40 編號與 JCP01–15" % code, all(any(n.startswith("%s%02d " % (code, i)) for n in names) for i in range(1, 41))
+              and all(any(n.startswith("JCP%02d " % i) for n in names) for i in range(1, 16)))
+        check("標案範本：%s 各階段最後為階段放行" % code, all(p["checks"][-1]["name"].startswith("階段放行：") for p in ph))
+        first = ph[0]["checks"][0]
+        check("標案範本：%s 查核內容、必要產出、需附件、角色" % code, first["need_file"] == 1 and "必要產出" in first["descr"]
+              and first["items"][-1]["text"].startswith("產出「") and first["role"] == "業務（Sales）", first)
+    jcp7 = [k for k in call(A, "GET", "/api/pm/templates/%d" % rs["標案生命週期（主包商）"]["id"])[1]["phases"][4]["checks"] if k["name"].startswith("JCP07")]
+    check("標案範本：共同查核放在對應階段（JCP07 → 05 需求與細部設計）", jcp7 and jcp7[0]["items"][0]["text"] == "主包商確認")
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "標案套用測試", "status": "立案", "tpl_id": rs["標案生命週期（主包商）"]["id"]})
+    d = call(A, "GET", "/api/pm/projects/%d" % r["id"])[1]
+    check("標案範本：可套用到專案", s == 200 and len(d["phases"]) == 8 and len(d["checks"]) == 63)
+    call(A, "DELETE", "/api/pm/projects/%d" % r["id"])
 
 
 def run_v063(log):
