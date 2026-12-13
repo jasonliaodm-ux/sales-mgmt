@@ -10,6 +10,8 @@
 import collections
 import csv
 import datetime
+import gzip
+import base64
 import hashlib
 import hmac
 import io
@@ -36,7 +38,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.65"
+APP_VERSION = "v0.66"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -132,6 +134,8 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 PG = bool(DATABASE_URL)
 CLOUD = os.environ.get("CLOUD", "") == "1"          # 雲端主機（Render）：停用網頁初始設定、以環境變數建立第一位管理者、信任代理伺服器標頭
 _pg_pool, _pg_lock = [], threading.Lock()
+_pg_born = {}          # 連線建立時間：超過 PG_RECYCLE 秒換新連線（雲端資料庫暫停後舊連線會失效）
+PG_RECYCLE = 280
 _pg_meta = {}          # 表名 → {"cols": [...], "pk": [...]}
 
 
@@ -331,6 +335,7 @@ def _pg_new():
     raw.adapters.register_loader("numeric", _Num)
     raw.execute("SET TIME ZONE 'Asia/Taipei'")
     raw.commit()
+    _pg_born[id(raw)] = time.time()
     return raw
 
 
@@ -357,7 +362,11 @@ def _pg_get():
     with _pg_lock:
         while _pg_pool:
             raw, t = _pg_pool.pop()
-            if raw.closed:
+            if raw.closed or time.time() - _pg_born.get(id(raw), 0) > PG_RECYCLE:
+                try:
+                    raw.close()
+                except Exception:
+                    pass
                 continue
             if time.time() - t > 60:            # 閒置較久的連線先確認仍可用（雲端資料庫會關閉閒置連線）
                 try:
@@ -1248,6 +1257,89 @@ def trash_purge(c, user=None):
         audit(c, user, "回收桶自動清除", "%d 筆" % len(old), "超過 %d 天：%s" % (
             TRASH_DAYS, "；".join("%s %s" % (TRASH_KINDS.get(r["kind"], (r["kind"],))[0], r["label"] or "") for r in old[:50])))
     return len(old)
+
+
+# ---------- 資料備份（每日排程或管理後台手動）：全部資料表匯出為 gzip JSON，存在 db_backups
+BACKUP_KEEP = 30                        # 保留最近 30 份；每月 1 號的備份永久保留
+CRON_SECRET = os.environ.get("CRON_SECRET", "").strip()
+
+
+def db_tables(c):
+    if PG:
+        q = "SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' ORDER BY table_name"
+    else:
+        q = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    return [r[0] for r in c.execute(q).fetchall()]
+
+
+def _bk_enc(v):
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return {"$b64": base64.b64encode(bytes(v)).decode()}
+    return v
+
+
+def _bk_dec(v):
+    if isinstance(v, dict) and "$b64" in v:
+        return base64.b64decode(v["$b64"])
+    return v
+
+
+def backup_dump(c):
+    """回傳 (gzip 位元組, 各資料表筆數)"""
+    out = {"app": "業績管理系統", "version": APP_VERSION, "created_at": now(), "db": "postgresql" if PG else "sqlite", "tables": {}}
+    counts = {}
+    for t in db_tables(c):
+        if t == "db_backups":
+            continue
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(%s)" % t)]
+        rs = c.execute("SELECT %s FROM %s" % (",".join(cols), t)).fetchall()
+        out["tables"][t] = {"cols": cols, "rows": [[_bk_enc(v) for v in r] for r in rs]}
+        counts[t] = len(rs)
+    return gzip.compress(json.dumps(out, ensure_ascii=False, default=str).encode("utf-8")), counts
+
+
+def backup_prune_ids(rows, keep=BACKUP_KEEP):
+    """rows：[(id, created_at)]；回傳要刪除的 id（保留最新 keep 份；每月 1 號建立的永久保留）"""
+    rows = sorted(rows, key=lambda r: (r[1] or "", r[0]), reverse=True)
+    return [i for n, (i, ts) in enumerate(rows) if n >= keep and (ts or "")[8:10] != "01"]
+
+
+def backup_run(note="每日備份", user=None):
+    with tx() as c:
+        data, counts = backup_dump(c)
+        summary = "訂單 %d、收款 %d、案源 %d、專案 %d" % tuple(counts.get(t, 0) for t in ("orders", "payments", "opportunities", "pm_projects"))
+        bid = c.execute("INSERT INTO db_backups(created_at, note, size, summary, data) VALUES(?,?,?,?,?)",
+                        (now(), note, len(data), summary, data)).lastrowid
+        old = backup_prune_ids([(r[0], r[1]) for r in c.execute("SELECT id, created_at FROM db_backups").fetchall()])
+        for i in old:
+            c.execute("DELETE FROM db_backups WHERE id=?", (i,))
+        audit(c, user, "資料備份", note, "%s；%s KB%s" % (summary, max(1, len(data) // 1024), "；刪除舊備份 %d 份" % len(old) if old else ""))
+        return bid
+
+
+def backup_restore(path, force=False):
+    """由備份檔（.json.gz）還原到目前的資料庫（SQLite 或 PostgreSQL）：python server.py --restore 檔案 [--force]"""
+    with open(path, "rb") as fh:
+        data = json.loads(gzip.decompress(fh.read()).decode("utf-8"))
+    with tx() as c:
+        if c.execute("SELECT COUNT(*) FROM orders").fetchone()[0] and not force:
+            raise SystemExit("目前資料庫已有訂單資料；確定要以備份覆蓋，請加上 --force")
+        have = set(db_tables(c)) - {"db_backups"}
+        tabs = sorted((t for t in data["tables"] if t in have), key=lambda t: (t != "orders", t))
+        for t in sorted(have, key=lambda t: t != "payments"):          # 先刪子資料（收款）再刪其他
+            if t in data["tables"]:
+                c.execute("DELETE FROM %s" % t)
+        n = 0
+        for t in tabs:
+            now_cols = {r["name"] for r in c.execute("PRAGMA table_info(%s)" % t)}
+            tb = data["tables"][t]
+            idx = [i for i, col in enumerate(tb["cols"]) if col in now_cols]
+            sql = "INSERT INTO %s(%s) VALUES(%s)" % (t, ",".join(tb["cols"][i] for i in idx), ",".join("?" * len(idx)))
+            for r in tb["rows"]:
+                c.execute(sql, [_bk_dec(r[i]) for i in idx])
+                n += 1
+        audit(c, None, "還原備份", os.path.basename(path), "備份時間 %s（%s）；%d 筆" % (data.get("created_at"), data.get("version"), n))
+    print("已還原備份：%s（備份時間 %s，共 %d 筆）" % (path, data.get("created_at"), n))
 
 
 def row_insert(c, table, row):
@@ -3020,6 +3112,7 @@ def pm_tables(c):
     CREATE INDEX IF NOT EXISTS ix_pm_ck ON pm_checks(project_id);
     CREATE INDEX IF NOT EXISTS ix_pm_mb ON pm_members(project_id);
     CREATE TABLE IF NOT EXISTS pm_file_blobs(file_id INTEGER PRIMARY KEY, data BLOB);
+    CREATE TABLE IF NOT EXISTS db_backups(id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, note TEXT, size INTEGER, summary TEXT, data BLOB);
     """)
     if get_setting(c, "pm_init") is None:
         pm_seed(c)
@@ -3585,6 +3678,8 @@ class Handler(BaseHTTPRequestHandler):
                     with tx() as c:
                         c.execute("SELECT 1").fetchone()
                 return self.send_json({"ok": True, "version": APP_VERSION, "db": "postgresql" if PG else "sqlite"})
+            if p.startswith("/tasks/"):
+                return self.tasks(method, p[len("/tasks/"):])
             if p.startswith("/api/"):
                 # 防止跨站請求：非 GET 一律要求自訂標頭
                 if method != "GET" and self.headers.get("X-Req") != "1":
@@ -4294,7 +4389,7 @@ class Handler(BaseHTTPRequestHandler):
         if not user:
             raise ApiError("請先登入", 401)
         res = parts[1] if len(parts) > 1 else ""
-        if res == "audit":                               # 原始稽核資料（除錯用）：僅限系統管理者
+        if res in ("audit", "backups"):                  # 原始稽核資料（除錯用）、資料備份：僅限系統管理者
             if user["role"] != "admin":
                 raise ApiError("僅限系統管理者", 403)
             return
@@ -4316,6 +4411,36 @@ class Handler(BaseHTTPRequestHandler):
                 with tx() as c:
                     audit(c, REQ.user, "權限不足", "%s /%s" % (method, "/".join(parts)), str(e))
             raise
+
+    def tasks(self, method, name):
+        """外部排程（cron-job.org）：標頭 X-Cron-Secret 須等於環境變數 CRON_SECRET；立即回應，長時間工作在背景執行。
+        ping 不連資料庫（只保持網站喚醒，讓雲端資料庫可以閒置暫停）"""
+        if not CRON_SECRET:
+            raise ApiError("not found", 404)
+        if not hmac.compare_digest(self.headers.get("X-Cron-Secret") or "", CRON_SECRET):
+            raise ApiError("排程密鑰不正確", 403)
+        if method not in ("GET", "POST"):
+            raise ApiError("not found", 404)
+        if name == "ping":
+            return self.send_json({"ok": True, "version": APP_VERSION, "time": now()})
+
+        def bg(fn, label):
+            def run():
+                try:
+                    fn()
+                except Exception as e:
+                    print("[排程失敗] %s：%s" % (label, e))
+            threading.Thread(target=run, daemon=True).start()
+        if name == "backup":
+            bg(lambda: backup_run("每日備份"), "每日備份")
+            return self.send_json({"ok": True, "started": "backup"})
+        if name == "purge":
+            def purge():
+                with tx() as c:
+                    trash_purge(c)
+            bg(purge, "每日清除")
+            return self.send_json({"ok": True, "started": "purge"})
+        raise ApiError("not found", 404)
 
     def _api(self, method, parts, q):
         """回應先寫入暫存，交易提交（commit）後才送出：避免瀏覽器收到回應立即送出的下一個請求讀到尚未提交的資料"""
@@ -5451,6 +5576,35 @@ class Handler(BaseHTTPRequestHandler):
 
         if res == "audit" and method == "GET":
             return self.send_json(rows(c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 2000")))
+        if res == "backups":
+            bid = rid
+            if method == "GET" and not bid:
+                return self.send_json({"rows": rows(c.execute("SELECT id, created_at, note, size, summary FROM db_backups ORDER BY created_at DESC, id DESC")),
+                                       "keep": BACKUP_KEEP, "cron": bool(CRON_SECRET)})
+            if method == "GET" and bid:
+                r = c.execute("SELECT id, created_at, data FROM db_backups WHERE id=?", (bid,)).fetchone()
+                if not r:
+                    raise ApiError("找不到這份備份", 404)
+                b = bytes(r["data"])
+                audit(c, user, "下載備份", r["created_at"], "%d KB" % max(1, len(b) // 1024))
+                fn = "業績管理系統備份_%s.json.gz" % re.sub(r"[^0-9]", "", r["created_at"] or "")[:12]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/gzip")
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''%s" % quote(fn))
+                self.send_header("Content-Length", str(len(b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(b)
+                return
+            if method == "POST" and not bid:
+                data, counts = backup_dump(c)
+                summary = "訂單 %d、收款 %d、案源 %d、專案 %d" % tuple(counts.get(t, 0) for t in ("orders", "payments", "opportunities", "pm_projects"))
+                new_id = c.execute("INSERT INTO db_backups(created_at, note, size, summary, data) VALUES(?,?,?,?,?)",
+                                   (now(), "手動備份", len(data), summary, data)).lastrowid
+                for i in backup_prune_ids([(r[0], r[1]) for r in c.execute("SELECT id, created_at FROM db_backups").fetchall()]):
+                    c.execute("DELETE FROM db_backups WHERE id=?", (i,))
+                audit(c, user, "資料備份", "手動備份", "%s；%s KB" % (summary, max(1, len(data) // 1024)))
+                return self.send_json({"ok": True, "id": new_id})
         raise ApiError("not found", 404)
 
     # ----- 業務資料
@@ -6233,6 +6387,9 @@ def main():
     if arg("--data"):
         DB_PATH = os.path.join(os.path.abspath(arg("--data")), "sales.db")
     init_db()
+    if arg("--restore"):
+        backup_restore(arg("--restore"), force="--force" in sys.argv)
+        return
     if CLOUD or os.environ.get("INITIAL_ADMIN_EMAIL") or os.environ.get("DEMO_DATA") == "1":
         cloud_init()
     host = "0.0.0.0" if "--lan" in sys.argv or os.environ.get("PORT") else "127.0.0.1"

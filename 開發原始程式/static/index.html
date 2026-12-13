@@ -786,7 +786,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 <section class="page" id="p-admin">
   <div class="bar"><h2>管理後台</h2></div>
   <div class="tabs" id="adm-tabs">
-    <button data-t="users" class="on">帳號管理</button><button data-t="roles">角色管理</button><button data-t="staff">人員管理</button><button data-t="options">選單管理</button><button data-t="prob">成案機率等級</button><button data-t="config">寄信與申請設定</button>
+    <button data-t="users" class="on">帳號管理</button><button data-t="roles">角色管理</button><button data-t="staff">人員管理</button><button data-t="options">選單管理</button><button data-t="prob">成案機率等級</button><button data-t="config">寄信與申請設定</button><button data-t="backup">資料備份</button>
   </div>
   <div id="adm-users">
     <div class="bar">
@@ -872,6 +872,16 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
       <div style="margin-top:10px"><button class="pri" data-perm="adm_config.edit" onclick="saveDomains()">儲存</button></div>
     </div>
   </div>
+  <div id="adm-backup" class="hidden">
+    <div class="bar">
+      <span class="muted" id="bk-note"></span>
+      <span class="sp"></span>
+      <button class="pri" onclick="backupNow()">立即備份</button>
+    </div>
+    <div class="tw"><table id="bk-table"></table></div>
+    <div class="note" style="margin-top:8px">備份含全部資料表（帳號、訂單、收款、案源、專案、附件、使用紀錄等），格式為 gzip 壓縮的 JSON；保留最近 30 份，每月 1 號的備份永久保留。
+      還原：在電腦上執行 <code>python server.py --restore 備份檔.json.gz</code>（還原到目前的資料庫；已有資料時須加 <code>--force</code>，會先清空再寫入）。僅系統管理者可使用本頁。</div>
+  </div>
 </section>
 </main>
 </div>
@@ -937,7 +947,7 @@ const nowStr = () => { const d=new Date(); return new Date(d-d.getTimezoneOffset
 const can = (p,a='view') => !!(S.me && S.me.perms && S.me.perms[p] && S.me.perms[p][a]);
 const isAdmin = () => !!(S.me && S.me.role==='admin');
 // 管理後台各頁籤與對應權限
-const ADM_TABS = [['users','adm_users','帳號管理'], ['roles','adm_roles','角色管理'], ['staff','adm_staff','人員管理'], ['options','adm_options','選單管理'], ['prob','adm_prob','成案機率等級'], ['config','adm_config','寄信與申請設定']];
+const ADM_TABS = [['users','adm_users','帳號管理'], ['roles','adm_roles','角色管理'], ['staff','adm_staff','人員管理'], ['options','adm_options','選單管理'], ['prob','adm_prob','成案機率等級'], ['config','adm_config','寄信與申請設定'], ['backup','__sysadmin','資料備份']];
 const admOK = () => ADM_TABS.some(([, p])=>can(p));
 
 // 管理後台會改到既有訂單／案源的設定異動：先試跑取得影響清單，請使用者批次或逐條確認後才正式執行
@@ -4766,12 +4776,12 @@ let admTab = 'users';
 document.querySelectorAll('#adm-tabs button').forEach(b=>b.onclick=()=>{ if(admTab!==b.dataset.t) S.optEdit = false; admTab=b.dataset.t; renderAdmin(); });
 $('u-status').innerHTML += Object.entries(STATUS).map(([k,[t]])=>`<option value="${k}">${t}</option>`).join('') + '<option value="expired">已到期／14 天內到期</option><option value="reset">申請重設密碼</option>';
 function renderAdmin(){
-  const ok = ADM_TABS.filter(([, pg])=>can(pg)).map(([t])=>t);
+  const ok = ADM_TABS.filter(([, pg])=>pg==='__sysadmin' ? isAdmin() : can(pg)).map(([t])=>t);
   if(!ok.includes(admTab)) admTab = ok[0];
   document.querySelectorAll('#adm-tabs button').forEach(b=>{ b.classList.toggle('on', b.dataset.t===admTab); b.classList.toggle('hidden', !ok.includes(b.dataset.t)); });
   ADM_TABS.forEach(([t])=>$('adm-'+t).classList.toggle('hidden', t!==admTab));
   if(!admTab) return;
-  ({users:renderUsers, roles:renderRoles, staff:renderStaff, options:renderOptMgr, prob:renderProbLevels, config:renderConfig})[admTab]();
+  ({users:renderUsers, roles:renderRoles, staff:renderStaff, options:renderOptMgr, prob:renderProbLevels, config:renderConfig, backup:renderBackups})[admTab]();
   if(admTab==='config') $('adm-config').querySelectorAll('input,select,textarea').forEach(e=>e.disabled = !can('adm_config','edit'));
 }
 const isLocked = u => u.locked_until && u.locked_until > nowStr();
@@ -4996,6 +5006,20 @@ async function delUser(id){
   const u = S.users.find(x=>x.id===id);
   if(!confirm(`確定刪除帳號 ${u.email}？此動作無法復原（操作紀錄會保留）。`)) return;
   try{ await api('/api/admin/users/'+id, {method:'DELETE'}); closeModal(); toast('已刪除'); await loadAll(); }catch(e){ toast(e.message,1); }
+}
+// ---------- 資料備份（僅系統管理者）
+async function renderBackups(){
+  let d; try{ d = await api('/api/admin/backups'); }catch(e){ return toast(e.message,1); }
+  $('bk-note').textContent = `共 ${d.rows.length} 份；` + (d.cron ? '每日備份由外部排程（/tasks/backup）執行' : '未設定排程密鑰（CRON_SECRET），只能手動備份');
+  const kb = n => n==null ? '' : n < 1048576 ? Math.max(1, Math.round(n/1024)) + ' KB' : (n/1048576).toFixed(1) + ' MB';
+  grid('bk-table', [
+    {k:'created_at', t:'備份時間'}, {k:'note', t:'類型'}, {k:'size', t:'大小', v:r=>r.size, x:r=>kb(r.size), h:r=>kb(r.size)},
+    {k:'summary', t:'內容'}, {k:'keep', t:'保留', v:r=>(r.created_at||'').slice(8,10)==='01' ? '永久（每月 1 號）' : '', nf:1},
+    {k:'dl', t:'下載', nf:1, h:r=>`<a href="/api/admin/backups/${r.id}" download>下載</a>`},
+  ], d.rows, {rerender:renderBackups});
+}
+async function backupNow(){
+  try{ await send('/api/admin/backups', 'POST', {}); toast('已完成備份'); renderBackups(); }catch(e){ toast(e.message,1); }
 }
 async function renderConfig(){
   const c = await api('/api/admin/config'), s = c.smtp;

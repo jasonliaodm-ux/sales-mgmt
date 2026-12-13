@@ -20,6 +20,8 @@ services:
         value: "1"
       - key: DEMO_DATA
         value: "1"
+      - key: CRON_SECRET
+        generateValue: true
       - key: DATABASE_URL
         sync: false
       - key: INITIAL_ADMIN_EMAIL

@@ -1,6 +1,6 @@
 # 交接：業績管理系統
 
-> 對應系統版本：v0.65（測試版）｜更新日期：2026-12-13
+> 對應系統版本：v0.66（測試版）｜更新日期：2026-12-13
 
 ## 位置
 - 本機：`D:\Claude\AI系統開發\業績及營收管理系統\業績管理系統程式`
@@ -15,7 +15,8 @@
 - 自動測試 330 項全數通過；已在正式資料庫複本演練升級（筆數不變、integrity_check ok）。
 
 ## 待使用者處理
-- 雲端測試環境：註冊 Neon 與 Render，依 `雲端部署說明.md` 建立並填入 `DATABASE_URL`、`INITIAL_ADMIN_EMAIL`、`INITIAL_ADMIN_PASSWORD`。
+- 雲端測試環境：註冊 Neon 與**另一個** Render 帳號（名片系統的帳號時數已滿），依 `雲端部署說明.md` 建立並填入 `DATABASE_URL`、`INITIAL_ADMIN_EMAIL`、`INITIAL_ADMIN_PASSWORD`；再到 cron-job.org 設定 ping／backup／purge 三個排程（標頭 `X-Cron-Secret`）。
+- 每月確認一次 Render 免費時數與 Neon「Usage」的 CU-hours。
 - 《專案人力與期程分析表 v4》資料先不匯入，待確認事項處理後再決定。
 - 升級後除系統管理者外的帳號都是「檢視者」；原本有編輯權限的帳號（陳彥男、陳文豪、嚴嘉鑫）請改為「編輯者」或自訂角色。
 - 更新程式後請重新啟動系統（server.py 有變更），瀏覽器按 Ctrl＋F5。

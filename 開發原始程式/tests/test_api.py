@@ -108,7 +108,7 @@ def db_exec(log, sql, params=()):
 def main():
     tmp = tempfile.mkdtemp(prefix="sales_test_")
     log = os.path.join(tmp, "server.log")
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", CRON_SECRET="test-cron-secret")
     if TEST_PG_URL:
         import psycopg
         with psycopg.connect(TEST_PG_URL, autocommit=True) as cn:
@@ -1031,6 +1031,69 @@ def run(log):
     run_v058(log)
     run_v063(log)
     run_v064(log)
+    run_v066(log)
+
+
+def run_v066(log):
+    """v0.66：排程端點（X-Cron-Secret）、資料備份（存資料庫、下載、保留規則、還原）"""
+    import gzip as _gz
+    import subprocess as _sp
+    A = ADMIN_OP[0]
+
+    def task(name, secret):
+        req = urllib.request.Request(B + "/tasks/" + name, method="GET", headers={"X-Cron-Secret": secret} if secret else {})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            return e.code, {}
+    check("排程：沒有密鑰 → 403", task("ping", "")[0] == 403 and task("ping", "wrong")[0] == 403)
+    s, r = task("ping", "test-cron-secret")
+    check("排程：ping 正確密鑰 → 200（不連資料庫）", s == 200 and r.get("ok") and r.get("version") == server.APP_VERSION, r)
+    n0 = len(call(A, "GET", "/api/admin/backups")[1]["rows"])
+    s, r = task("backup", "test-cron-secret")
+    rows_ = []
+    for _ in range(40):
+        rows_ = call(A, "GET", "/api/admin/backups")[1]["rows"]
+        if len(rows_) > n0:
+            break
+        time.sleep(0.25)
+    check("排程：每日備份在背景執行並存入資料庫", s == 200 and r.get("started") == "backup" and len(rows_) == n0 + 1
+          and rows_[0]["note"] == "每日備份" and "訂單" in rows_[0]["summary"], rows_[:1])
+    check("排程：每日清除 → 200", task("purge", "test-cron-secret")[0] == 200)
+    check("排程：未知名稱 → 404", task("nothing", "test-cron-secret")[0] == 404)
+    s, r = call(A, "POST", "/api/admin/backups", {})
+    check("資料備份：手動備份", s == 200 and r.get("id"), r)
+    rid = [x for x in call(A, "GET", "/api/admin/roles")[1]["roles"] if x["name"] == "編輯者"][0]["id"]
+    call(A, "POST", "/api/admin/users", {"email": "bk@corp.com.tw", "name": "備份測試", "password": "Init1234", "must_change": False, "role_id": rid})
+    E = client(); call(E, "POST", "/api/auth/login", {"email": "bk@corp.com.tw", "password": "Init1234"})
+    check("資料備份：非系統管理者不能查看或下載", call(E, "GET", "/api/admin/backups")[0] == 403
+          and call(E, "POST", "/api/admin/backups", {})[0] == 403)
+    s_dl, blob = call(A, "GET", "/api/admin/backups/%d" % r["id"])
+    data = json.loads(_gz.decompress(blob).decode("utf-8"))
+    n_orders = len(call(A, "GET", "/api/orders")[1])
+    check("資料備份：下載內容含全部資料表與訂單筆數", len(data["tables"]["orders"]["rows"]) == n_orders and "users" in data["tables"]
+          and "db_backups" not in data["tables"], (len(data["tables"]["orders"]["rows"]), n_orders))
+    ids = server.backup_prune_ids([(i, "2026-%02d-%02d 03:10:00" % (1 + i // 28, 1 + i % 28)) for i in range(60)], keep=30)
+    check("資料備份：保留最新 30 份、每月 1 號永久保留", set(ids) == set(range(30)) - {0, 28}, ids)
+    # 還原：把備份還原到一個新的 SQLite 資料庫（跨資料庫也可）
+    path = os.path.join(os.path.dirname(log), "bk.json.gz")
+    with open(path, "wb") as fh:
+        fh.write(blob)
+    tmp3 = tempfile.mkdtemp(prefix="sales_restore_")
+    env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"}
+    env.update(PYTHONIOENCODING="utf-8")
+    out = _sp.run([sys.executable, "-B", os.path.join(ROOT, "server.py"), "--data", tmp3, "--restore", path],
+                  env=env, capture_output=True, text=True, timeout=120)
+    import sqlite3 as _sq
+    cx = _sq.connect(os.path.join(tmp3, "sales.db"))
+    got = cx.execute("SELECT COUNT(*) FROM orders").fetchone()[0], cx.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    cx.close()
+    check("資料備份：還原到新的資料庫，筆數相同", out.returncode == 0 and got[0] == n_orders and got[1] == len(data["tables"]["users"]["rows"]),
+          (out.stdout[-300:], out.stderr[-300:], got))
+    out2 = _sp.run([sys.executable, "-B", os.path.join(ROOT, "server.py"), "--data", tmp3, "--restore", path],
+                   env=env, capture_output=True, text=True, timeout=120)
+    check("資料備份：已有資料時未加 --force 不覆蓋", out2.returncode != 0 and "--force" in (out2.stderr + out2.stdout))
 
 
 def run_v064(log):
