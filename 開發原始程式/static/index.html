@@ -664,7 +664,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
   <div class="card" style="margin-top:12px">
     <div class="bar" style="margin-bottom:8px"><h3 style="margin:0">下拉選單項目（每行一項）</h3><span class="sp"></span><button class="pri" data-perm="settings.edit" onclick="saveOptions()">儲存選單</button></div>
     <div class="opts" id="s-opts"></div>
-    <div class="note">「洽談進度／成案機率」改由「管理後台 → 成案機率等級」設定。「訂單類型」「應用領域」「人員角色」由系統管理者於「管理後台 → 選單管理」維護；業務／負責人請至「管理後台 → 人員管理」。</div>
+    <div class="note">「洽談進度／成案機率」改由「管理後台 → 成案機率等級」設定。「訂單類型」「應用領域」由系統管理者於「管理後台 → 選單管理」維護；業務／負責人請至「管理後台 → 人員管理」。</div>
   </div>
 </section>
 
@@ -809,10 +809,9 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
     <div class="bar">
       <input id="st-q" placeholder="搜尋姓名／部門／職稱／Email／電話" style="width:250px">
       <select id="st-dept"><option value="">全部部門</option></select>
-      <select id="st-role"><option value="">全部角色</option></select>
       <select id="st-status"><option value="">全部狀態</option><option value="active" selected>在職</option><option value="left">離職</option></select>
       <span class="sp"></span>
-      <button data-perm="adm_staff.edit" onclick="importFile('staff')" title="欄位：姓名、英文姓名、部門、職稱、直屬主管、角色、公司信箱、電話、分機、手機、狀態、備註">匯入 Excel／CSV</button><button data-perm="adm_staff.edit" onclick="tplMenu('staff')" title="下載人員匯入範本（Excel 或 CSV）與欄位說明">下載範本 ▾</button>
+      <button data-perm="adm_staff.edit" onclick="importFile('staff')" title="欄位：姓名、英文姓名、部門、職稱、直屬主管、公司信箱、電話、分機、手機、狀態、備註">匯入 Excel／CSV</button><button data-perm="adm_staff.edit" onclick="tplMenu('staff')" title="下載人員匯入範本（Excel 或 CSV）與欄位說明">下載範本 ▾</button>
       <button class="pri" data-perm="adm_staff.edit" onclick="editStaff()">＋ 新增人員</button>
       <button onclick="colSettings('st-table')">欄位</button>
       <button onclick="exportGrid('st-table','人員資料','admin')">匯出 ▾</button>
@@ -1222,7 +1221,7 @@ function xlsxMenus(id, cols){
   };
   if(['a-table','l-table','dr-table'].includes(id)) L.status = ()=>['進行中','未成案'];
   if(id==='a-table') L.affiliate = ()=>['是','否'];
-  if(id==='st-table'){ L.status = ()=>['在職','離職']; L.manager = staff; L.roles = ()=>O.staff_role;
+  if(id==='st-table'){ L.status = ()=>['在職','離職']; L.manager = staff;
     L.dept = ()=>uniq((S.staffAdm&&S.staffAdm.rows||[]).map(p=>p.dept)).sort(); }
   if(id==='u-table'){ L.status = ()=>Object.values(STATUS).map(x=>x[0]); L.role = ()=>['管理者','一般使用者']; }
   if(id==='g-events') L.category = ()=>Object.keys(CAT_CLS);
@@ -2611,7 +2610,7 @@ function editOrder(id, preset, fromOpp){
     fld('立案日期', inp('open_date', o.open_date, 'date'), 0, 1) +
     fld('專案編號', inp('project_no', o.project_no, 'text', 'placeholder="例：E2601001"'), 0, 1) +
     fld('客戶名稱', inp('customer', o.customer)) +
-    fld('業務', staffSelect('sales', o.sales, SALES_ROLES)) +
+    fld('業務', staffSelect('sales', o.sales)) +
     fld('專案名稱', inp('project_name', o.project_name), 1) +
     fld('總金額（未稅）', inp('amount', o.amount, 'number', 'step="1" min="0"')) +
     fld('備註', inp('note', o.note)) +
@@ -2755,7 +2754,7 @@ function editOpp(id){
     fld('訂單類型', sel('order_type', S.options.order_type, o.order_type)) +
     domFields(o) +
     fld('案件類型（依應用領域）', `<select name="case_type">${caseTypeOpts(o.domain, o.case_type)}</select>`) +
-    fld('負責人', staffSelect('owner', o.owner, SALES_ROLES)) +
+    fld('負責人', staffSelect('owner', o.owner)) +
     fld('客戶', inp('customer', o.customer)) +
     fld('案場位置', sel('site_location', S.options.site_location, o.site_location)) +
     fld('是否與關係企業有關', `<select name="affiliate"><option value="0" ${!o.affiliate?'selected':''}>否</option><option value="1" ${o.affiliate?'selected':''}>是</option></select>`) +
@@ -2896,7 +2895,7 @@ const BATCH = {
 };
 const BCLR = '<option value="">（清空）</option>';
 const bOpts = (L, clr=true) => (clr?BCLR:'') + (L||[]).map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
-const bStaff = k => staffSelect('__x', '', SALES_ROLES).replace('name="__x"', `data-bv="${k}"`).replace('<option value="">— 請選擇 —</option>', BCLR);
+const bStaff = k => staffSelect('__x', '').replace('name="__x"', `data-bv="${k}"`).replace('<option value="">— 請選擇 —</option>', BCLR);
 const BF = {
   order_type: {t:'訂單類型', h:()=>`<select data-bv="order_type">${bOpts(S.options.order_type)}</select>`},
   dom: {t:'應用領域／第2階', h:()=>`<select data-bv="domain" onchange="bDomChg()">${bOpts(domEditList(), false)}</select><select data-bv="sub_domain"></select>`},
@@ -4021,35 +4020,31 @@ async function trashPurge(id){
 }
 
 // ======================================================= 管理後台：人員管理
-const staffLabel = p => { const r = (p.roles||[]).length ? p.roles.join('、') : (p.title||''); return p.name_zh + (p.name_en ? ` ${p.name_en}` : '') + (r||p.dept ? `（${[r, p.dept].filter(Boolean).join('｜')}）` : '') + (p.status==='left'?'［離職］':''); };
-// 人員下拉選單：在職人員，指定角色優先；目前值若為離職或未列入人員仍保留顯示
-function staffSelect(name, value, prefer){
+const staffLabel = p => { const r = p.title||''; return p.name_zh + (p.name_en ? ` ${p.name_en}` : '') + (r||p.dept ? `（${[r, p.dept].filter(Boolean).join('｜')}）` : '') + (p.status==='left'?'［離職］':''); };
+// 人員下拉選單：在職人員（每個人都可擔任任何角色，不再依人員角色分組）；目前值若為離職或未列入人員仍保留顯示
+function staffSelect(name, value){
   const act = (S.staff||[]).filter(p=>p.status!=='left');
-  const pri = act.filter(p=>(p.roles||[]).some(r=>(prefer||[]).includes(r))), rest = act.filter(p=>!pri.includes(p));
+  const pri = [], rest = act;
   const opt = p => `<option value="${esc(p.name_zh)}" ${p.name_zh===value?'selected':''}>${esc(staffLabel(p))}</option>`;
   const cur = value && !act.some(p=>p.name_zh===value) ? (S.staff||[]).find(p=>p.name_zh===value) : null;
   return `<select name="${name}"><option value="">— 請選擇 —</option>` +
     (cur||value&&!act.some(p=>p.name_zh===value) ? `<option value="${esc(value)}" selected>${esc(cur?staffLabel(cur):value+'（未列入人員資料）')}</option>` : '') +
-    (pri.length ? `<optgroup label="${(prefer||[]).join('／')}">${pri.map(opt).join('')}</optgroup>` : '') +
-    (rest.length ? `<optgroup label="${pri.length?'其他人員':'人員'}">${rest.map(opt).join('')}</optgroup>` : '') + '</select>' +
+    rest.map(opt).join('') + '</select>' +
     (act.length ? '' : `<div class="note" style="margin-top:4px">尚無人員資料，請管理者至「管理後台 → 人員管理」新增。</div>`);
 }
 async function renderStaff(){
   try{ S.staffAdm = await api('/api/admin/staff'); }catch(e){ return toast(e.message,1); }
-  const rs = $('st-role'), cur = rs.value;
-  rs.innerHTML = '<option value="">全部角色</option><option value="__none">（未設定角色）</option>' + (S.options.staff_role||[]).map(r=>`<option>${esc(r)}</option>`).join(''); rs.value = cur;
   const ds = $('st-dept'), cd = ds.value, depts = [...new Set(S.staffAdm.rows.map(p=>p.dept).filter(Boolean))];
   ds.innerHTML = '<option value="">全部部門</option>' + depts.map(d=>`<option>${esc(d)}</option>`).join(''); ds.value = cd;
   drawStaff();
 }
 function drawStaff(){
-  const q=$('st-q').value.trim().toLowerCase(), role=$('st-role').value, st=$('st-status').value, dp=$('st-dept').value, A=S.staffAdm;
-  const list = A.rows.filter(p=>(!role||(role==='__none'?!p.roles.length:p.roles.includes(role))) && (!st||p.status===st) && (!dp||p.dept===dp) &&
+  const q=$('st-q').value.trim().toLowerCase(), st=$('st-status').value, dp=$('st-dept').value, A=S.staffAdm;
+  const list = A.rows.filter(p=>(!st||p.status===st) && (!dp||p.dept===dp) &&
     (!q || [p.name_zh,p.name_en,p.dept,p.title,p.manager,p.email,p.phone,p.mobile,p.note].some(v=>(v||'').toLowerCase().includes(q))));
   grid('st-table', [
     {k:'name_zh', t:'中文姓名', h:p=>`<b>${esc(p.name_zh)}</b>`}, {k:'name_en', t:'英文姓名'}, {k:'dept', t:'所屬部門'},
     {k:'title', t:'職稱'}, {k:'manager', t:'直屬主管'},
-    {k:'roles', t:'角色', v:p=>p.roles.join('、'), h:p=>p.roles.map(r=>`<span class="tag" style="margin-right:3px">${esc(r)}</span>`).join('')},
     {k:'email', t:'Email'}, {k:'phone', t:'電話／分機'}, {k:'mobile', t:'手機'},
     {k:'status', t:'狀態', v:p=>p.status==='left'?'離職':'在職', h:p=>p.status==='left'?'<span class="tag gray">離職</span>':'<span class="tag ok">在職</span>'},
     ...A.tables.map(t=>({k:'u_'+t, t, type:'int', v:p=>p.usage[t]||0, foot:'sum'})),
@@ -4058,9 +4053,9 @@ function drawStaff(){
   $('st-others').innerHTML = A.others.length ? `<b>訂單／案源中使用、但未列入人員資料的姓名</b>：` +
     A.others.map((o,j)=>`<span class="tag gray" style="margin:2px">${esc(o.value)}（${Object.values(o.usage).reduce((a,b)=>a+b,0)} 筆）<a href="javascript:void 0" onclick="editStaff(null, S.staffAdm.others[${j}].value)" style="margin-left:6px">新增為人員</a></span>`).join('') : '';
 }
-['st-q','st-role','st-status','st-dept'].forEach(id=>$(id).oninput=drawStaff);
+['st-q','st-status','st-dept'].forEach(id=>$(id).oninput=drawStaff);
 function editStaff(id, presetName){
-  const p = id ? S.staffAdm.rows.find(x=>x.id===id) : {name_zh:presetName||'', roles:[], status:'active'};
+  const p = id ? S.staffAdm.rows.find(x=>x.id===id) : {name_zh:presetName||'', status:'active'};
   if(id) track('檢視明細', '人員管理', p.name_zh);
   const used = id ? Object.values(p.usage).reduce((a,b)=>a+b,0) : 0;
   const depts = [...new Set(S.staffAdm.rows.map(x=>x.dept).filter(Boolean))];
@@ -4070,8 +4065,6 @@ function editStaff(id, presetName){
     fld('職稱', inp('title', p.title)) +
     fld('直屬主管', inp('manager', p.manager, 'text', 'list="dl-mgr"') + dl('dl-mgr', S.staffAdm.rows.filter(x=>x.status!=='left' && x.name_zh!==p.name_zh).map(x=>x.name_zh))) +
     fld('狀態', `<select name="status"><option value="active" ${p.status!=='left'?'selected':''}>在職</option><option value="left" ${p.status==='left'?'selected':''}>離職（不再出現在下拉選單）</option></select>`) +
-    `<div class="f full"><label>人員角色（可複選；清單於「選單管理 → 人員角色」維護，與登入帳號的角色無關）</label><div id="role-box" style="display:flex;gap:18px;flex-wrap:wrap;font-size:14px;padding:4px 0">` +
-      (S.options.staff_role||[]).map(r=>`<label style="display:flex;gap:6px;align-items:center;color:var(--ink)"><input type="checkbox" data-role="${esc(r)}" ${p.roles.includes(r)?'checked':''} style="width:16px;height:16px">${esc(r)}</label>`).join('') + '</div></div>' +
     fld('Email', inp('email', p.email, 'email')) + fld('電話／分機', inp('phone', p.phone, 'text', 'placeholder="例：02-7713-4828 #105"')) +
     fld('手機', inp('mobile', p.mobile)) + fld('備註', inp('note', p.note)) +
     (used ? `<div class="f full"><label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" name="cascade" checked style="width:16px;height:16px">
@@ -4081,7 +4074,7 @@ function editStaff(id, presetName){
   lockForm(!can('adm_staff','edit'), false);
 }
 async function saveStaff(id){
-  const d = formData(); d.roles = [...$('role-box').querySelectorAll('input:checked')].map(x=>x.dataset.role);
+  const d = formData();
   if(!d.name_zh.trim()) return toast('請填寫中文姓名',1);
   try{
     const r = id ? await send('/api/admin/staff/'+id,'PUT',d) : await send('/api/admin/staff','POST',d);
@@ -4096,8 +4089,7 @@ async function delStaff(id){
 }
 
 // ======================================================= 管理後台：選單管理
-const SALES_ROLES = ['業務','售前業務'];
-const OPT_CATS = ['order_type','case_status','site_location','staff_role','pm_type','pm_status','pm_role','pm_check_status'];
+const OPT_CATS = ['order_type','case_status','site_location','pm_type','pm_status','pm_role','pm_check_status'];
 // ---------- 拖拉排序（選單管理、案件類型）：列需有 data-di＝索引；放在目標列上半部＝之前、下半部＝之後
 // ---------- 拖拉時自動捲動：游標靠近捲動區（對話視窗、表格區或整個網頁）上下邊緣時自動往上／往下捲，越靠近越快；
 // 游標移出視窗外時持續捲動，放開或取消拖拉即停止。所有拖拉排序（選單管理、年度設定、欄位設定）共用

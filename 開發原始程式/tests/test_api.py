@@ -821,17 +821,15 @@ def run(log):
     check("第1階改名，第2階與目標跟著移動", opt["sub_domain"].get("能源") == ["工程專案", "軟體專案"] and all(t["domain"] == "能源" for t in dt))
     call(A, "PUT", "/api/admin/options/domain", {"old": "能源", "value": "智慧能源", "cascade": True})
     # ---------- 人員管理
-    s, r = call(A, "GET", "/api/admin/options/staff_role")
-    check("預設人員角色", [x["value"] for x in r["items"]] == ["業務", "售前業務", "PDM", "PJM", "PE", "助理"])
+    check("人員角色選單已移除（v0.60）", call(A, "GET", "/api/admin/options/staff_role")[0] == 404)
     s, r = call(A, "POST", "/api/admin/staff", {"name_zh": "王小明", "name_en": "Ming Wang", "dept": "業務部", "roles": ["業務", "PJM"],
                                                  "email": "ming@corp.com.tw", "phone": "#123"})
     check("新增人員", s == 200)
     pid = r["id"]
     check("中文姓名不可重複", call(A, "POST", "/api/admin/staff", {"name_zh": "王小明"})[0] == 400)
-    check("角色須在選單中", call(A, "POST", "/api/admin/staff", {"name_zh": "甲", "roles": ["總經理"]})[0] == 400)
     check("一般使用者不可管理人員", call(Bc, "POST", "/api/admin/staff", {"name_zh": "乙"})[0] == 403)
     s, r = call(Bc, "GET", "/api/staff")
-    check("所有登入者可取得人員清單（下拉選單用）", s == 200 and r[0]["name_zh"] == "王小明" and r[0]["roles"] == ["業務", "PJM"])
+    check("所有登入者可取得人員清單（下拉選單用）", s == 200 and r[0]["name_zh"] == "王小明" and "roles" not in r[0])
     call(A, "POST", "/api/orders", {"project_no": "S0001", "open_date": "2026-05-01", "amount": 100, "sales": "王小明"})
     call(A, "POST", "/api/opportunities", {"customer": "丁", "owner": "王小明"})
     s, r = call(A, "GET", "/api/admin/staff")
@@ -850,7 +848,7 @@ def run(log):
     staff_x = server.build_xlsx("s", [{"t": h} for h in ["中文姓名", "英文姓名", "所屬部門", "角色", "狀態"]],
                                 [["陳美玲", "Mei Chen", "專案部", "PDM、PE", "在職"], ["林志強", "", "業務部", "總經理", ""]])
     s, r = call(A, "POST", "/api/admin/staff/import", raw=staff_x)
-    check("匯入人員（角色不在選單者略過）", r["imported"] == 1 and r["skipped"] == 1)
+    check("匯入人員（「角色」欄忽略）", r["imported"] == 2 and r["skipped"] == 0, r)
     hr_x = server.build_xlsx("s", [{"t": h} for h in ["職稱", "部門", "姓名", "直屬主管", "英文名稱", "電話", "分機", "手機", "公司信箱", "角色"]],
                              [["經理", "業務部", "周大同", "陳美玲", "Ａlan", "02-7713-4828", 105, "0912-000-000", "Tung@Corp.com.tw", "業務"]])
     r = call(A, "POST", "/api/admin/staff/import", raw=hr_x)[1]
@@ -859,12 +857,8 @@ def run(log):
           zhou[0]["manager"] == "陳美玲" and zhou[0]["phone"] == "02-7713-4828 #105" and zhou[0]["mobile"] == "0912-000-000" and
           zhou[0]["name_en"] == "Alan" and zhou[0]["email"] == "tung@corp.com.tw")
     call(A, "DELETE", "/api/admin/staff/%d" % zhou[0]["id"], {})
-    call(A, "PUT", "/api/admin/options/staff_role", {"old": "PE", "value": "產品工程師", "cascade": True})
     mei = [x for x in call(A, "GET", "/api/staff")[1] if x["name_zh"] == "陳美玲"][0]
-    check("角色改名同步更新人員", mei["roles"] == ["PDM", "產品工程師"])
-    call(A, "DELETE", "/api/admin/options/staff_role", {"value": "PDM", "replace": ""})
-    mei = [x for x in call(A, "GET", "/api/staff")[1] if x["name_zh"] == "陳美玲"][0]
-    check("刪除角色時自人員移除", mei["roles"] == ["產品工程師"])
+    call(A, "DELETE", "/api/admin/staff/%d" % [x for x in call(A, "GET", "/api/staff")[1] if x["name_zh"] == "林志強"][0]["id"], {})
     check("刪除未使用的人員", call(A, "DELETE", "/api/admin/staff/%d" % mei["id"], {})[0] == 200)
 
     acts = {(x["category"], x["action"]) for x in call(A, "GET", "/api/logs/events")[1]["rows"]}

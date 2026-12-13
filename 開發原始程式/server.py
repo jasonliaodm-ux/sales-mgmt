@@ -34,7 +34,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.59"
+APP_VERSION = "v0.60"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -53,7 +53,6 @@ DEFAULT_OPTIONS = {
     "lead_unit": ["遠傳", "思納捷"],
     "affiliate": [],
     "sales": [],
-    "staff_role": ["業務", "售前業務", "PDM", "PJM", "PE", "助理"],
     "case_status": ["新案源", "持續追蹤", "等待客戶回覆", "暫緩"],
     "pm_role": ["業務（Sales）", "售前（Pre-sales）", "產品經理（PDM）", "專案經理（PJM）", "專案執行", "RD PM", "RD", "維運（PE）", "專案助理"],
     "pm_type": ["建置專案", "維運專案", "售前", "產品開發", "內部/行政"],
@@ -416,7 +415,6 @@ ADMIN_ACTS = {"新增人員", "修改人員", "刪除人員", "設定帳號", "�
 # 由管理後台「選單管理」維護的選單：類別 → (名稱, 使用此欄位的資料表欄位)
 ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已簽約訂單"), ("opportunities", "order_type", "機會案源")]),
                  "domain": ("應用領域", [("orders", "domain", "已簽約訂單"), ("opportunities", "domain", "機會案源")]),
-                 "staff_role": ("人員角色", [("staff", "roles", "人員")]),
                  "case_status": ("案件狀態", [("opportunities", "case_status", "機會案源")]),
                  "site_location": ("案場位置", [("opportunities", "site_location", "機會案源")]),
                  "pm_role": ("專案角色", [("pm_members", "role", "專案成員"), ("pm_checks", "role", "專案查核點"), ("pm_tpl_checks", "role", "範本查核點")]),
@@ -1452,7 +1450,6 @@ TEMPLATES = {
         ("所屬部門", "", "", "業務處"),
         ("職稱", "", "", "經理"),
         ("直屬主管", "", "", ""),
-        ("角色", "", "多個角色以「、」或「,」分隔；需為選單管理中的人員角色", "業務"),
         ("公司信箱", "", "", "ming@example.com"),
         ("電話", "", "", ""),
         ("手機", "", "", ""),
@@ -1489,7 +1486,7 @@ def menu_lists(c):
         "案件類型": {"dep": "應用領域", "map": case_type_tree(c)},
         "案場位置": opt.get("site_location"), "主標單位": opt.get("lead_unit"),
         "轉訂單": ["未轉訂單", CONV_DONE], "是否為關係企業": ["是", "否"],
-        "角色": opt.get("staff_role"), "狀態": ["在職", "離職"],
+        "狀態": ["在職", "離職"],
         "所屬部門": [r[0] for r in c.execute("SELECT DISTINCT dept FROM staff WHERE COALESCE(dept,'')<>'' ORDER BY dept")],
         "專案編號": [r[0] for r in c.execute("SELECT DISTINCT project_no FROM orders WHERE COALESCE(project_no,'')<>'' ORDER BY open_date DESC LIMIT 3000")],
         "月份": list(range(1, 13)) + ["全年"],
@@ -2033,17 +2030,18 @@ OPP_MAP = {**SUB_HEADS, "訂單類型": "order_type", "應用領域": "domain", 
            "關係企業名稱": "affiliate_name", "案源狀態": "status", "狀態": "status", "案件狀態": "case_status",
            "案件類型": "case_type", "案場位置": "site_location", "案場縣市": "site_location", "縣市": "site_location",
            "轉訂單": "conv_status", "是否已轉訂單": "conv_status"}
-STAFF_FIELDS = ["name_zh", "name_en", "dept", "title", "manager", "roles", "email", "phone", "mobile", "status", "note"]
+# v0.60 起人員不再設定角色（每個人都可擔任任何角色，實際角色在專案管理的專案成員設定）；staff.roles 欄位保留舊資料、不再讀寫
+STAFF_FIELDS = ["name_zh", "name_en", "dept", "title", "manager", "email", "phone", "mobile", "status", "note"]
 STAFF_MAP = {"中文姓名": "name_zh", "姓名": "name_zh", "英文姓名": "name_en", "英文名": "name_en", "英文名稱": "name_en",
-             "所屬部門": "dept", "部門": "dept", "職稱": "title", "直屬主管": "manager", "主管": "manager", "角色": "roles",
+             "所屬部門": "dept", "部門": "dept", "職稱": "title", "直屬主管": "manager", "主管": "manager",
              "Email": "email", "email": "email", "電子郵件": "email", "公司信箱": "email", "電話": "phone", "電話／分機": "phone",
              "分機": "ext", "手機": "mobile", "狀態": "status", "備註": "note"}
 STAFF_USES = [("orders", "sales", "已簽約訂單（業務）"), ("opportunities", "owner", "機會案源（負責人）")]
 
 
 def staff_text(o):
-    return "英文姓名：%s；部門：%s；職稱：%s；直屬主管：%s；角色：%s；狀態：%s" % (
-        o["name_en"] or "—", o["dept"] or "—", o["title"] or "—", o["manager"] or "—", "、".join(json.loads(o["roles"])) or "—",
+    return "英文姓名：%s；部門：%s；職稱：%s；直屬主管：%s；狀態：%s" % (
+        o["name_en"] or "—", o["dept"] or "—", o["title"] or "—", o["manager"] or "—",
         "離職" if o["status"] == "left" else "在職")
 
 
@@ -2060,14 +2058,6 @@ def clean_staff(c, d):
         o["phone"] = "%s #%s" % (o["phone"], ext) if o["phone"] else "#" + ext
     if not o["name_zh"] or len(o["name_zh"]) > 30:
         raise ApiError("中文姓名必填，且不超過 30 字")
-    roles = o["roles"]
-    if isinstance(roles, str):
-        roles = [x for x in re.split(r"[、,，/／;；\s]+", roles) if x]
-    allowed = [r["value"] for r in c.execute("SELECT value FROM options WHERE category='staff_role' ORDER BY sort")]
-    bad = [x for x in roles or [] if x not in allowed]
-    if bad:
-        raise ApiError("角色「%s」不在人員角色選單中" % "、".join(bad))
-    o["roles"] = json.dumps([x for x in allowed if x in (roles or [])], ensure_ascii=False)
     st = (o["status"] or "active")
     o["status"] = "left" if st in ("left", "離職", "停用") else "active"
     if o["email"] and not EMAIL_RE.match(o["email"]):
@@ -4045,7 +4035,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 out = rows(c.execute("SELECT * FROM staff ORDER BY status, dept, name_zh"))
                 for r in out:
-                    r["roles"] = json.loads(r["roles"] or "[]")
+                    r.pop("roles", None)
                     r["usage"] = opt_usage(c, STAFF_USES, r["name_zh"])
                 names = {r["name_zh"] for r in out}
                 others = [{"value": v, "usage": opt_usage(c, STAFF_USES, v)} for v in sorted(opt_distinct(c, STAFF_USES) - names)]
@@ -5007,9 +4997,7 @@ class Handler(BaseHTTPRequestHandler):
                 "options": self.options(c)})
 
         if res == "staff" and method == "GET":
-            out = rows(c.execute("SELECT id, name_zh, name_en, dept, title, roles, status FROM staff ORDER BY dept, name_zh"))
-            for r in out:
-                r["roles"] = json.loads(r["roles"] or "[]")
+            out = rows(c.execute("SELECT id, name_zh, name_en, dept, title, status FROM staff ORDER BY dept, name_zh"))
             return self.send_json(out)
 
         if res == "order-list" and method == "GET":
