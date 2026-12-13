@@ -251,6 +251,31 @@ a.cv-chip{cursor:pointer;font-size:13px}a.cv-chip.on{outline:2px solid var(--pri
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:14px}
 .tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:8px 16px}
 .tabs button.on{border-bottom-color:var(--pri);color:var(--pri);font-weight:600}
+.sys-sw{display:flex;background:rgba(255,255,255,.1);border-radius:8px;padding:3px;gap:2px;flex:none}
+.sys-sw button{background:transparent;border:0;color:#c9d4e6;padding:5px 12px;border-radius:6px;cursor:pointer;font-size:13.5px;white-space:nowrap}
+.sys-sw button.on{background:#fff;color:#14233d;font-weight:600}
+.pmbar{display:inline-block;width:70px;height:7px;background:#e7ebf2;border-radius:4px;vertical-align:middle;overflow:hidden}.pmbar i{display:block;height:100%;background:#3c8c5a}
+.pmsteps{display:flex;gap:6px;margin:6px 0 12px;overflow-x:auto}
+.pmsteps .st{flex:1;min-width:120px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fff;display:flex;flex-direction:column;gap:2px;position:relative}
+.pmsteps .st span{font-size:12px;color:var(--muted)}.pmsteps .st em{position:absolute;right:8px;top:8px;font-style:normal;font-size:12px;color:var(--muted)}
+.pmsteps .st.done{background:#eef7f1;border-color:#b8dcc4}.pmsteps .st.cur{background:#eaf2ff;border-color:#5d9bff;box-shadow:0 0 0 2px #dbe8ff}
+.pmsteps .st[onclick]{cursor:pointer}
+table.kv th,table.kv td{padding:6px 10px;border-bottom:1px solid var(--line)}
+.seg{display:flex;gap:16px;flex-wrap:wrap}.seg label{display:flex;gap:4px;align-items:center;font-weight:400}
+label.ck{font-weight:400;display:inline-flex;gap:6px;align-items:center}
+.danger-link{color:#c0392b}
+.gantt{border:1px solid var(--line);border-radius:8px;background:#fff;overflow:hidden}
+.gantt .gh,.gantt .gr{display:flex;border-bottom:1px solid var(--line)}
+.gantt .gl{width:300px;flex:none;padding:6px 10px;font-size:13px;border-right:1px solid var(--line);overflow:hidden}
+.gantt .gl .muted{font-size:12px}
+.gantt .gt{flex:1;position:relative;min-height:38px;background:repeating-linear-gradient(90deg,transparent 0,transparent calc(100%/var(--m,12) - 1px),#eef1f6 calc(100%/var(--m,12) - 1px),#eef1f6 calc(100%/var(--m,12)))}
+.gantt .gh .gt{display:flex;font-size:12px;color:var(--muted);background:#f7f8fb}.gantt .gh .gt span{text-align:center;padding:8px 0;border-right:1px solid #eef1f6}
+.gantt .gh .gl{background:#f7f8fb;font-weight:600}
+.gantt .gr{cursor:pointer}.gantt .gr:hover{background:#fafcff}
+.gantt i{position:absolute;height:8px;border-radius:4px}
+.gantt i.pj{top:6px;background:#d5dbe6}
+.gantt i.ph{top:18px;height:12px;background:#c9d7ee}.gantt i.ph.done{background:#7cc196}.gantt i.ph.cur{background:#3d7fe0}
+.gantt em{position:absolute;top:0;bottom:0;border-left:2px solid #e0533b;z-index:1}
 details.hist{border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:#fafbfd}
 details.hist summary{cursor:pointer;font-weight:600;font-size:13.5px}
 details.hist table{width:100%;margin-top:6px;font-size:12.5px}details.hist td,details.hist th{padding:4px 6px;vertical-align:top}
@@ -431,7 +456,8 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 
 <div id="app" class="hidden">
 <header>
-  <h1>業績管理系統<span class="ver" id="app-ver" title="系統版號"></span></h1>
+  <h1><span id="app-title">業績管理系統</span><span class="ver" id="app-ver" title="系統版號"></span></h1>
+  <div class="sys-sw hidden" id="sys-sw" title="切換系統"></div>
   <nav id="nav"></nav>
   <div class="me" id="me" onclick="this.classList.toggle('open')">
     <span id="me-name"></span> ▾
@@ -667,11 +693,77 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
   </div>
 </section>
 
+<section class="page" id="p-pm_dash">
+  <div class="bar"><h2>專案總覽</h2><label class="ck"><input type="checkbox" id="pmd-mine" onchange="renderPmDash()"> 只看我參與的專案</label><span class="sp"></span>
+    <button onclick="pmReload()">重新整理</button></div>
+  <div class="kpis" id="pmd-kpis"></div>
+  <div class="bar"><h3 id="pmd-title" style="margin:0"></h3><span class="sp"></span><button onclick="clearColFilters('pmd-table')">清除欄位篩選</button><button onclick="colSettings('pmd-table')">欄位</button></div>
+  <div class="tw"><table id="pmd-table"></table></div>
+  <div class="note">點上方卡片切換清單；點兩下查核點可開啟專案並更新狀態。暫停、已結案、取消的專案不列入提醒。查核點的預計完成日＝階段開始後 N 天（可在查核點手動修改）。</div>
+</section>
+
+<section class="page" id="p-pm_projects">
+  <div id="pmp-list">
+    <div class="bar">
+      <h2>專案</h2>
+      <input id="pmp-q" placeholder="搜尋案件ID／代號／名稱／客戶" style="width:240px">
+      <select id="pmp-status"></select><select id="pmp-type"></select>
+      <label class="ck"><input type="checkbox" id="pmp-mine"> 只看我參與的</label>
+      <span class="sp"></span>
+      <button class="pri" data-perm="pm_projects.create" onclick="pmEditProject(0)">＋ 新增專案</button>
+      <button onclick="clearColFilters('pmp-table')">清除欄位篩選</button><button onclick="colSettings('pmp-table')">欄位</button>
+      <button data-perm="pm_projects.export" onclick="exportGrid('pmp-table','專案清單','pm_projects')">匯出 ▾</button>
+    </div>
+    <div class="tw"><table id="pmp-table"></table></div>
+    <div class="note">點兩下專案開啟明細。可看到的專案：您有權查看的應用領域，以及您是成員的專案（依「人員管理」的 Email 或姓名對應登入帳號）。</div>
+  </div>
+  <div id="pmp-detail" class="hidden"></div>
+</section>
+
+<section class="page" id="p-pm_gantt">
+  <div class="bar">
+    <h2>專案期程</h2>
+    <input id="pmg-q" placeholder="搜尋專案" style="width:180px"><select id="pmg-status"></select><select id="pmg-type"></select>
+    <label class="ck"><input type="checkbox" id="pmg-mine"> 只看我參與的</label>
+    <span class="sp"></span>
+    <button onclick="pmgShift(-3)">‹ 前 3 個月</button><input type="month" id="pmg-from"><select id="pmg-n"><option value="6">6 個月</option><option value="12" selected>12 個月</option><option value="18">18 個月</option><option value="24">24 個月</option></select><button onclick="pmgShift(3)">後 3 個月 ›</button>
+  </div>
+  <div id="pmg-box"></div>
+  <div class="note">上方灰條＝專案期間（立案日期～預計結案，未填預計結案時用最後階段的預計結束）；下方色條＝各階段：綠色已完成、藍色目前階段、淺藍未開始（有實際日期時以實際日期顯示）；紅線＝今天。點兩下開啟專案。</div>
+</section>
+
+<section class="page" id="p-pm_load">
+  <div class="bar">
+    <h2>人員投入</h2>
+    <select id="pml-role"></select>
+    <label class="ck"><input type="checkbox" id="pml-cur"> 只計目前階段（全期成員一律計入）</label>
+    <label class="ck"><input type="checkbox" id="pml-all"> 含暫停、已結案、取消的專案</label>
+    <span class="sp"></span>
+    <button onclick="clearColFilters('pml-table')">清除欄位篩選</button><button onclick="colSettings('pml-table')">欄位</button>
+    <button data-perm="pm_load.export" onclick="exportGrid('pml-table','人員投入','pm_load')">匯出 ▾</button>
+  </div>
+  <div class="tw"><table id="pml-table"></table></div>
+  <div class="note">依各專案「成員」設定統計每位人員擔任主責、協同的次數（同一人在同一專案多個階段或角色會分別計算；「參與專案數」不重複）。點兩下人員可看參與明細。</div>
+</section>
+
+<section class="page" id="p-pm_templates">
+  <div id="pmt-list">
+    <div class="bar">
+      <h2>生命週期範本</h2><span class="sp"></span>
+      <button class="pri" data-perm="pm_templates.edit" onclick="pmTplOpen(0,1)">＋ 新增範本</button>
+      <button onclick="colSettings('pmt-table')">欄位</button>
+    </div>
+    <div class="tw"><table id="pmt-table"></table></div>
+    <div class="note">範本＝專案的階段與各階段的查核點。新增專案時可套用範本，或以其他專案作為範本；套用後專案擁有自己的一份，可再增刪，不受範本後續修改影響（可在專案按「同步範本變更」補上新增的項目）。專案明細也可「另存為範本」。</div>
+  </div>
+  <div id="pmt-edit" class="hidden"></div>
+</section>
+
 <section class="page" id="p-trash">
   <div class="bar">
     <h2>回收桶</h2>
     <input id="t-q" placeholder="搜尋內容／刪除者" style="width:220px">
-    <select id="t-kind"><option value="">全部類型</option><option value="orders">已簽約訂單</option><option value="payments">收款明細</option><option value="opportunities">機會案源</option><option value="opp_logs">處理進度紀錄</option></select>
+    <select id="t-kind"><option value="">全部類型</option><option value="orders">已簽約訂單</option><option value="payments">收款明細</option><option value="opportunities">機會案源</option><option value="opp_logs">處理進度紀錄</option><option value="pm_projects">專案</option></select>
     <span class="sp"></span>
     <button onclick="clearColFilters('t-table')">清除欄位篩選</button>
     <button onclick="colSettings('t-table')">欄位</button>
@@ -1322,7 +1414,9 @@ setInterval(()=>{ if(S.me && document.visibilityState==='visible') send('/api/tr
 document.addEventListener('visibilitychange', ()=>{ if(S.me && document.visibilityState==='visible') send('/api/track','POST',{}).catch(()=>{}); });
 
 // ======================================================= 啟動
-const PAGE_DEF = [['dashboard','簽約達成率看板'], ['revenue','營收達成率看板'], ['orders','已簽約訂單'], ['payments','收款明細'], ['opps','機會案源'], ['convert','資料轉換'], ['settings','目標與設定'], ['logs','使用紀錄'], ['trash','回收桶'], ['admin','管理後台']];
+const PAGE_DEF = [['dashboard','簽約達成率看板'], ['revenue','營收達成率看板'], ['orders','已簽約訂單'], ['payments','收款明細'], ['opps','機會案源'], ['convert','資料轉換'], ['settings','目標與設定'],
+  ['pm_dash','專案總覽'], ['pm_projects','專案'], ['pm_gantt','專案期程'], ['pm_load','人員投入'], ['pm_templates','生命週期範本'],
+  ['logs','使用紀錄'], ['trash','回收桶'], ['admin','管理後台']];
 const pageOK = p => p==='admin' ? admOK() : can(p);
 async function boot(){
   let st;
@@ -1343,7 +1437,8 @@ async function boot(){
 }
 function buildNav(){
   const pend = can('adm_users','edit') && S.users ? S.users.filter(u=>u.status==='pending' || u.reset_requested_at).length : 0;
-  $('nav').innerHTML = PAGE_DEF.filter(([p])=>pageOK(p)).map(([p,t])=>`<a href="#${p}" data-p="${p}">${t}${p==='admin'&&pend?`<span class="badge">${pend}</span>`:''}</a>`).join('');
+  sysUI();
+  $('nav').innerHTML = PAGE_DEF.filter(([p])=>pageOK(p) && (sysOf(p)===S.sys || sysOf(p)===null)).map(([p,t])=>`<a href="#${p}" data-p="${p}">${t}${p==='admin'&&pend?`<span class="badge">${pend}</span>`:''}</a>`).join('');
 }
 async function loadAll(){
   const jobs = {options: api('/api/options'), staff: api('/api/staff')};
@@ -1355,8 +1450,9 @@ async function loadAll(){
   if(can('settings')){ jobs.targets = api('/api/targets'); jobs.dtargets = api('/api/targets/domains'); }
   if(can('adm_users')) jobs.U = api('/api/admin/users');
   else if(can('adm_roles')) jobs.R = api('/api/admin/roles');
+  if(PM_PAGES.some(x=>can(x))) jobs._pm = pmLoad();
   const keys = Object.keys(jobs), vals = await Promise.all(Object.values(jobs));
-  keys.forEach((k,i)=>S[k]=vals[i]);
+  keys.forEach((k,i)=>{ if(k!=='_pm') S[k]=vals[i]; });
   if(jobs.D) S.Draw = S.D;          // 看板原始資料；S.D 為套用看板「應用領域」篩選後的資料
   if(S.U){ S.users = S.U.users; S.pages = S.U.pages; S.roles = S.U.roles; }
   else if(S.R){ S.users = []; S.pages = S.R.pages; S.roles = S.R.roles; }
@@ -1389,14 +1485,17 @@ function fillSelects(){
   opt('o-sales','全部業務',names(S.orders,'sales')); opt('a-owner','全部負責人',names(S.opps,'owner')); opt('l-owner','全部負責人',names(S.opps,'owner'));
   if($('p-month').options.length<2) $('p-month').innerHTML += [...Array(12)].map((_,i)=>`<option value="${String(i+1).padStart(2,'0')}">${i+1} 月</option>`).join('');
 }
-function page(){ const p=(location.hash||'').slice(1); if(pageOK(p)) return p; const f=PAGE_DEF.find(([x])=>pageOK(x)); return f?f[0]:null; }
+function page(){ const p=(location.hash||'').slice(1); if(pageOK(p)) return p;
+  const f = PAGE_DEF.find(([x])=>pageOK(x) && sysOf(x)===S.sys) || PAGE_DEF.find(([x])=>pageOK(x)); return f?f[0]:null; }
 function render(){
   const p = page();
+  if(p && sysOf(p) && sysOf(p)!==S.sys){ S.sys = sysOf(p); try{ localStorage.setItem('sys', S.sys); }catch(e){} buildNav(); }
   document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on', a.dataset.p===p));
   document.querySelectorAll('.page').forEach(s=>s.classList.toggle('on', s.id==='p-'+p));
   if(!p) return toast('您的帳號目前沒有任何頁面權限，請洽系統管理者',1);
   if(p!==S.lastPage){ S.lastPage=p; track('瀏覽頁面', (PAGE_DEF.find(x=>x[0]===p)||[])[1]); }
-  ({dashboard:renderDash, revenue:renderRev, orders:renderOrders, payments:renderPayments, opps:()=>{ renderOpps(); if(S.aview==='logs') renderOppLogTable(); }, settings:renderSettings, logs:renderLogs, convert:renderConvert, trash:renderTrash, admin:renderAdmin}[p])();
+  ({dashboard:renderDash, revenue:renderRev, orders:renderOrders, payments:renderPayments, opps:()=>{ renderOpps(); if(S.aview==='logs') renderOppLogTable(); }, settings:renderSettings, logs:renderLogs, convert:renderConvert, trash:renderTrash, admin:renderAdmin,
+    pm_dash:renderPmDash, pm_projects:renderPmProjects, pm_gantt:renderPmGantt, pm_load:renderPmLoad, pm_templates:renderPmTemplates}[p])();
 }
 window.addEventListener('hashchange', ()=>{
   if(S.me && S.me.must_change_pw) return;
@@ -3333,6 +3432,491 @@ async function createUser(){
   }catch(e){ toast(e.message,1); }
 }
 
+// ======================================================= 專案管理（v0.58）
+const PM_PAGES = ['pm_dash','pm_projects','pm_gantt','pm_load','pm_templates'];
+const COMMON_PAGES = ['logs','trash','admin'];
+const sysOf = p => PM_PAGES.includes(p) ? 'pm' : COMMON_PAGES.includes(p) ? null : 'sales';
+const SYS_NAME = {sales:'業績管理系統', pm:'專案管理系統'};
+function sysAvail(s){ return PAGE_DEF.some(([p])=>sysOf(p)===s && pageOK(p)); }
+function switchSys(s){
+  S.sys = s; try{ localStorage.setItem('sys', s); }catch(e){}
+  const f = PAGE_DEF.find(([p])=>sysOf(p)===s && pageOK(p));
+  buildNav(); if(f) location.hash = f[0];
+}
+function sysUI(){
+  if(!S.sys){ try{ S.sys = localStorage.getItem('sys') || 'sales'; }catch(e){ S.sys = 'sales'; } }
+  if(!sysAvail(S.sys)) S.sys = sysAvail('sales') ? 'sales' : 'pm';
+  $('app-title').textContent = SYS_NAME[S.sys];
+  const both = sysAvail('sales') && sysAvail('pm');
+  $('sys-sw').classList.toggle('hidden', !both);
+  $('sys-sw').innerHTML = both ? ['sales','pm'].map(s=>`<button class="${s===S.sys?'on':''}" onclick="switchSys('${s}')">${s==='sales'?'業績管理':'專案管理'}</button>`).join('') : '';
+}
+const pmDone = st => (S.pmMeta?.done||['已完成','不適用']).includes(st);
+const pmInactive = st => (S.pmMeta?.inactive||['暫停','已結案','取消']).includes(st);
+const pmOverdue = k => !pmDone(k.status) && k.due_date && k.due_date < today();
+const pmDays = d => Math.round((new Date(d) - new Date(today())) / 864e5);
+function pmStatusTag(st){ const c = pmInactive(st) ? 'gray' : st==='售前' ? 'warn' : 'ok'; return st ? `<span class="tag ${c}">${esc(st)}</span>` : ''; }
+function pmCheckTag(k){
+  if(pmOverdue(k)) return `<span class="tag bad" title="預計 ${esc(k.due_date)} 完成">${esc(k.status)}・逾期 ${-pmDays(k.due_date)} 天</span>`;
+  return `<span class="tag ${k.status==='已完成'?'ok':k.status==='不適用'?'gray':k.status==='未開始'?'gray':'warn'}">${esc(k.status)}</span>`;
+}
+const pmLead = (p, role) => (p.members||[]).filter(m=>m.kind==='主責' && m.role===role && !m.phase_id).map(m=>m.staff).join('、');
+const pmLeadRole = () => (S.pmMeta?.lead_roles||[])[0] || '專案經理（PJM）';
+async function pmLoad(){
+  const j = {};
+  if(PM_PAGES.some(p=>can(p))) j.pmMeta = api('/api/pm/meta');
+  if(can('pm_projects')){ j.pmP = api('/api/pm/projects'); j.pmC = api('/api/pm/checks'); }
+  const k = Object.keys(j), v = await Promise.all(Object.values(j));
+  k.forEach((x,i)=>S[x]=v[i]);
+}
+async function pmReload(){ await pmLoad(); render(); }
+
+// ---------- 專案總覽
+function renderPmDash(){
+  const P = (S.pmP?.rows||[]), C = (S.pmC?.rows||[]), mineOnly = $('pmd-mine').checked;
+  const ps = P.filter(p=>!mineOnly || p.mine), act = ps.filter(p=>!pmInactive(p.status));
+  const cs = C.filter(k=>!mineOnly || k.mine || (P.find(p=>p.id===k.pid)||{}).mine);
+  const od = cs.filter(pmOverdue), soon = cs.filter(k=>!pmOverdue(k) && k.due_date && pmDays(k.due_date)<=7), my = C.filter(k=>k.mine);
+  const byS = {}; ps.forEach(p=>byS[p.status||'（未設定）'] = (byS[p.status||'（未設定）']||0)+1);
+  $('pmd-kpis').innerHTML = [
+    ['進行中專案', act.length, '不含暫停、已結案、取消', "pmGo({})"],
+    ['逾期查核點', od.length, '預計完成日已過、尚未完成', "pmDueFilter('od')"],
+    ['7 天內到期', soon.length, '尚未完成的查核點', "pmDueFilter('soon')"],
+    ['我負責的查核點', my.length, '尚未完成（負責人是我）', "pmDueFilter('mine')"]
+  ].map(([l,v,s,f])=>`<div class="card kpi click" onclick="${f}"><div class="lb">${l}</div><div class="v">${v}<small>${l.includes('專案')?'個':'項'}</small></div><div class="sub">${s}</div></div>`).join('') +
+    `<div class="card kpi"><div class="lb">專案狀態</div><div class="sub" style="font-size:13px;line-height:1.9">${Object.entries(byS).map(([k,v])=>`<a href="javascript:void 0" onclick="pmGo({status:'${esc(k)}'})">${esc(k)} ${v}</a>`).join('　') || '尚無專案'}</div></div>`;
+  const f = S.pmdF || 'due', list = f==='od' ? od : f==='soon' ? soon : f==='mine' ? my : od.concat(soon);
+  $('pmd-title').textContent = {due:'逾期與 7 天內到期的查核點', od:'逾期的查核點', soon:'7 天內到期的查核點', mine:'我負責的查核點'}[f];
+  grid('pmd-table', [
+    {k:'case_id', t:'案件ID'}, {k:'project', t:'專案名稱', w:1}, {k:'phase', t:'階段', h:k=>esc(k.phase||'')+(k.current?' <span class="tag">目前</span>':'')},
+    {k:'name', t:'查核點', h:k=>(k.required?'':'<span class="muted">（選填）</span>')+esc(k.name)}, {k:'role', t:'負責角色'}, {k:'owner', t:'負責人'},
+    {k:'due_date', t:'預計完成'}, {k:'status', t:'狀態', h:pmCheckTag},
+  ], list, {sort:'due_date', dir:1, filters:1, click:'pmOpenCheck', rerender:renderPmDash, empty:'沒有符合的查核點'});
+}
+function pmDueFilter(f){ S.pmdF = S.pmdF===f ? 'due' : f; renderPmDash(); }
+function pmGo(f){ S.pmF = f; S.pmCur = null; if(page()==='pm_projects') render(); else location.hash = 'pm_projects'; }
+async function pmOpenCheck(kid){
+  const k = (S.pmC?.rows||[]).find(x=>x.id===kid); if(!k) return;
+  S.pmCur = k.pid; S.pmOpenK = kid;
+  if(page()==='pm_projects') render(); else location.hash = 'pm_projects';
+}
+
+// ---------- 專案清單
+function renderPmProjects(){
+  if(S.pmCur) return pmDetail(S.pmCur);
+  $('pmp-list').classList.remove('hidden'); $('pmp-detail').classList.add('hidden');
+  const st = $('pmp-status'), cur = S.pmF?.status ?? st.value;
+  st.innerHTML = '<option value="__act">進行中（不含暫停、已結案、取消）</option><option value="">全部狀態</option>' + (S.options.pm_status||[]).map(x=>`<option>${esc(x)}</option>`).join('');
+  st.value = cur || (S.pmF ? '' : '__act'); if(st.selectedIndex<0) st.value = '__act';
+  if(S.pmF && !S.pmF.status) st.value = '__act';
+  S.pmF = null;
+  const ty = $('pmp-type'), tv = ty.value;
+  ty.innerHTML = '<option value="">全部類型</option>' + (S.options.pm_type||[]).map(x=>`<option>${esc(x)}</option>`).join(''); ty.value = tv;
+  const q = $('pmp-q').value.trim().toLowerCase(), sv = st.value, mine = $('pmp-mine').checked;
+  const list = (S.pmP?.rows||[]).filter(p=>(sv==='__act' ? !pmInactive(p.status) : !sv || p.status===sv) && (!ty.value || p.ptype===ty.value) && (!mine || p.mine) &&
+    (!q || [p.case_id, p.project_no, p.name, p.customer, p.note].some(v=>(v||'').toLowerCase().includes(q))));
+  const lr = pmLeadRole();
+  grid('pmp-table', [
+    {k:'case_id', t:'案件ID'}, {k:'project_no', t:'專案代號'}, {k:'name', t:'專案名稱', w:1, h:p=>`<b>${esc(p.name)}</b>`}, {k:'customer', t:'客戶'},
+    {k:'ptype', t:'類型'}, {k:'status', t:'狀態', h:p=>pmStatusTag(p.status)}, {k:'dom', t:'應用領域', v:p=>[p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP)},
+    {k:'open_date', t:'立案日期'}, {k:'due_date', t:'預計結案'}, {k:'tpl_name', t:'生命週期'}, {k:'cur_phase', t:'目前階段'},
+    {k:'prog', t:'查核點進度', type:'pct', v:p=>p.checks_all ? p.checks_done/p.checks_all : null,
+      h:p=>p.checks_all ? `<span class="pmbar"><i style="width:${Math.round(100*p.checks_done/p.checks_all)}%"></i></span> ${p.checks_done}/${p.checks_all}` : '<span class="muted">—</span>'},
+    {k:'overdue', t:'逾期', type:'int', h:p=>p.overdue ? `<span class="tag bad">${p.overdue}</span>` : ''},
+    {k:'lead', t:'PJM 主責', v:p=>pmLead(p, lr)}, {k:'amount', t:'訂單金額', type:'money'},
+  ], list, {sort:'open_date', dir:-1, filters:1, click:'pmOpen', rerender:renderPmProjects, empty:'沒有符合的專案'});
+}
+['pmp-q','pmp-status','pmp-type','pmp-mine'].forEach(id=>$(id).oninput=renderPmProjects);
+function pmOpen(id){ S.pmCur = id; S.pmTab = S.pmTab || 'checks'; renderPmProjects(); }
+function pmBack(){ S.pmCur = null; renderPmProjects(); }
+
+// ---------- 專案明細
+async function pmDetail(id){
+  $('pmp-list').classList.add('hidden'); $('pmp-detail').classList.remove('hidden');
+  let d; try{ d = await api('/api/pm/projects/'+id); }catch(e){ S.pmCur = null; toast(e.message,1); return renderPmProjects(); }
+  if(S.pmD?.project?.id !== id) track('檢視明細', '專案', d.project.case_id);
+  S.pmD = d;
+  const p = d.project, ph = d.phases, ck = d.checks, ed = p.can_edit, lead = p.is_lead;
+  const curI = Math.max(0, ph.findIndex(x=>x.id===p.cur_phase_id));
+  const tab = S.pmTab || 'checks';
+  const dt = (a,b) => a||b ? `${a?a.slice(5).replace('-','/'):'?'}～${b?b.slice(5).replace('-','/'):'?'}` : '';
+  $('pmp-detail').innerHTML = `
+  <div class="bar"><button onclick="pmBack()">← 返回專案清單</button>
+    <h2 style="margin:0 8px">${esc(p.case_id)}　${esc(p.name)}</h2>${pmStatusTag(p.status)}<span class="muted">${esc(p.ptype||'')}</span>
+    <span class="sp"></span>
+    ${ph.length && (ed||lead) ? `<button class="pri" onclick="pmAdvance()" ${curI>=ph.length-1?'disabled title="已是最後一個階段"':''}>推進到下一階段 ›</button>` : ''}
+    ${ed ? `<button onclick="pmEditProject(${id})">✎ 基本資料</button><button onclick="pmApplyDlg()">${ph.length?'更換生命週期':'套用生命週期'}</button>` : ''}
+    ${ed && p.tpl_id ? `<button onclick="pmSync()" title="補上範本中新增的階段與查核點（不會刪除專案既有項目）">同步範本變更</button>` : ''}
+    ${can('pm_templates','edit') && ph.length ? `<button onclick="pmTplFromProject(${id})">另存為範本</button>` : ''}
+    ${ed && can('pm_projects','delete') ? `<button class="danger" onclick="pmDelete(${id})">刪除</button>` : ''}
+  </div>
+  <div class="pmsteps">${ph.length ? ph.map((x,i)=>`<div class="st ${i<curI?'done':i===curI?'cur':''}" ${(ed&&i!==curI)?`onclick="pmAdvance(${x.id})" title="設為目前階段"`:''}><b>${i<curI?'✓ ':''}${esc(x.name)}</b>
+      <span>${x.act_start ? '實際 '+dt(x.act_start, x.act_end) : x.plan_start ? '預計 '+dt(x.plan_start, x.plan_end) : ''}</span>
+      <em>${ck.filter(k=>k.phase_id===x.id && pmDone(k.status)).length}/${ck.filter(k=>k.phase_id===x.id).length}</em></div>`).join('')
+    : `<div class="muted" style="padding:10px">尚未套用生命週期。${ed?'請按上方「套用生命週期」選擇範本或其他專案。':''}</div>`}</div>
+  <div class="tabs" id="pm-tabs">${[['checks','階段與查核點'],['members','成員'],['info','基本資料'],['hist','更新歷程']].map(([t,n])=>`<button class="${t===tab?'on':''}" onclick="S.pmTab='${t}';pmDetail(${id})">${n}${t==='members'?` <span class="muted">${d.members.length}</span>`:''}</button>`).join('')}</div>
+  <div id="pm-tab"></div>`;
+  ({checks:pmTabChecks, members:pmTabMembers, info:pmTabInfo, hist:()=>{ $('pm-tab').innerHTML = histBlock('pm_projects', id).replace('<details ', '<details open ');
+     loadHist($('pm-tab').querySelector('details')); }})[tab]();
+  if(S.pmOpenK){ const k = S.pmOpenK; S.pmOpenK = null; pmEditCheck(k); }
+}
+function pmTabChecks(){
+  const {project:p, phases:ph, checks:ck} = S.pmD, ed = p.can_edit;
+  $('pm-tab').innerHTML = (ed ? `<div class="bar"><span class="sp"></span><button onclick="pmStructEdit()">✎ 編輯階段與查核點</button></div>` : '') +
+    ph.map(x=>{ const ks = ck.filter(k=>k.phase_id===x.id), cur = x.id===p.cur_phase_id;
+      return `<div class="card" style="margin-bottom:12px${cur?';border-color:#5d9bff;box-shadow:0 0 0 2px #dbe8ff':''}"><h3 style="margin:0 0 8px">${esc(x.name)}${cur?' <span class="tag">目前階段</span>':''}
+        <span class="muted" style="font-weight:400;font-size:13px;margin-left:8px">預計 ${esc(x.plan_start||'—')} ～ ${esc(x.plan_end||'—')}　實際 ${esc(x.act_start||'—')} ～ ${esc(x.act_end||'—')}</span></h3>
+        <div class="tw"><table><thead><tr><th style="width:54px">必要</th><th>查核點</th><th>負責角色</th><th>負責人</th><th>預計完成</th><th>狀態</th><th>完成日期</th><th>檢核項目</th><th>附件</th></tr></thead><tbody>` +
+        (ks.length ? ks.map(k=>`<tr class="click" ${rowAct('pmEditCheck', k.id)}><td>${k.required?'●':'<span class="muted">選填</span>'}</td><td><b>${esc(k.name)}</b>${k.descr?`<div class="muted" style="font-size:12px">${esc(k.descr)}</div>`:''}</td>
+          <td>${esc(k.role||'')}</td><td>${esc(k.owner||'')}</td><td>${esc(k.due_date||'')}</td><td>${pmCheckTag(k)}</td><td>${esc(k.done_date||'')}</td>
+          <td>${k.items.length ? `${k.items.filter(i=>i.done).length}/${k.items.length}` : ''}</td><td>${k.files.length ? '📎 '+k.files.length : k.need_file ? '<span class="muted">需附件</span>' : ''}</td></tr>`).join('')
+         : '<tr><td colspan="9" class="empty">此階段沒有查核點</td></tr>') + '</tbody></table></div></div>'; }).join('') +
+    (ck.some(k=>!ph.some(x=>x.id===k.phase_id)) ? '' : '');
+}
+function pmCanCheck(k){ const p = S.pmD.project; return p.can_edit || p.is_lead || (S.pmMeta?.mine||[]).includes(k.owner||''); }
+function pmEditCheck(kid){
+  const k = S.pmD.checks.find(x=>x.id===kid); if(!k) return;
+  const ok = pmCanCheck(k), phase = (S.pmD.phases.find(x=>x.id===k.phase_id)||{}).name || '';
+  openModal(`查核點：${k.name}`,
+    `<div class="f full muted">${esc(S.pmD.project.case_id)}｜${esc(phase)}　${k.required?'必要查核點':'選填查核點'}${k.role?'　負責角色：'+esc(k.role):''}${k.descr?'<br>'+esc(k.descr):''}</div>` +
+    fld('狀態', sel('status', S.options.pm_check_status, k.status, '— 請選擇 —'), 0, 1) +
+    fld('負責人', staffSelect('owner', k.owner)) +
+    fld('預計完成日', inp('due_date', k.due_date, 'date') + (k.due_days!=null ? `<div class="note" style="margin-top:2px">預設為階段開始後 ${k.due_days} 天；手動修改後不再自動計算</div>` : '')) +
+    fld('完成日期', inp('done_date', k.done_date, 'date') + '<div class="note" style="margin-top:2px">狀態為「已完成」時必填</div>') +
+    fld('說明', `<textarea name="note" rows="2">${esc(k.note||'')}</textarea>`, 1) +
+    (k.items.length ? fld('檢核項目', k.items.map((it,i)=>`<label class="ck"><input type="checkbox" data-item="${i}" ${it.done?'checked':''}> ${esc(it.text)}</label>`).join('<br>'), 1) : '') +
+    fld('附件' + (k.need_file ? '（完成前必須上傳）' : ''), (k.files.length ? k.files.map(f=>`<div><a href="/api/pm/files/${f.id}" download>📎 ${esc(f.name)}</a> <span class="muted">${Math.max(1,Math.round(f.size/1024))} KB・${esc(f.uploaded_at.slice(0,16))}</span>${ok?` <a href="javascript:void 0" class="danger-link" onclick="pmDelFile(${f.id},${kid})">刪除</a>`:''}</div>`).join('') : '<span class="muted">尚無附件</span>') +
+      (ok ? `<div style="margin-top:6px"><input type="file" id="pm-file" multiple> <button onclick="pmUpload(${kid})">上傳</button> <span class="muted">每個檔案 20 MB 以內</span></div>` : ''), 1),
+    `<span class="sp"></span><button onclick="closeModal()">${ok?'取消':'關閉'}</button>` + (ok ? `<button class="pri" onclick="pmSaveCheck(${kid})">儲存</button>` : ''));
+  const s = $('m-body').querySelector('[name=status]'), dd = $('m-body').querySelector('[name=done_date]');
+  s.addEventListener('change', ()=>{ if(s.value==='已完成' && !dd.value) dd.value = today(); });
+  if(!ok) lockForm(true, false);
+}
+async function pmSaveCheck(kid, keep){
+  const k = S.pmD.checks.find(x=>x.id===kid), d = formData();
+  const items = k.items.map((it,i)=>({text:it.text, done:!!$('m-body').querySelector(`[data-item="${i}"]`)?.checked}));
+  try{ await send('/api/pm/checks/'+kid, 'PUT', {...d, items}); if(!keep){ closeModal(); toast('查核點已更新'); } await pmLoad(); await pmDetail(S.pmCur); }catch(e){ toast(e.message,1); }
+}
+async function pmUpload(kid){
+  const fs = [...($('pm-file').files||[])]; if(!fs.length) return toast('請先選擇檔案',1);
+  for(const f of fs){
+    if(f.size > 20*1024*1024){ toast(`「${f.name}」超過 20 MB`,1); continue; }
+    const r = await fetch(`/api/pm/checks/${kid}/files`, {method:'POST', body:f, headers:{'X-Req':'1', 'X-Filename':encodeURIComponent(f.name)}});
+    if(!r.ok){ const j = await r.json().catch(()=>({})); toast(j.error||'上傳失敗',1); return; }
+  }
+  toast('已上傳'); await pmDetail(S.pmCur); pmEditCheck(kid);
+}
+async function pmDelFile(fid, kid){
+  if(!confirm('確定刪除這個附件？刪除後無法復原。')) return;
+  try{ await send('/api/pm/files/'+fid, 'DELETE'); toast('已刪除附件'); await pmDetail(S.pmCur); pmEditCheck(kid); }catch(e){ toast(e.message,1); }
+}
+async function pmAdvance(to){
+  const {project:p, phases:ph} = S.pmD;
+  const ci = Math.max(0, ph.findIndex(x=>x.id===p.cur_phase_id)), ti = to ? ph.findIndex(x=>x.id===to) : ci+1;
+  if(ti<0 || ti>=ph.length) return;
+  if(!confirm(`把目前階段從「${ph[ci].name}」${ti>ci?'推進':'退回'}到「${ph[ti].name}」？`)) return;
+  let body = to ? {to} : {};
+  for(;;){
+    const r = await fetch(`/api/pm/projects/${p.id}/advance`, {method:'POST', headers:{'X-Req':'1','Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const j = await r.json().catch(()=>({}));
+    if(r.status===409 && j.blocked){
+      const why = prompt(`還有 ${j.blocked.length} 項必要查核點尚未完成：\n` + j.blocked.slice(0,12).map(x=>`・${x.phase}／${x.name}`).join('\n') + (j.blocked.length>12?`\n…等 ${j.blocked.length} 項`:'') +
+        `\n\n要強制推進，請輸入原因（會記錄在使用紀錄與更新歷程）；按「取消」則不推進。`);
+      if(!why || !why.trim()) return;
+      body = {...body, force:true, reason:why.trim()}; continue;
+    }
+    if(!r.ok) return toast(j.error||'推進失敗',1);
+    break;
+  }
+  toast('已更新目前階段'); await pmLoad(); pmDetail(p.id);
+}
+function pmTabInfo(){
+  const p = S.pmD.project, row = (l,v) => `<tr><th style="width:140px;text-align:left">${l}</th><td>${v||'<span class="muted">—</span>'}</td></tr>`;
+  $('pm-tab').innerHTML = `<div class="card"><table class="kv">` + row('案件ID', esc(p.case_id)) + row('專案代號', esc(p.project_no)) + row('專案名稱', esc(p.name)) +
+    row('客戶', esc(p.customer)) + row('專案類型', esc(p.ptype)) + row('專案狀態', pmStatusTag(p.status)) + row('應用領域', esc([p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP))) +
+    row('立案日期', esc(p.open_date)) + row('預計結案', esc(p.due_date)) + row('實際結案', esc(p.closed_date)) + row('生命週期', esc(p.tpl_name)) +
+    row('對應訂單', p.order ? `${esc(p.order.project_no)}｜${esc(p.order.customer||'')}｜${esc(p.order.project_name||'')}｜${fmt(p.order.amount)} 元（未稅）` : '') +
+    row('對應案源', p.opp ? `${esc(p.opp.customer||'')}｜${esc(p.opp.content||'')}｜預估 ${fmt(p.opp.est_amount)} 元` : '') +
+    row('備註', esc(p.note)) + row('建立', `${esc(p.created_at||'')} ${esc(p.created_by||'')}`) + `</table></div>`;
+}
+function pmTabMembers(){
+  const {project:p, phases:ph, members:mb} = S.pmD, ok = p.can_edit || p.is_lead;
+  const phn = id => id ? (ph.find(x=>x.id===id)||{}).name || '' : '全期';
+  $('pm-tab').innerHTML = `<div class="bar">${ok?'<button class="pri" onclick="pmEditMember(0)">＋ 新增成員</button>':''}<span class="sp"></span>
+    <span class="muted">同一階段（或全期）的同一角色只能有 1 位主責，協同人數不限；未指定階段＝全期參與</span></div><div class="tw"><table id="pm-mb"></table></div>`;
+  grid('pm-mb', [{k:'phase', t:'階段', v:m=>phn(m.phase_id)}, {k:'role', t:'專案角色'}, {k:'kind', t:'類型', h:m=>m.kind==='主責'?'<span class="tag ok">主責</span>':'協同'},
+    {k:'staff', t:'人員'}, {k:'pct', t:'參與%', type:'num'}, {k:'note', t:'備註', w:1}],
+    mb.slice().sort((a,b)=>(ph.findIndex(x=>x.id===a.phase_id)-ph.findIndex(x=>x.id===b.phase_id)) || (a.role||'').localeCompare(b.role||'')),
+    {click: ok ? 'pmEditMember' : null, rerender:pmTabMembers, empty:'尚未設定成員'});
+}
+function pmEditMember(mid){
+  const {project:p, phases:ph, members:mb} = S.pmD, m = mid ? mb.find(x=>x.id===mid) : {kind:'協同'};
+  openModal(mid ? '編輯專案成員' : '新增專案成員',
+    fld('階段', `<select name="phase_id"><option value="">全期（所有階段）</option>${ph.map(x=>`<option value="${x.id}" ${x.id===m.phase_id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`) +
+    fld('專案角色', sel('role', S.options.pm_role, m.role), 0, 1) +
+    fld('人員', staffSelect('staff', m.staff), 0, 1) +
+    fld('類型', `<select name="kind">${['主責','協同'].map(x=>`<option ${x===m.kind?'selected':''}>${x}</option>`).join('')}</select>`) +
+    fld('參與%（選填，供日後產值統計）', inp('pct', m.pct, 'number', 'min="0" max="100" step="1"')) + fld('備註', inp('note', m.note)),
+    (mid ? `<button class="danger" onclick="pmDelMember(${mid})">移除</button>` : '') + `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="pmSaveMember(${mid||0})">儲存</button>`);
+}
+async function pmSaveMember(mid){
+  const d = formData();
+  try{ await send('/api/pm/members' + (mid ? '/'+mid : ''), mid ? 'PUT' : 'POST', {...d, project_id:S.pmD.project.id}); closeModal(); toast('成員已儲存'); await pmLoad(); pmDetail(S.pmCur); }catch(e){ toast(e.message,1); }
+}
+async function pmDelMember(mid){
+  if(!confirm('確定從專案移除這位成員？')) return;
+  try{ await send('/api/pm/members/'+mid, 'DELETE'); closeModal(); toast('已移除'); await pmLoad(); pmDetail(S.pmCur); }catch(e){ toast(e.message,1); }
+}
+
+// ---------- 新增／編輯專案
+function pmTplSel(cur){ return `<select name="tpl_id"><option value="">— 不套用 —</option>${(S.pmMeta?.templates||[]).map(t=>`<option value="${t.id}" ${t.id===cur?'selected':''}>${esc(t.name)}${t.ptype?'（'+esc(t.ptype)+'）':''}</option>`).join('')}</select>`; }
+function pmProjSel(name, exclude){ return `<select name="${name}"><option value="">— 請選擇專案 —</option>${(S.pmP?.rows||[]).filter(x=>x.id!==exclude && x.phases.length).map(x=>`<option value="${x.id}">${esc(x.case_id)}｜${esc(x.name)}（${x.phases.length} 個階段）</option>`).join('')}</select>`; }
+function pmEditProject(id, preset){
+  const p = id ? S.pmD.project : (preset || {status:(S.options.pm_status||[])[1]||'', open_date:today()});
+  const src = !id ? `<div class="f full"><label>專案來源</label><div class="seg">
+      <label><input type="radio" name="_src" value="manual" checked> 手動建立</label>
+      ${can('orders')||can('payments') ? '<label><input type="radio" name="_src" value="order"> 由已簽約訂單建立</label>' : ''}
+      ${can('opps') ? '<label><input type="radio" name="_src" value="opp"> 由機會案源建立（售前）</label>' : ''}</div></div>
+      <div class="f full hidden" id="pm-src-order">${`<select id="pm-order"><option value="">— 請選擇訂單 —</option>${(S.olist||[]).map(o=>`<option value="${o.id}">${esc(o.project_no)}｜${esc(o.customer||'')}｜${esc(o.project_name||'')}</option>`).join('')}</select>`}</div>
+      <div class="f full hidden" id="pm-src-opp">${`<select id="pm-opp"><option value="">— 請選擇案源 —</option>${(S.opps||[]).map(o=>`<option value="${o.id}">${esc(o.customer||'')}｜${esc(o.content||'')}</option>`).join('')}</select>`}</div>` : '';
+  openModal(id ? '編輯專案：'+p.case_id : '新增專案', src +
+    fld('案件ID', inp('case_id', p.case_id, 'text', `placeholder="空白＝自動產生（有專案代號用代號，同代號加 -2；售前案為 PS01…）"`)) +
+    fld('專案代號', inp('project_no', p.project_no, 'text', 'placeholder="例：E2601016"')) +
+    fld('專案名稱', inp('name', p.name), 1, 1) + fld('客戶', inp('customer', p.customer)) +
+    fld('專案類型', sel('ptype', S.options.pm_type, p.ptype)) + fld('專案狀態', sel('status', S.options.pm_status, p.status)) +
+    domFields(p) + fld('立案日期', inp('open_date', p.open_date, 'date')) + fld('預計結案', inp('due_date', p.due_date, 'date')) +
+    (id ? fld('實際結案', inp('closed_date', p.closed_date, 'date')) : '') +
+    `<input type="hidden" name="order_id" value="${esc(p.order_id||'')}"><input type="hidden" name="opp_id" value="${esc(p.opp_id||'')}">` +
+    (!id ? `<div class="f full"><label>生命週期（選填，建立後也可再套用）</label><div class="seg"><label><input type="radio" name="_lc" value="tpl" checked> 套用範本</label> <label><input type="radio" name="_lc" value="proj"> 以其他專案為範本</label></div>
+      <div id="pm-lc-tpl" style="margin-top:6px">${pmTplSel()}</div><div id="pm-lc-proj" class="hidden" style="margin-top:6px">${pmProjSel('src_project_id')}</div></div>` : '') +
+    fld('備註', `<textarea name="note" rows="2">${esc(p.note||'')}</textarea>`, 1),
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="pmSaveProject(${id||0})">儲存</button>`);
+  hookDomYear();
+  if(id) return;
+  const b = $('m-body'), set = (k,v) => { const e = b.querySelector(`[name=${k}]`); if(e && v!=null){ e.value = v; e.dispatchEvent(new Event('change', {bubbles:true})); } };
+  b.querySelectorAll('[name=_src]').forEach(r=>r.onchange=()=>{ const v = b.querySelector('[name=_src]:checked').value;
+    $('pm-src-order').classList.toggle('hidden', v!=='order'); $('pm-src-opp').classList.toggle('hidden', v!=='opp');
+    if(v!=='order') set('order_id',''); if(v!=='opp') set('opp_id',''); });
+  b.querySelectorAll('[name=_lc]').forEach(r=>r.onchange=()=>{ const v = b.querySelector('[name=_lc]:checked').value;
+    $('pm-lc-tpl').classList.toggle('hidden', v!=='tpl'); $('pm-lc-proj').classList.toggle('hidden', v!=='proj'); });
+  $('pm-order').onchange = e => { const o = (S.olist||[]).find(x=>x.id===+e.target.value) || (S.orders||[]).find(x=>x.id===+e.target.value); if(!o) return;
+    const full = (S.orders||[]).find(x=>x.id===o.id) || o;
+    set('order_id', o.id); set('opp_id',''); set('project_no', full.project_no); set('name', full.project_name); set('customer', full.customer); set('open_date', full.open_date);
+    set('domain', full.domain); setTimeout(()=>set('sub_domain', full.sub_domain), 0);
+    const ty = b.querySelector('[name=ptype]'); if(ty && !ty.value) set('ptype', (S.options.pm_type||[])[0]); };
+  $('pm-opp').onchange = e => { const o = (S.opps||[]).find(x=>x.id===+e.target.value); if(!o) return;
+    set('opp_id', o.id); set('order_id',''); set('name', o.content); set('customer', o.customer); set('domain', o.domain); setTimeout(()=>set('sub_domain', o.sub_domain), 0);
+    if((S.options.pm_type||[]).includes('售前')) set('ptype','售前'); if((S.options.pm_status||[]).includes('售前')) set('status','售前'); };
+  cbx($('pm-order')); cbx($('pm-opp'));
+  const ty = b.querySelector('[name=ptype]'), ts = b.querySelector('[name=tpl_id]');
+  ty.addEventListener('change', ()=>{ const t = (S.pmMeta?.templates||[]).find(x=>x.ptype===ty.value); if(t && !ts.value) ts.value = t.id; });
+}
+async function pmSaveProject(id){
+  const d = formData();
+  if(!d.name) return toast('請填寫專案名稱',1);
+  if(!id){ if(d._lc==='proj') d.tpl_id = ''; else d.src_project_id = ''; }
+  delete d._src; delete d._lc;
+  try{
+    const r = await send('/api/pm/projects' + (id ? '/'+id : ''), id ? 'PUT' : 'POST', d);
+    closeModal(); toast(id ? '專案已儲存' : `已建立專案 ${r.case_id}`); await pmLoad();
+    S.pmCur = id || r.id; S.pmTab = 'checks'; if(page()==='pm_projects') pmDetail(S.pmCur); else location.hash = 'pm_projects';
+  }catch(e){ toast(e.message,1); }
+}
+function pmApplyDlg(){
+  const {project:p, phases:ph} = S.pmD;
+  openModal(ph.length ? '更換生命週期' : '套用生命週期',
+    `<div class="f full"><div class="seg"><label><input type="radio" name="_lc" value="tpl" checked> 套用範本</label> <label><input type="radio" name="_lc" value="proj"> 以其他專案為範本</label></div></div>
+     <div class="f full" id="pm-lc-tpl">${pmTplSel(p.tpl_id)}</div><div class="f full hidden" id="pm-lc-proj">${pmProjSel('src_project_id', p.id)}</div>` +
+    (ph.length ? `<div class="f full note">更換後，專案的階段與查核點改為所選範本的內容；<b>已完成、不適用的查核點會保留</b>（放到同名階段），其他查核點與其附件會刪除；成員的階段依同名階段對應，找不到的改為全期。</div>` : ''),
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="pmApply()">${ph.length?'更換':'套用'}</button>`);
+  const b = $('m-body'); b.querySelectorAll('[name=_lc]').forEach(r=>r.onchange=()=>{ const v = b.querySelector('[name=_lc]:checked').value;
+    $('pm-lc-tpl').classList.toggle('hidden', v!=='tpl'); $('pm-lc-proj').classList.toggle('hidden', v!=='proj'); });
+}
+async function pmApply(){
+  const d = formData(), body = d._lc==='proj' ? {src_project_id:d.src_project_id} : {tpl_id:d.tpl_id};
+  if(!body.src_project_id && !body.tpl_id) return toast('請選擇範本或專案',1);
+  if(S.pmD.phases.length && !confirm('確定更換生命週期？未完成的查核點與其附件會刪除。')) return;
+  try{ await send(`/api/pm/projects/${S.pmD.project.id}/apply`, 'POST', body); closeModal(); toast('已套用生命週期'); await pmLoad(); pmDetail(S.pmCur); }catch(e){ toast(e.message,1); }
+}
+async function pmSync(){
+  if(!confirm(`依範本「${S.pmD.project.tpl_name}」補上新增的階段與查核點？（不會刪除或修改專案既有項目）`)) return;
+  try{ const r = await send(`/api/pm/projects/${S.pmD.project.id}/sync`, 'POST', {}); toast(`已新增階段 ${r.phases} 個、查核點 ${r.checks} 項`); await pmLoad(); pmDetail(S.pmCur); }catch(e){ toast(e.message,1); }
+}
+async function pmDelete(id){
+  if(!confirm(`確定刪除專案「${S.pmD.project.case_id}｜${S.pmD.project.name}」？\n階段、查核點、成員與附件一併移到「回收桶」，${TRASH_DAYS} 天內可還原。`)) return;
+  try{ await send('/api/pm/projects/'+id, 'DELETE'); toast('已移到回收桶'); S.pmCur = null; await pmLoad(); renderPmProjects(); }catch(e){ toast(e.message,1); }
+}
+async function pmTplFromProject(id){
+  const name = prompt('新範本名稱：', S.pmD.project.name + ' 範本'); if(!name) return;
+  try{ await send('/api/pm/templates/from-project', 'POST', {project_id:id, name}); toast('已建立範本'); await pmLoad(); }catch(e){ toast(e.message,1); }
+}
+
+// ---------- 階段與查核點編輯器（生命週期範本、專案共用）
+// model：[{id?, name, days | plan_start/plan_end, checks:[{id?, name, required, role, due_days, need_file, descr, items}]}]
+function structEditor(el, model, mode, ro){
+  const R = () => structEditor(el, model, mode, ro);
+  el._model = model;
+  const roles = S.options.pm_role || [];
+  el.innerHTML = model.map((ph,i)=>`<div class="card pmse" style="margin-bottom:10px"><div class="bar" style="margin:0 0 8px">
+      <b style="width:60px">階段 ${i+1}</b><input data-f="name" data-i="${i}" value="${esc(ph.name||'')}" placeholder="階段名稱" style="width:200px" ${ro?'disabled':''}>
+      ${mode==='tpl' ? `<label class="muted">預計天數 <input data-f="days" data-i="${i}" type="number" min="0" step="1" value="${esc(ph.days??'')}" style="width:80px" ${ro?'disabled':''}></label>`
+        : `<label class="muted">預計 <input data-f="plan_start" data-i="${i}" type="date" value="${esc(ph.plan_start||'')}" ${ro?'disabled':''}> ～ <input data-f="plan_end" data-i="${i}" type="date" value="${esc(ph.plan_end||'')}" ${ro?'disabled':''}></label>`}
+      <span class="sp"></span>${ro?'':`<button onclick="seMove(this,${i},-1)" ${i?'':'disabled'}>↑</button><button onclick="seMove(this,${i},1)" ${i<model.length-1?'':'disabled'}>↓</button><button class="danger" onclick="seDelPh(this,${i})">刪除階段</button>`}</div>
+    <div class="tw"><table><thead><tr><th style="width:34px"></th><th>查核點名稱</th><th style="width:56px">必要</th><th style="width:170px">預設負責角色</th><th style="width:100px" title="階段開始後幾天內完成">完成天數</th><th style="width:66px">需附件</th><th>說明</th><th title="一行一項，完成時逐項打勾">檢核項目（一行一項）</th>${ro?'':'<th style="width:110px"></th>'}</tr></thead><tbody>` +
+    (ph.checks||[]).map((k,j)=>`<tr><td class="muted">${j+1}</td><td><input data-c="name" data-i="${i}" data-j="${j}" value="${esc(k.name||'')}" placeholder="查核點名稱" style="width:100%" ${ro?'disabled':''}></td>
+      <td style="text-align:center"><input type="checkbox" data-c="required" data-i="${i}" data-j="${j}" ${k.required?'checked':''} ${ro?'disabled':''}></td>
+      <td><select data-c="role" data-i="${i}" data-j="${j}" ${ro?'disabled':''}><option value="">—</option>${roles.concat(k.role && !roles.includes(k.role)?[k.role]:[]).map(r=>`<option ${r===k.role?'selected':''}>${esc(r)}</option>`).join('')}</select></td>
+      <td><input data-c="due_days" data-i="${i}" data-j="${j}" type="number" min="0" step="1" value="${esc(k.due_days??'')}" style="width:80px" ${ro?'disabled':''}></td>
+      <td style="text-align:center"><input type="checkbox" data-c="need_file" data-i="${i}" data-j="${j}" ${k.need_file?'checked':''} ${ro?'disabled':''}></td>
+      <td><input data-c="descr" data-i="${i}" data-j="${j}" value="${esc(k.descr||'')}" style="width:100%" ${ro?'disabled':''}></td>
+      <td><textarea data-c="items" data-i="${i}" data-j="${j}" rows="${Math.max(1,(k.items||[]).length)}" style="width:100%" ${ro?'disabled':''}>${esc((k.items||[]).map(x=>x.text??x).join('\n'))}</textarea></td>
+      ${ro?'':`<td style="white-space:nowrap"><button onclick="seMoveCk(this,${i},${j},-1)" ${j?'':'disabled'}>↑</button><button onclick="seMoveCk(this,${i},${j},1)" ${j<ph.checks.length-1?'':'disabled'}>↓</button><button class="danger" onclick="seDelCk(this,${i},${j})">✕</button></td>`}</tr>`).join('') +
+    (!(ph.checks||[]).length ? `<tr><td colspan="9" class="empty">尚無查核點</td></tr>` : '') +
+    `</tbody></table></div>${ro?'':`<div style="margin-top:6px"><button onclick="seAddCk(this,${i})">＋ 查核點</button></div>`}</div>`).join('') +
+    (ro ? '' : `<button class="pri" onclick="seAddPh(this)">＋ 新增階段</button>`);
+  el.oninput = el.onchange = e => {
+    const t = e.target, i = +t.dataset.i;
+    if(t.dataset.f){ model[i][t.dataset.f] = t.value; }
+    else if(t.dataset.c){ const k = model[i].checks[+t.dataset.j], c = t.dataset.c;
+      k[c] = t.type==='checkbox' ? t.checked : c==='items' ? t.value.split('\n').map(x=>x.trim()).filter(Boolean).map(x=>{ const o = (k.items||[]).find(y=>(y.text??y)===x); return {text:x, done:!!(o&&o.done)}; }) : t.value; }
+  };
+  el._re = R;
+}
+const seEl = b => b.closest('[id]');
+function seAddPh(b){ const el = seEl(b); el._model.push({name:'', checks:[]}); el._re(); }
+function seDelPh(b,i){ const el = seEl(b), ph = el._model[i];
+  if((ph.checks||[]).some(k=>k.id && pmDone(k.status)) && !confirm('這個階段有已完成的查核點，刪除後一併刪除，確定？')) return;
+  el._model.splice(i,1); el._re(); }
+function seMove(b,i,d){ const el = seEl(b), m = el._model; [m[i], m[i+d]] = [m[i+d], m[i]]; el._re(); }
+function seAddCk(b,i){ const el = seEl(b); (el._model[i].checks ||= []).push({name:'', required:true}); el._re(); }
+function seDelCk(b,i,j){ const el = seEl(b), k = el._model[i].checks[j];
+  if(k.id && (pmDone(k.status) || (k.files||[]).length) && !confirm(`「${k.name}」${(k.files||[]).length?'有附件':'已完成'}，刪除後無法復原，確定？`)) return;
+  el._model[i].checks.splice(j,1); el._re(); }
+function seMoveCk(b,i,j,d){ const el = seEl(b), m = el._model[i].checks; [m[j], m[j+d]] = [m[j+d], m[j]]; el._re(); }
+function seCheck(model){
+  if(!model.length) return '請至少建立一個階段';
+  const ns = model.map(x=>(x.name||'').trim()); if(ns.some(x=>!x)) return '階段名稱必填';
+  if(new Set(ns).size!==ns.length) return '階段名稱不可重複';
+  for(const ph of model) for(const k of ph.checks||[]) if(!(k.name||'').trim()) return `階段「${ph.name}」有查核點沒有名稱`;
+  return '';
+}
+function pmStructEdit(){
+  const {phases:ph, checks:ck} = S.pmD;
+  const model = ph.map(x=>({id:x.id, name:x.name, plan_start:x.plan_start, plan_end:x.plan_end,
+    checks:ck.filter(k=>k.phase_id===x.id).map(k=>({...k}))}));
+  $('pm-tab').innerHTML = `<div class="bar"><b>編輯階段與查核點</b><span class="muted">既有查核點的狀態、負責人、附件不受影響；刪除的查核點與其附件會一併刪除</span><span class="sp"></span>
+    <button onclick="pmDetail(S.pmCur)">取消</button><button class="pri" onclick="pmStructSave()">儲存</button></div><div id="pm-se"></div>`;
+  structEditor($('pm-se'), model, 'proj', false);
+}
+async function pmStructSave(){
+  const m = $('pm-se')._model, err = seCheck(m); if(err) return toast(err,1);
+  try{ await send(`/api/pm/projects/${S.pmCur}/structure`, 'PUT', {phases:m}); toast('已儲存階段與查核點'); await pmLoad(); pmDetail(S.pmCur); }catch(e){ toast(e.message,1); }
+}
+
+// ---------- 生命週期範本
+async function renderPmTemplates(){
+  if(S.pmTpl) return;               // 編輯中
+  $('pmt-list').classList.remove('hidden'); $('pmt-edit').classList.add('hidden');
+  try{ S.pmT = await api('/api/pm/templates'); }catch(e){ return toast(e.message,1); }
+  grid('pmt-table', [{k:'name', t:'範本名稱', h:t=>`<b>${esc(t.name)}</b>`}, {k:'ptype', t:'預設適用專案類型'}, {k:'n_phases', t:'階段數', type:'int'},
+    {k:'n_checks', t:'查核點數', type:'int'}, {k:'n_projects', t:'套用中的專案', type:'int'}, {k:'note', t:'說明', w:1}, {k:'updated_at', t:'更新時間'}],
+    S.pmT.rows, {click:'pmTplOpen', rerender:renderPmTemplates, empty:'尚無範本'});
+}
+async function pmTplOpen(id, ed){
+  let t = {name:'', ptype:'', note:''}, phases = [{name:'', days:'', checks:[]}];
+  if(id){ try{ const r = await api('/api/pm/templates/'+id); t = r.template; phases = r.phases; }catch(e){ return toast(e.message,1); } }
+  const ro = !can('pm_templates','edit') || (id && !ed);
+  S.pmTpl = {id, ro};
+  $('pmt-list').classList.add('hidden'); $('pmt-edit').classList.remove('hidden');
+  $('pmt-edit').innerHTML = `<div class="bar"><button onclick="pmTplClose()">← 返回範本清單</button><h2 style="margin:0 8px">${id ? (ro?'範本：':'編輯範本：')+esc(t.name) : '新增生命週期範本'}</h2><span class="sp"></span>
+      ${ro ? (can('pm_templates','edit') ? `<button class="pri" onclick="pmTplOpen(${id},1)">✎ 進入編輯模式</button>` : '') :
+        (id ? `<button class="danger" onclick="pmTplDel(${id})">刪除範本</button>` : '') + `<button onclick="pmTplClose()">取消</button><button class="pri" onclick="pmTplSave()">儲存</button>`}</div>
+    <div class="card" style="margin-bottom:12px"><div class="form" id="pmt-form">
+      ${fld('範本名稱', inp('name', t.name, 'text', ro?'disabled':''), 0, 1)}${fld('預設適用專案類型', sel('ptype', S.options.pm_type, t.ptype).replace('<select', ro?'<select disabled':'<select'))}
+      ${fld('說明', inp('note', t.note, 'text', ro?'disabled':''), 1)}</div>
+      <div class="note">「預計天數」用來排出各階段的預計起訖日；查核點的「完成天數」＝階段開始後幾天內完成，系統自動算出預計完成日。修改範本不會影響已套用的專案，專案可按「同步範本變更」補上新增的項目。</div></div>
+    <div id="pmt-se"></div>`;
+  structEditor($('pmt-se'), phases, 'tpl', ro);
+}
+function pmTplClose(){ S.pmTpl = null; renderPmTemplates(); }
+async function pmTplSave(){
+  const f = $('pmt-form'), g = n => f.querySelector(`[name=${n}]`).value, m = $('pmt-se')._model, err = seCheck(m);
+  if(!g('name').trim()) return toast('請填寫範本名稱',1); if(err) return toast(err,1);
+  const id = S.pmTpl.id;
+  try{ const r = await send('/api/pm/templates' + (id ? '/'+id : ''), id ? 'PUT' : 'POST', {name:g('name'), ptype:g('ptype'), note:g('note'), phases:m});
+       toast('範本已儲存'); await pmLoad(); S.pmTpl = null; pmTplOpen(r.id); }catch(e){ toast(e.message,1); }
+}
+async function pmTplDel(id){
+  const t = (S.pmT?.rows||[]).find(x=>x.id===id);
+  if(!confirm(`確定刪除範本「${t?t.name:''}」？${t&&t.n_projects?`\n已套用的 ${t.n_projects} 個專案保留原有的階段與查核點，但無法再「同步範本變更」。`:''}`)) return;
+  try{ await send('/api/pm/templates/'+id, 'DELETE'); toast('已刪除範本'); await pmLoad(); pmTplClose(); }catch(e){ toast(e.message,1); }
+}
+
+// ---------- 專案期程（甘特圖）
+function renderPmGantt(){
+  const st = $('pmg-status'), cv = st.value;
+  st.innerHTML = '<option value="__act">進行中（不含暫停、已結案、取消）</option><option value="">全部狀態</option>' + (S.options.pm_status||[]).map(x=>`<option>${esc(x)}</option>`).join('');
+  st.value = cv || '__act';
+  const ty = $('pmg-type'), tv = ty.value;
+  ty.innerHTML = '<option value="">全部類型</option>' + (S.options.pm_type||[]).map(x=>`<option>${esc(x)}</option>`).join(''); ty.value = tv;
+  if(!S.pmgFrom){ const d = new Date(); d.setMonth(d.getMonth()-2); S.pmgFrom = d.toISOString().slice(0,7); }
+  $('pmg-from').value = S.pmgFrom;
+  const months = +$('pmg-n').value || 12, [fy, fm] = S.pmgFrom.split('-').map(Number);
+  const start = new Date(fy, fm-1, 1), end = new Date(fy, fm-1+months, 1), span = end - start;
+  const pos = d => { if(!d) return null; const t = new Date(d); return Math.max(0, Math.min(100, (t - start) / span * 100)); };
+  const ms = []; for(let i=0;i<months;i++){ const d = new Date(fy, fm-1+i, 1); ms.push(`${d.getFullYear()}/${d.getMonth()+1}`); }
+  const q = $('pmg-q').value.trim().toLowerCase(), sv = st.value, mine = $('pmg-mine').checked;
+  const list = (S.pmP?.rows||[]).filter(p=>(sv==='__act' ? !pmInactive(p.status) : !sv || p.status===sv) && (!ty.value || p.ptype===ty.value) && (!mine || p.mine) &&
+      (!q || [p.case_id, p.name, p.customer].some(v=>(v||'').toLowerCase().includes(q))))
+    .sort((a,b)=>(a.open_date||'9').localeCompare(b.open_date||'9'));
+  const tp = pos(today());
+  const bar = (a, b, cls, title) => { const x = pos(a), y = pos(b ? new Date(new Date(b).getTime()+864e5).toISOString().slice(0,10) : null);
+    if(x==null || y==null || y<=x) return ''; return `<i class="${cls}" style="left:${x}%;width:${Math.max(.4, y-x)}%" title="${esc(title)}"></i>`; };
+  $('pmg-box').innerHTML = `<div class="gantt"><div class="gh"><div class="gl">專案</div><div class="gt">${ms.map(m=>`<span style="width:${100/months}%">${m}</span>`).join('')}</div></div>` +
+    (list.length ? list.map(p=>{ const ci = p.phases.findIndex(x=>x.id===p.cur_phase_id);
+      const last = p.phases.length ? p.phases[p.phases.length-1].plan_end : null;
+      return `<div class="gr" ondblclick="pmGoProject(${p.id},'checks')" title="點兩下開啟專案"><div class="gl"><b>${esc(p.case_id)}</b> ${esc(p.name)}<div class="muted">${esc(p.status||'')}${p.cur_phase?'・'+esc(p.cur_phase):''}${p.overdue?` <span class="tag bad">逾期 ${p.overdue}</span>`:''}</div></div>
+        <div class="gt" style="--m:${months}">${tp>0&&tp<100?`<em style="left:${tp}%"></em>`:''}${bar(p.open_date, p.due_date || last, 'pj', `${p.case_id} 專案期間 ${p.open_date||'?'} ～ ${p.due_date||last||'?'}`)}
+        ${p.phases.map((x,i)=>bar(x.act_start||x.plan_start, x.act_end || (i===ci ? (x.plan_end && x.plan_end>today() ? x.plan_end : today()) : x.plan_end), i<ci?'ph done':i===ci?'ph cur':'ph',
+          `${x.name}：${x.act_start?'實際 '+x.act_start+' ～ '+(x.act_end||'進行中'):'預計 '+(x.plan_start||'?')+' ～ '+(x.plan_end||'?')}`)).join('')}</div></div>`; }).join('')
+     : '<div class="empty" style="padding:20px">沒有符合的專案</div>') + '</div>';
+}
+['pmg-q','pmg-status','pmg-type','pmg-mine','pmg-n'].forEach(id=>$(id).oninput=renderPmGantt);
+$('pmg-from').onchange = e => { if(e.target.value){ S.pmgFrom = e.target.value; renderPmGantt(); } };
+function pmgShift(n){ const [y,m] = S.pmgFrom.split('-').map(Number), d = new Date(y, m-1+n, 1); S.pmgFrom = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; renderPmGantt(); }
+
+// ---------- 人員投入分析
+async function renderPmLoad(){
+  try{ S.pmL = await api('/api/pm/load'); }catch(e){ return toast(e.message,1); }
+  const rs = $('pml-role'), rv = rs.value;
+  rs.innerHTML = '<option value="">全部角色</option>' + (S.options.pm_role||[]).map(x=>`<option>${esc(x)}</option>`).join(''); rs.value = rv;
+  pmLoadDraw();
+}
+function pmLoadDraw(){
+  const role = $('pml-role').value, curOnly = $('pml-cur').checked, all = $('pml-all').checked;
+  const rows = (S.pmL?.rows||[]).filter(r=>(all || !pmInactive(r.status)) && (!role || r.role===role) && (!curOnly || r.current));
+  const by = {};
+  rows.forEach(r=>{ const x = by[r.staff] ||= {staff:r.staff, lead:0, co:0, pids:new Set(), roles:{}, list:[]};
+    x[r.kind==='主責'?'lead':'co']++; x.pids.add(r.pid); const rr = x.roles[r.role] ||= {lead:0, co:0}; rr[r.kind==='主責'?'lead':'co']++; x.list.push(r); });
+  const roles = role ? [role] : (S.options.pm_role||[]).filter(rl=>rows.some(r=>r.role===rl));
+  const staff = Object.values(by).map(x=>{ const p = (S.staff||[]).find(s=>s.name_zh===x.staff) || {}; return {...x, id:x.staff, dept:p.dept||'', title:p.title||'', n:x.pids.size}; });
+  S.pmLB = by;
+  grid('pml-table', [{k:'staff', t:'人員', h:x=>`<b>${esc(x.staff)}</b>`}, {k:'dept', t:'部門'}, {k:'title', t:'職稱'},
+    {k:'n', t:'參與專案數', type:'int'}, {k:'lead', t:'主責合計', type:'int'}, {k:'co', t:'協同合計', type:'int'},
+    ...roles.map(rl=>({k:'r:'+rl, t:rl, v:x=>x.roles[rl] ? (x.roles[rl].lead*1000+x.roles[rl].co) : 0,
+      h:x=>x.roles[rl] ? [x.roles[rl].lead?`主責 ${x.roles[rl].lead}`:'', x.roles[rl].co?`協同 ${x.roles[rl].co}`:''].filter(Boolean).join('、') : ''}))],
+    staff, {sort:'n', dir:-1, filters:1, click:'pmLoadOpen', rerender:pmLoadDraw, empty:'沒有符合的成員資料'});
+}
+['pml-role','pml-cur','pml-all'].forEach(id=>$(id).oninput=pmLoadDraw);
+function pmLoadOpen(name){
+  const x = S.pmLB[name]; if(!x) return;
+  openModal(`${name} 的專案參與`, `<div class="tw" style="max-height:60vh"><table><thead><tr><th>案件ID</th><th>專案</th><th>專案狀態</th><th>階段</th><th>角色</th><th>類型</th><th>參與%</th></tr></thead><tbody>` +
+    x.list.map(r=>`<tr class="click" ${rowAct('pmGoProject', r.pid, 'members')}><td>${esc(r.case_id)}</td><td>${esc(r.project)}</td><td>${esc(r.status||'')}</td><td>${esc(r.phase)}${r.current&&r.phase!=='全期'?' <span class="tag">目前</span>':''}</td><td>${esc(r.role)}</td><td>${esc(r.kind)}</td><td>${r.pct??''}</td></tr>`).join('') + '</tbody></table></div>',
+    `<span class="sp"></span><button onclick="closeModal()">關閉</button>`);
+}
+
+function pmGoProject(pid, tab){ closeModal(); S.pmCur = pid; S.pmTab = tab || 'checks'; if(page()==='pm_projects') render(); else location.hash = 'pm_projects'; }
+
 // ======================================================= 管理後台：角色管理
 function renderRoles(){
   const q = $('rl-q').value.trim().toLowerCase();
@@ -3490,7 +4074,7 @@ async function delStaff(id){
 
 // ======================================================= 管理後台：選單管理
 const SALES_ROLES = ['業務','售前業務'];
-const OPT_CATS = ['order_type','case_status','site_location','staff_role'];
+const OPT_CATS = ['order_type','case_status','site_location','staff_role','pm_type','pm_status','pm_role','pm_check_status'];
 // ---------- 拖拉排序（選單管理、案件類型）：列需有 data-di＝索引；放在目標列上半部＝之前、下半部＝之後
 // ---------- 拖拉時自動捲動：游標靠近捲動區（對話視窗、表格區或整個網頁）上下邊緣時自動往上／往下捲，越靠近越快；
 // 游標移出視窗外時持續捲動，放開或取消拖拉即停止。所有拖拉排序（選單管理、年度設定、欄位設定）共用
@@ -3606,7 +4190,7 @@ async function renderOptMgr(){
       <thead><tr><th style="width:100px">序號／順序</th><th>項目名稱</th>${m.tables.map(t=>`<th class="n">${t}</th>`).join('')}<th style="width:${cat==='domain'?360:220}px"></th></tr></thead><tbody data-cat="${cat}">` +
       (n ? m.items.map((it,i)=>`<tr data-di="${i}" title="編輯模式中可拖拉調整順序"><td><span class="dd-grip" title="拖拉調整順序">⋮⋮</span><span class="muted" style="display:inline-block;width:24px;text-align:right;margin-right:6px">${i+1}</span></td>
           <td>${esc(it.value)}${cat==='case_status' && it.value===m.default ? ' <span class="tag ok" title="新增機會案源時自動帶入">預設值</span>' : ''}</td>${use(it.usage)}
-          <td style="text-align:right;white-space:nowrap">${cat!=='staff_role' && Object.values(it.usage).some(v=>v) ? `<button onclick="reclassOpt('${cat}',${i})" title="逐筆或批次把使用此項目的資料改為其他項目">重新分類</button> ` : ''}${cat==='case_status' ? (it.value===m.default ? `<button onclick="setCaseDefault('')" title="取消預設值，新增案源時案件狀態空白">取消預設</button> ` : `<button onclick="setCaseDefault(S.optm.case_status.items[${i}].value)" title="新增機會案源時自動帶入此項目">設為預設</button> `) : ''}<button onclick="editOpt('${cat}',${i})">編輯</button> <button class="danger" onclick="delOpt('${cat}',${i})">刪除</button></td></tr>`).join('')
+          <td style="text-align:right;white-space:nowrap">${(m.fixed||[]).includes(it.value) ? '<span class="tag gray" title="系統固定使用，不能改名或刪除">系統固定</span>' : `${cat!=='staff_role' && !cat.startsWith('pm_') && Object.values(it.usage).some(v=>v) ? `<button onclick="reclassOpt('${cat}',${i})" title="逐筆或批次把使用此項目的資料改為其他項目">重新分類</button> ` : ''}${cat==='case_status' ? (it.value===m.default ? `<button onclick="setCaseDefault('')" title="取消預設值，新增案源時案件狀態空白">取消預設</button> ` : `<button onclick="setCaseDefault(S.optm.case_status.items[${i}].value)" title="新增機會案源時自動帶入此項目">設為預設</button> `) : ''}<button onclick="editOpt('${cat}',${i})">編輯</button> <button class="danger" onclick="delOpt('${cat}',${i})">刪除</button>`}</td></tr>`).join('')
          : `<tr><td colspan="${3+m.tables.length}" class="empty">尚無項目</td></tr>`) +
       `</tbody></table></div>
       <div class="bar edonly" style="margin:12px 0 0"><input id="opt-new-${cat}" placeholder="新增${m.label}名稱" style="flex:1" onkeydown="if(event.key==='Enter')addOpt('${cat}')"><button class="pri" onclick="addOpt('${cat}')">新增</button></div>` +
@@ -4038,7 +4622,8 @@ async function doDelOpt(cat, i){
 
 // ======================================================= 管理後台
 const STATUS = {unverified:['待 Email 驗證','gray'], pending:['待授權','warn'], active:['啟用','ok'], disabled:['停用','bad'], rejected:['已駁回','bad']};
-const PAGE_NAME = {dashboard:'簽約達成率看板', revenue:'營收達成率看板', orders:'已簽約訂單', payments:'收款明細', opps:'機會案源', convert:'資料轉換', settings:'目標與設定', logs:'使用紀錄', trash:'回收桶',
+const PAGE_NAME = {dashboard:'簽約達成率看板', revenue:'營收達成率看板', orders:'已簽約訂單', payments:'收款明細', opps:'機會案源', convert:'資料轉換', settings:'目標與設定',
+  pm_dash:'專案總覽', pm_projects:'專案', pm_gantt:'專案期程', pm_load:'人員投入', pm_templates:'生命週期範本', logs:'使用紀錄', trash:'回收桶',
   adm_users:'帳號管理', adm_roles:'角色管理', adm_staff:'人員管理', adm_options:'選單管理', adm_prob:'成案機率等級', adm_config:'寄信與申請設定'};
 const ACT_NAME = {view:'檢視', create:'新增', edit:'編輯', delete:'刪除', export:'匯出'};
 let admTab = 'users';

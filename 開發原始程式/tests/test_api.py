@@ -1009,6 +1009,7 @@ def run(log):
     check("轉換範本：刪除", call(A, "DELETE", "/api/convert/templates/%d" % tid)[0] == 200 and not call(A, "GET", "/api/convert/templates")[1])
     check("一般匯入維持原行為", call(A, "POST", "/api/import/opps", raw="客戶名稱,預估金額(未稅)\n一般匯入客,100\n".encode())[1]["imported"] == 1)
     run_v057(log)
+    run_v058(log)
 
 
 def run_v057(log):
@@ -1130,6 +1131,151 @@ def run_v057(log):
     finally:
         server.DB_PATH = old_path
     check("升級前自動備份到 data\\備份", name and name.startswith("sales_v0.56升級前_") and os.path.exists(os.path.join(tmp2, "備份", name)), name)
+
+
+
+def run_v058(log):
+    """v0.58：專案管理（生命週期範本、專案、查核點、成員、推進、附件、人員投入、回收桶、歷程）"""
+    A = ADMIN_OP[0]
+    opt = call(A, "GET", "/api/options")[1]
+    check("專案管理：預設選單", "專案經理（PJM）" in opt["pm_role"] and "已完成" in opt["pm_check_status"] and "建置專案" in opt["pm_type"])
+    check("專案管理：固定項目不能改名", call(A, "PUT", "/api/admin/options/pm_check_status", {"old": "已完成", "value": "完成"})[0] == 400)
+    check("專案管理：固定項目不能刪除", call(A, "DELETE", "/api/admin/options/pm_status", {"value": "已結案"})[0] == 400)
+    check("專案管理：查核點狀態可新增", call(A, "POST", "/api/admin/options/pm_check_status", {"value": "待確認"})[0] == 200)
+    s, t = call(A, "GET", "/api/pm/templates")
+    check("範本：預設範例", s == 200 and any(x["name"] == "建置專案（範例）" and x["n_phases"] == 5 for x in t["rows"]), t)
+    tpl = {"name": "測試範本", "ptype": "建置專案", "phases": [
+        {"name": "立案", "days": 10, "checks": [{"name": "立案單", "required": True, "role": "專案經理（PJM）", "due_days": 3, "items": ["填單", "主管簽核"]}]},
+        {"name": "執行", "days": 20, "checks": [{"name": "建置", "required": True, "need_file": True, "due_days": 15},
+                                              {"name": "選配", "required": False}]},
+        {"name": "驗收", "checks": [{"name": "驗收完成", "required": True}]}]}
+    s, r = call(A, "POST", "/api/pm/templates", tpl)
+    tid = r.get("id")
+    check("範本：新增", s == 200 and tid)
+    check("範本：名稱不可重複", call(A, "POST", "/api/pm/templates", tpl)[0] == 400)
+    check("範本：角色須在選單", call(A, "POST", "/api/pm/templates", dict(tpl, name="X", phases=[{"name": "a", "checks": [{"name": "b", "role": "亂填"}]}]))[0] == 400)
+    # 由訂單建立專案
+    s, r = call(A, "POST", "/api/orders", {"project_no": "PM-001", "open_date": "2026-03-01", "customer": "專案客", "amount": 500000, "domain": "智慧能源"})
+    oid = r["id"]
+    s, r = call(A, "POST", "/api/pm/projects", {"project_no": "PM-001", "name": "專案甲", "customer": "專案客", "ptype": "建置專案", "status": "執行中",
+                                                "domain": "智慧能源", "open_date": "2026-03-01", "due_date": "2026-12-31", "order_id": oid, "tpl_id": tid})
+    pid = r.get("id")
+    check("專案：由訂單建立並套用範本（案件ID＝專案代號）", s == 200 and r["case_id"] == "PM-001", r)
+    s, r = call(A, "POST", "/api/pm/projects", {"project_no": "PM-001", "name": "專案甲第二筆"})
+    check("專案：同代號第二筆加 -2", s == 200 and r["case_id"] == "PM-001-2", r)
+    pid2 = r["id"]
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "售前案", "ptype": "售前"})
+    check("專案：售前案自動編 PS01", r.get("case_id") == "PS01", r)
+    check("專案：名稱必填", call(A, "POST", "/api/pm/projects", {"ptype": "售前"})[0] == 400)
+    check("專案：案件ID 不可重複", call(A, "POST", "/api/pm/projects", {"case_id": "PS01", "name": "重複"})[0] == 400)
+    s, d = call(A, "GET", "/api/pm/projects/%d" % pid)
+    ph = d["phases"]
+    ck = {k["name"]: k for k in d["checks"]}
+    check("專案：階段依天數排出預計日期", [x["name"] for x in ph] == ["立案", "執行", "驗收"] and ph[0]["plan_start"] == "2026-03-01"
+          and ph[0]["plan_end"] == "2026-03-10" and ph[1]["plan_start"] == "2026-03-11" and d["project"]["cur_phase_id"] == ph[0]["id"], ph)
+    check("查核點：預計完成日＝階段開始＋N 天、檢核項目", ck["立案單"]["due_date"] == "2026-03-04" and len(ck["立案單"]["items"]) == 2
+          and ck["立案單"]["status"] == "未開始", ck["立案單"])
+    check("專案：對應訂單金額", d["project"]["order"]["amount"] == 500000)
+    # 推進：必要查核點未完成被擋
+    s, r = call(A, "POST", "/api/pm/projects/%d/advance" % pid, {})
+    check("推進：必要查核點未完成時擋下並列出", s == 409 and r["blocked"][0]["name"] == "立案單", r)
+    check("推進：強制需填原因", call(A, "POST", "/api/pm/projects/%d/advance" % pid, {"force": True})[0] == 400)
+    k1 = ck["立案單"]["id"]
+    check("查核點：完成需填完成日期", call(A, "PUT", "/api/pm/checks/%d" % k1, {"status": "已完成"})[0] == 400)
+    check("查核點：狀態須在選單", call(A, "PUT", "/api/pm/checks/%d" % k1, {"status": "亂填"})[0] == 400)
+    s, _ = call(A, "PUT", "/api/pm/checks/%d" % k1, {"status": "已完成", "done_date": "2026-03-03", "owner": "",
+                                                    "items": [{"text": "填單", "done": True}, {"text": "主管簽核", "done": True}]})
+    check("查核點：標示完成", s == 200)
+    check("推進：必要查核點完成後可推進", call(A, "POST", "/api/pm/projects/%d/advance" % pid, {})[0] == 200)
+    d = call(A, "GET", "/api/pm/projects/%d" % pid)[1]
+    ck = {k["name"]: k for k in d["checks"]}
+    today = __import__("datetime").date.today()
+    check("推進：目前階段改為執行、預計完成日依實際開始重算", d["project"]["cur_phase_id"] == ph[1]["id"]
+          and ck["建置"]["due_date"] == (today + __import__("datetime").timedelta(days=15)).isoformat(), ck["建置"])
+    kb = ck["建置"]["id"]
+    check("查核點：需附件時未上傳不能完成", call(A, "PUT", "/api/pm/checks/%d" % kb, {"status": "已完成", "done_date": "2026-04-01"})[0] == 400)
+    s, r = call(A, "POST", "/api/pm/checks/%d/files" % kb, raw="報告內容".encode(), headers={"X-Filename": urllib.parse.quote("建置報告.txt")})
+    fid = r.get("id")
+    check("附件：上傳", s == 200 and fid)
+    s, b = call(A, "GET", "/api/pm/files/%d" % fid)
+    check("附件：下載內容一致", s == 200 and b == "報告內容".encode(), b)
+    check("查核點：上傳後可完成", call(A, "PUT", "/api/pm/checks/%d" % kb, {"status": "已完成", "done_date": "2026-04-01"})[0] == 200)
+    # 成員
+    s, r = call(A, "POST", "/api/admin/staff", {"name_zh": "專案經理甲", "email": "pjm@corp.com.tw", "status": "active"})
+    call(A, "POST", "/api/admin/staff", {"name_zh": "工程師乙", "status": "active"})
+    s, r = call(A, "POST", "/api/pm/members", {"project_id": pid, "role": "專案經理（PJM）", "staff": "專案經理甲", "kind": "主責"})
+    check("成員：新增全期主責", s == 200, r)
+    check("成員：同階段同角色只能 1 位主責", call(A, "POST", "/api/pm/members", {"project_id": pid, "role": "專案經理（PJM）", "staff": "工程師乙", "kind": "主責"})[0] == 400)
+    s, r = call(A, "POST", "/api/pm/members", {"project_id": pid, "role": "RD", "staff": "工程師乙", "kind": "協同", "phase_id": ph[1]["id"], "pct": 50})
+    mid = r.get("id")
+    check("成員：指定階段的協同", s == 200 and mid)
+    check("成員：人員須在人員管理", call(A, "POST", "/api/pm/members", {"project_id": pid, "role": "RD", "staff": "不存在"})[0] == 400)
+    check("成員：參與% 範圍", call(A, "PUT", "/api/pm/members/%d" % mid, {"role": "RD", "staff": "工程師乙", "kind": "協同", "pct": 150})[0] == 400)
+    s, ld = call(A, "GET", "/api/pm/load")
+    check("人員投入：列出成員與階段", s == 200 and any(x["staff"] == "工程師乙" and x["phase"] == "執行" and x["current"] for x in ld["rows"]), ld)
+    # PJM 主責（非編輯者）：可更新查核點、推進；不能改專案基本資料
+    s, rl = call(A, "GET", "/api/admin/roles")
+    vid = [x for x in rl["roles"] if x["name"] == "檢視者"][0]["id"]
+    call(A, "POST", "/api/admin/users", {"email": "pjm@corp.com.tw", "name": "專案經理甲", "password": "Init1234", "must_change": False, "role_id": vid,
+                                        "domain_perms": {"view": [], "edit": []}})
+    J = client(); call(J, "POST", "/api/auth/login", {"email": "pjm@corp.com.tw", "password": "Init1234"})
+    lst = call(J, "GET", "/api/pm/projects")[1]["rows"]
+    check("資料範圍：參與的專案一定看得到（即使應用領域無權）", [x["id"] for x in lst] == [pid], [x["case_id"] for x in lst])
+    check("資料範圍：沒參與也無領域權限的專案看不到", call(J, "GET", "/api/pm/projects/%d" % pid2)[0] == 404)
+    check("PJM 主責：不能修改專案基本資料", call(J, "PUT", "/api/pm/projects/%d" % pid, {"name": "改名"})[0] == 403)
+    check("PJM 主責：可更新查核點", call(J, "PUT", "/api/pm/checks/%d" % ck["選配"]["id"], {"status": "不適用"})[0] == 200)
+    s, r = call(J, "POST", "/api/pm/projects/%d/advance" % pid, {})
+    check("PJM 主責：可推進階段", s == 200, r)
+    check("PJM 主責：跳過或退回階段需編輯權限", call(J, "POST", "/api/pm/projects/%d/advance" % pid, {"to": ph[0]["id"]})[0] == 403)
+    s, mychecks = call(J, "GET", "/api/pm/checks")
+    check("看板：列出可查看專案的未完成查核點", s == 200 and {x["name"] for x in mychecks["rows"]} == {"驗收完成"}, mychecks)
+    # 結構編輯
+    d = call(A, "GET", "/api/pm/projects/%d" % pid)[1]
+    phs = []
+    for x in d["phases"]:
+        cks = [{"id": k["id"], "name": k["name"], "required": k["required"], "role": k["role"], "due_days": k["due_days"], "need_file": k["need_file"]}
+               for k in d["checks"] if k["phase_id"] == x["id"]]
+        phs.append({"id": x["id"], "name": x["name"], "plan_start": x["plan_start"], "plan_end": x["plan_end"], "checks": cks})
+    phs[2]["checks"].append({"name": "請款", "required": True})
+    phs.append({"name": "維運", "checks": []})
+    s, r = call(A, "PUT", "/api/pm/projects/%d/structure" % pid, {"phases": phs})
+    d2 = call(A, "GET", "/api/pm/projects/%d" % pid)[1]
+    check("結構：新增查核點與階段，既有狀態保留", s == 200 and len(d2["phases"]) == 4 and any(k["name"] == "請款" for k in d2["checks"])
+          and [k for k in d2["checks"] if k["name"] == "立案單"][0]["status"] == "已完成", r)
+    # 同步範本：範本加查核點後同步
+    tpl2 = dict(tpl); tpl2["phases"] = [dict(x) for x in tpl["phases"]]
+    tpl2["phases"][2] = {"name": "驗收", "checks": [{"name": "驗收完成", "required": True}, {"name": "結案報告", "required": True}]}
+    call(A, "PUT", "/api/pm/templates/%d" % tid, tpl2)
+    s, r = call(A, "POST", "/api/pm/projects/%d/sync" % pid)
+    check("同步範本變更：補上新增的查核點", s == 200 and r["checks"] == 1, r)
+    # 以其他專案作為範本
+    s, r = call(A, "POST", "/api/pm/projects/%d/apply" % pid2, {"src_project_id": pid})
+    d3 = call(A, "GET", "/api/pm/projects/%d" % pid2)[1]
+    check("套用：以特定專案作為範本（狀態重設）", s == 200 and len(d3["phases"]) == 4 and all(k["status"] == "未開始" for k in d3["checks"])
+          and d3["project"]["tpl_name"].startswith("專案 PM-001"), d3["project"])
+    s, r = call(A, "POST", "/api/pm/templates/from-project", {"project_id": pid, "name": "由專案甲建立"})
+    check("範本：由專案建立", s == 200 and call(A, "GET", "/api/pm/templates/%d" % r["id"])[1]["phases"][0]["name"] == "立案")
+    # 更換範本：保留已完成
+    s, r = call(A, "POST", "/api/pm/projects/%d/apply" % pid, {"tpl_id": [x for x in t["rows"] if x["name"] == "建置專案（範例）"][0]["id"]})
+    d4 = call(A, "GET", "/api/pm/projects/%d" % pid)[1]
+    check("更換範本：已完成的查核點保留到同名階段", s == 200 and any(k["name"] == "立案單" and k["status"] == "已完成" for k in d4["checks"])
+          and [x["name"] for x in d4["phases"]][0] == "立案", [x["name"] for x in d4["phases"]])
+    # 歷程
+    s, h = call(A, "GET", "/api/history/pm_projects/%d" % pid)
+    acts = {x["action"] for x in h["rows"]}
+    check("更新歷程：專案、查核點、成員", {"新增專案", "套用生命週期", "更新查核點", "推進專案階段", "新增專案成員", "上傳附件"} <= acts, acts)
+    # 刪除、回收桶、還原
+    check("專案：刪除移到回收桶", call(A, "DELETE", "/api/pm/projects/%d" % pid)[0] == 200 and call(A, "GET", "/api/pm/projects/%d" % pid)[0] == 404)
+    tr = [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["kind"] == "pm_projects"][0]
+    s, _ = call(A, "POST", "/api/trash/%d/restore" % tr["id"])
+    d5 = call(A, "GET", "/api/pm/projects/%d" % pid)[1]
+    check("回收桶：還原專案（階段、查核點、成員、附件）", s == 200 and len(d5["checks"]) == len(d4["checks"]) and len(d5["members"]) == 2
+          and any(k["files"] for k in d5["checks"]), d5["project"])
+    check("附件：還原後仍可下載", call(A, "GET", "/api/pm/files/%d" % fid)[0] == 200)
+    check("附件：刪除", call(A, "DELETE", "/api/pm/files/%d" % fid)[0] == 200 and call(A, "GET", "/api/pm/files/%d" % fid)[0] == 404)
+    check("範本：刪除（已套用專案保留）", call(A, "DELETE", "/api/pm/templates/%d" % tid)[0] == 200
+          and len(call(A, "GET", "/api/pm/projects/%d" % pid2)[1]["phases"]) == 4)
+    check("預設角色：編輯者有專案權限", [x for x in rl["roles"] if x["name"] == "編輯者"][0]["perms"]["pm_projects"]["edit"])
 
 
 if __name__ == "__main__":

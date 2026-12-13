@@ -30,10 +30,11 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote, unquote
+import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.57"
+APP_VERSION = "v0.58"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -54,6 +55,10 @@ DEFAULT_OPTIONS = {
     "sales": [],
     "staff_role": ["業務", "售前業務", "PDM", "PJM", "PE", "助理"],
     "case_status": ["新案源", "持續追蹤", "等待客戶回覆", "暫緩"],
+    "pm_role": ["業務（Sales）", "售前（Pre-sales）", "產品經理（PDM）", "專案經理（PJM）", "專案執行", "RD PM", "RD", "維運（PE）", "專案助理"],
+    "pm_type": ["建置專案", "維運專案", "售前", "產品開發", "內部/行政"],
+    "pm_status": ["售前", "開發中", "執行中", "維運中", "暫停", "已結案", "取消"],
+    "pm_check_status": ["未開始", "進行中", "已完成", "不適用"],
     "site_location": ["臺北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣",
                       "嘉義市", "嘉義縣", "臺南市", "高雄市", "屏東縣", "宜蘭縣", "花蓮縣", "臺東縣", "澎湖縣", "金門縣", "連江縣"],
 }
@@ -73,6 +78,12 @@ PAGES = {
     "settings": ["view", "edit"],
     "logs": ["view", "export"],
     "convert": ["view", "edit"],          # 資料轉換：view＝使用轉換匯入、edit＝建立／修改轉換範本
+    # 專案管理（v0.58）
+    "pm_dash": ["view"],                       # 專案總覽
+    "pm_projects": ["view", "create", "edit", "delete", "export"],
+    "pm_gantt": ["view", "export"],            # 專案期程（甘特圖）
+    "pm_load": ["view", "export"],             # 人員投入分析
+    "pm_templates": ["view", "edit"],          # 生命週期範本
     "trash": ["view", "edit"],            # 回收桶：view＝查看（還原需該資料頁的「刪除」權限）、edit＝永久刪除
     # 管理後台各頁（依角色逐項授權）
     "adm_users": ["view", "edit"],
@@ -91,6 +102,7 @@ TRASH_DAYS = 90                         # 回收桶保留天數，到期自動�
 
 PAGE_NAMES = {"dashboard": "簽約達成率看板", "revenue": "營收達成率看板", "orders": "已簽約訂單", "payments": "收款明細",
               "opps": "機會案源", "settings": "目標與設定", "logs": "使用紀錄", "convert": "資料轉換", "admin": "管理後台",
+              "pm_dash": "專案總覽", "pm_projects": "專案", "pm_gantt": "專案期程", "pm_load": "人員投入", "pm_templates": "生命週期範本",
               "trash": "回收桶", "adm_users": "帳號管理", "adm_roles": "角色管理", "adm_staff": "人員管理",
               "adm_options": "選單管理", "adm_prob": "成案機率等級", "adm_config": "寄信與申請設定"}
 ACT_NAMES = {"view": "檢視", "create": "新增", "edit": "編輯", "delete": "刪除", "export": "匯出"}
@@ -329,6 +341,7 @@ def init_db():
         c.execute("CREATE INDEX IF NOT EXISTS ix_audit_rec ON audit(rec_kind, rec_id)")
         c.execute("CREATE INDEX IF NOT EXISTS ix_audit_par ON audit(rec_kind, rec_parent)")
         trash_purge(c)
+        pm_tables(c)
         for cat, vals in DEFAULT_OPTIONS.items():
             if not c.execute("SELECT 1 FROM options WHERE category=?", (cat,)).fetchone():
                 for i, v in enumerate(vals):
@@ -399,13 +412,19 @@ def set_setting(c, key, value):
 ACCOUNT_ACTS = {"登入", "登出", "登入失敗", "變更密碼", "重設密碼", "申請重設密碼", "申請帳號", "完成 Email 驗證", "初始設定"}
 ADMIN_ACTS = {"新增人員", "修改人員", "刪除人員", "設定帳號", "授權開通", "刪除帳號", "重設他人密碼", "取消密碼重設申請", "解除鎖定", "修改寄信設定", "修改允許申請網域",
               "新增帳號", "新增選單項目", "修改選單項目", "刪除選單項目", "調整選單順序", "重新分類", "轉為第2階", "設定預設值", "設定年度應用領域", "取消年度應用領域設定", "建立年度應用領域", "移動第2階", "設定成案機率等級",
-              "新增角色", "修改角色", "刪除角色"}
+              "新增角色", "修改角色", "刪除角色", "新增生命週期範本", "修改生命週期範本", "刪除生命週期範本"}
 # 由管理後台「選單管理」維護的選單：類別 → (名稱, 使用此欄位的資料表欄位)
 ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已簽約訂單"), ("opportunities", "order_type", "機會案源")]),
                  "domain": ("應用領域", [("orders", "domain", "已簽約訂單"), ("opportunities", "domain", "機會案源")]),
                  "staff_role": ("人員角色", [("staff", "roles", "人員")]),
                  "case_status": ("案件狀態", [("opportunities", "case_status", "機會案源")]),
-                 "site_location": ("案場位置", [("opportunities", "site_location", "機會案源")])}
+                 "site_location": ("案場位置", [("opportunities", "site_location", "機會案源")]),
+                 "pm_role": ("專案角色", [("pm_members", "role", "專案成員"), ("pm_checks", "role", "專案查核點"), ("pm_tpl_checks", "role", "範本查核點")]),
+                 "pm_type": ("專案類型", [("pm_projects", "ptype", "專案"), ("pm_templates", "ptype", "生命週期範本")]),
+                 "pm_status": ("專案狀態", [("pm_projects", "status", "專案")]),
+                 "pm_check_status": ("查核點狀態", [("pm_checks", "status", "專案查核點")])}
+# 系統固定使用、不可改名或刪除的選單項目
+OPT_FIXED = {"pm_check_status": ("未開始", "已完成", "不適用"), "pm_status": ("暫停", "已結案", "取消")}
 JSON_COLS = {("staff", "roles")}       # 以 JSON 陣列儲存多個值的欄位
 
 
@@ -921,7 +940,14 @@ def role_name(c, u):
 
 # ---------- 回收桶：刪除的資料先移到回收桶（可還原），TRASH_DAYS 天後自動永久刪除
 TRASH_KINDS = {"orders": ("已簽約訂單", "orders"), "payments": ("收款明細", "payments"),
-               "opportunities": ("機會案源", "opps"), "opp_logs": ("處理進度紀錄", "opps")}
+               "opportunities": ("機會案源", "opps"), "opp_logs": ("處理進度紀錄", "opps"), "pm_projects": ("專案", "pm_projects")}
+
+
+def trash_files_cleanup(t):
+    """永久刪除專案時一併刪除附件檔"""
+    if t["kind"] == "pm_projects":
+        for f in json.loads(t["data"] or "{}").get("files") or []:
+            pm_file_remove(f)
 
 
 def trash_put(c, user, kind, rid, label, detail, data, dom=None, sub=None, ydate=None):
@@ -932,7 +958,9 @@ def trash_put(c, user, kind, rid, label, detail, data, dom=None, sub=None, ydate
 
 def trash_purge(c, user=None):
     cut = (datetime.datetime.now() - datetime.timedelta(days=TRASH_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
-    old = c.execute("SELECT id, kind, label FROM trash WHERE deleted_at < ?", (cut,)).fetchall()
+    old = c.execute("SELECT id, kind, label, data FROM trash WHERE deleted_at < ?", (cut,)).fetchall()
+    for t in old:
+        trash_files_cleanup(t)
     if old:
         c.execute("DELETE FROM trash WHERE deleted_at < ?", (cut,))
         audit(c, user, "回收桶自動清除", "%d 筆" % len(old), "超過 %d 天：%s" % (
@@ -2660,6 +2688,351 @@ def conv_tpl_clean(d):
     return name, kind, cfg_json, json.dumps([str(x)[:200] for x in src[:300]], ensure_ascii=False)
 
 
+# ================================================================ 專案管理（v0.58）
+# 生命週期範本（階段 → 查核點）、專案、專案階段與查核點、專案成員；與業績管理共用帳號、角色、人員、應用領域、訂單、案源
+PM_ACT = "已完成"                   # 查核點狀態：完成（不可改名或刪除）
+PM_NA = "不適用"
+PM_TODO = "未開始"
+PM_CHECK_FIXED = (PM_TODO, PM_ACT, PM_NA)
+PM_INACTIVE = ("暫停", "已結案", "取消")   # 不列入提醒、人員投入的專案狀態（不可改名或刪除）
+PM_KINDS = ("主責", "協同")
+PM_FILE_MAX = 20 * 1024 * 1024
+PM_PROJ_FIELDS = ["case_id", "project_no", "name", "customer", "ptype", "status", "domain", "sub_domain", "open_date",
+                  "due_date", "closed_date", "order_id", "opp_id", "note"]
+PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專案名稱", "customer": "客戶", "ptype": "專案類型",
+             "status": "專案狀態", "domain": "應用領域", "sub_domain": "第2階", "open_date": "立案日期", "due_date": "預計結案",
+             "closed_date": "實際結案", "order_id": "對應訂單", "opp_id": "對應案源", "note": "備註",
+             "owner": "負責人", "due_date_c": "預計完成日", "done_date": "完成日期", "role": "負責角色", "kind": "類型",
+             "staff": "人員", "pct": "參與%", "phase": "階段"}
+PM_CHECK_EDIT = ["status", "owner", "due_date", "done_date", "note"]
+
+
+def pm_tables(c):
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS pm_templates(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, ptype TEXT, note TEXT,
+        sort INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT, updated_by TEXT);
+    CREATE TABLE IF NOT EXISTS pm_tpl_phases(id INTEGER PRIMARY KEY AUTOINCREMENT, tpl_id INTEGER, name TEXT, days INTEGER, sort INTEGER);
+    CREATE TABLE IF NOT EXISTS pm_tpl_checks(id INTEGER PRIMARY KEY AUTOINCREMENT, phase_id INTEGER, name TEXT, descr TEXT, required INTEGER DEFAULT 1,
+        items TEXT DEFAULT '[]', role TEXT, due_days INTEGER, need_file INTEGER DEFAULT 0, sort INTEGER);
+    CREATE TABLE IF NOT EXISTS pm_projects(id INTEGER PRIMARY KEY AUTOINCREMENT, case_id TEXT UNIQUE NOT NULL, project_no TEXT, name TEXT NOT NULL,
+        customer TEXT, ptype TEXT, status TEXT, domain TEXT, sub_domain TEXT, open_date TEXT, due_date TEXT, closed_date TEXT,
+        tpl_id INTEGER, tpl_name TEXT, cur_phase_id INTEGER, order_id INTEGER, opp_id INTEGER, note TEXT,
+        created_at TEXT, created_by TEXT, updated_at TEXT);
+    CREATE TABLE IF NOT EXISTS pm_phases(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER, name TEXT, sort INTEGER,
+        plan_start TEXT, plan_end TEXT, act_start TEXT, act_end TEXT);
+    CREATE TABLE IF NOT EXISTS pm_checks(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER, phase_id INTEGER, name TEXT, descr TEXT,
+        required INTEGER DEFAULT 1, items TEXT DEFAULT '[]', role TEXT, due_days INTEGER, need_file INTEGER DEFAULT 0, sort INTEGER,
+        owner TEXT, due_date TEXT, due_manual INTEGER DEFAULT 0, status TEXT, done_date TEXT, note TEXT, updated_at TEXT, updated_by TEXT);
+    CREATE TABLE IF NOT EXISTS pm_members(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER, phase_id INTEGER, role TEXT, staff TEXT,
+        kind TEXT, pct REAL, note TEXT, created_at TEXT, updated_at TEXT);
+    CREATE TABLE IF NOT EXISTS pm_files(id INTEGER PRIMARY KEY AUTOINCREMENT, check_id INTEGER, project_id INTEGER, name TEXT, path TEXT,
+        size INTEGER, uploaded_by TEXT, uploaded_at TEXT);
+    CREATE INDEX IF NOT EXISTS ix_pm_ph ON pm_phases(project_id);
+    CREATE INDEX IF NOT EXISTS ix_pm_ck ON pm_checks(project_id);
+    CREATE INDEX IF NOT EXISTS ix_pm_mb ON pm_members(project_id);
+    """)
+    if get_setting(c, "pm_init") is None:
+        pm_seed(c)
+
+
+def pm_seed(c):
+    """第一次啟用專案管理：預設角色加入新頁面權限、建立範例生命週期範本"""
+    for r in c.execute("SELECT * FROM roles WHERE sys IN ('editor','viewer')").fetchall():
+        p = clean_perms(json.loads(r["perms"] or "{}"))
+        v = {"view": True}
+        if r["sys"] == "editor":
+            allp = full_perms()
+            p.update({k: allp[k] for k in ("pm_dash", "pm_projects", "pm_gantt", "pm_load")})
+            p["pm_templates"] = v
+        else:
+            p.update({k: v for k in ("pm_dash", "pm_projects", "pm_gantt", "pm_load", "pm_templates")})
+        c.execute("UPDATE roles SET perms=?, updated_at=? WHERE id=?", (json.dumps(clean_perms(p), ensure_ascii=False), now(), r["id"]))
+    role_sync(c)
+    if not c.execute("SELECT 1 FROM pm_templates").fetchone():
+        tid = c.execute("INSERT INTO pm_templates(name, ptype, note, sort, created_at, updated_at, updated_by) VALUES(?,?,?,?,?,?,?)",
+                        ("建置專案（範例）", "建置專案", "系統建立的範例，可依實際作業修改或刪除", 0, now(), now(), "系統")).lastrowid
+        sample = [("立案", 14, [("專案立案", "專案經理（PJM）", 3), ("成員指派", "專案經理（PJM）", 7)]),
+                  ("規劃", 30, [("需求確認", "專案經理（PJM）", 14), ("專案計畫書", "專案經理（PJM）", 30)]),
+                  ("執行", 90, [("建置完成", "專案執行", None)]),
+                  ("驗收", 30, [("驗收文件送出", "專案經理（PJM）", 7), ("驗收完成", "專案經理（PJM）", 21), ("請款", "業務（Sales）", 30)]),
+                  ("維運", 0, [("移交維運", "維運（PE）", 14)])]
+        for i, (pn, days, checks) in enumerate(sample):
+            pid = c.execute("INSERT INTO pm_tpl_phases(tpl_id, name, days, sort) VALUES(?,?,?,?)", (tid, pn, days or None, i)).lastrowid
+            for j, (cn, role, dd) in enumerate(checks):
+                c.execute("""INSERT INTO pm_tpl_checks(phase_id, name, required, items, role, due_days, need_file, sort)
+                             VALUES(?,?,1,'[]',?,?,0,?)""", (pid, cn, role, dd, j))
+    set_setting(c, "pm_init", now())
+
+
+def pm_add_days(d, n):
+    try:
+        return (datetime.date.fromisoformat(d) + datetime.timedelta(days=int(n))).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def pm_date(v, label):
+    v = excel_date(txt(v)) if v not in (None, "") else None
+    if v and not re.match(r"^\d{4}-\d{2}-\d{2}$", v):
+        raise ApiError("%s 格式不正確（例：2026-12-31）" % label)
+    return v
+
+
+def pm_items(v):
+    out = []
+    for x in (v if isinstance(v, list) else []):
+        if isinstance(x, dict):
+            t = txt(x.get("text"))
+            if t:
+                out.append({"text": t[:200], "done": bool(x.get("done"))})
+        elif txt(x):
+            out.append({"text": txt(x)[:200], "done": False})
+    return out[:50]
+
+
+def pm_staff_names(c, user):
+    """登入帳號對應的人員姓名（依 Email 或姓名比對人員管理）"""
+    out = {r["name_zh"] for r in c.execute("SELECT name_zh FROM staff WHERE lower(email)=lower(?) OR name_zh=?",
+                                          (user["email"], user["name"] or ""))}
+    if user.get("name"):
+        out.add(user["name"])
+    return out
+
+
+def pm_lead_roles(c):
+    return [v for v in opt_list(c, "pm_role") if "PJM" in v or "專案經理" in v]
+
+
+def opt_list(c, cat):
+    return [r["value"] for r in c.execute("SELECT value FROM options WHERE category=? ORDER BY sort", (cat,))]
+
+
+def pm_can_see(c, user, scope, p, mine=None):
+    if dom_ok(scope, "view", p["domain"], c, p["sub_domain"], p["open_date"]):
+        return True
+    mine = mine if mine is not None else pm_staff_names(c, user)
+    return bool(mine) and bool(c.execute("SELECT 1 FROM pm_members WHERE project_id=? AND staff IN (%s)" % ",".join("?" * len(mine)),
+                                         [p["id"]] + list(mine)).fetchone())
+
+
+def pm_can_edit(c, user, scope, p):
+    return bool(user_perms(user)["pm_projects"]["edit"] and dom_ok(scope, "edit", p["domain"], c, p["sub_domain"], p["open_date"]))
+
+
+def pm_is_lead(c, user, p, mine=None):
+    mine = mine if mine is not None else pm_staff_names(c, user)
+    leads = pm_lead_roles(c)
+    if not mine or not leads:
+        return False
+    return bool(c.execute("SELECT 1 FROM pm_members WHERE project_id=? AND kind='主責' AND role IN (%s) AND staff IN (%s)" % (
+        ",".join("?" * len(leads)), ",".join("?" * len(mine))), [p["id"]] + leads + list(mine)).fetchone())
+
+
+def pm_label(p):
+    return "%s｜%s" % (p["case_id"], p["name"])
+
+
+def pm_next_case_id(c, project_no=None, ptype=None):
+    if project_no:
+        base, i = project_no, 1
+        cid = base
+        while c.execute("SELECT 1 FROM pm_projects WHERE case_id=?", (cid,)).fetchone():
+            i += 1
+            cid = "%s-%d" % (base, i)
+        return cid
+    pre = "PS" if (ptype or "").startswith("售前") else "PJ"
+    n = 0
+    for r in c.execute("SELECT case_id FROM pm_projects WHERE case_id LIKE ?", (pre + "%",)):
+        m = re.match(r"^%s(\d+)$" % pre, r["case_id"])
+        if m:
+            n = max(n, int(m.group(1)))
+    return "%s%02d" % (pre, n + 1)
+
+
+def pm_clean_project(c, d, old=None):
+    o = {k: txt(d.get(k)) for k in PM_PROJ_FIELDS}
+    if not o["name"]:
+        raise ApiError("請填寫專案名稱")
+    for k, lbl in (("open_date", "立案日期"), ("due_date", "預計結案"), ("closed_date", "實際結案")):
+        o[k] = pm_date(d.get(k), lbl)
+    if o["open_date"] and o["due_date"] and o["due_date"] < o["open_date"]:
+        raise ApiError("預計結案不可早於立案日期")
+    o["order_id"] = int(d["order_id"]) if str(d.get("order_id") or "").isdigit() else None
+    o["opp_id"] = int(d["opp_id"]) if str(d.get("opp_id") or "").isdigit() else None
+    if o["order_id"] and not c.execute("SELECT 1 FROM orders WHERE id=?", (o["order_id"],)).fetchone():
+        raise ApiError("對應的訂單不存在")
+    if o["opp_id"] and not c.execute("SELECT 1 FROM opportunities WHERE id=?", (o["opp_id"],)).fetchone():
+        raise ApiError("對應的案源不存在")
+    if not o["status"]:
+        o["status"] = (opt_list(c, "pm_status") or [""])[0] or None
+    if not o["case_id"]:
+        o["case_id"] = old["case_id"] if old else pm_next_case_id(c, o["project_no"], o["ptype"])
+    if len(o["case_id"]) > 40:
+        raise ApiError("案件ID 不超過 40 字")
+    if c.execute("SELECT 1 FROM pm_projects WHERE case_id=? AND id<>?", (o["case_id"], old["id"] if old else -1)).fetchone():
+        raise ApiError("案件ID「%s」已存在" % o["case_id"])
+    o = fix_dom(c, o)
+    return o
+
+
+def pm_structure_from_tpl(c, tpl_id):
+    t = c.execute("SELECT * FROM pm_templates WHERE id=?", (tpl_id,)).fetchone()
+    if not t:
+        raise ApiError("找不到生命週期範本")
+    phases = []
+    for ph in c.execute("SELECT * FROM pm_tpl_phases WHERE tpl_id=? ORDER BY sort, id", (tpl_id,)).fetchall():
+        checks = [dict(x, items=json.loads(x["items"] or "[]")) for x in
+                  rows(c.execute("SELECT * FROM pm_tpl_checks WHERE phase_id=? ORDER BY sort, id", (ph["id"],)))]
+        phases.append({"name": ph["name"], "days": ph["days"], "checks": checks})
+    return t, phases
+
+
+def pm_structure_from_project(c, pid):
+    p = c.execute("SELECT * FROM pm_projects WHERE id=?", (pid,)).fetchone()
+    if not p:
+        raise ApiError("找不到作為範本的專案")
+    phases = []
+    for ph in c.execute("SELECT * FROM pm_phases WHERE project_id=? ORDER BY sort, id", (pid,)).fetchall():
+        days = None
+        if ph["plan_start"] and ph["plan_end"]:
+            try:
+                days = (datetime.date.fromisoformat(ph["plan_end"]) - datetime.date.fromisoformat(ph["plan_start"])).days + 1
+            except ValueError:
+                days = None
+        checks = [{"name": x["name"], "descr": x["descr"], "required": x["required"], "role": x["role"], "due_days": x["due_days"],
+                   "need_file": x["need_file"], "items": [{"text": i["text"], "done": False} for i in json.loads(x["items"] or "[]")]}
+                  for x in c.execute("SELECT * FROM pm_checks WHERE phase_id=? ORDER BY sort, id", (ph["id"],))]
+        phases.append({"name": ph["name"], "days": days, "checks": checks})
+    return p, phases
+
+
+def pm_plan_dates(start, phases):
+    """依各階段天數，由開始日依序排出預計起訖日（天數空白者不排）"""
+    out, cur = [], start
+    for ph in phases:
+        d = ph.get("days")
+        if cur and d:
+            end = pm_add_days(cur, int(d) - 1)
+            out.append((cur, end))
+            cur = pm_add_days(end, 1)
+        else:
+            out.append((cur if cur and d else None, None))
+    return out
+
+
+def pm_recalc_due(c, phase_id):
+    """查核點預計完成日＝階段開始日（實際開始，否則預計開始）＋ N 天；手動指定者不變"""
+    ph = c.execute("SELECT * FROM pm_phases WHERE id=?", (phase_id,)).fetchone()
+    base = ph and (ph["act_start"] or ph["plan_start"])
+    for k in c.execute("SELECT id, due_days FROM pm_checks WHERE phase_id=? AND due_manual=0 AND due_days IS NOT NULL", (phase_id,)).fetchall():
+        c.execute("UPDATE pm_checks SET due_date=? WHERE id=?", (pm_add_days(base, k["due_days"]) if base else None, k["id"]))
+
+
+def pm_apply(c, user, p, phases, src_label, tpl_id=None):
+    """套用範本（或其他專案）：建立專案自己的階段與查核點；已完成、不適用的查核點保留"""
+    pid = p["id"]
+    old_ph = {r["id"]: r for r in c.execute("SELECT * FROM pm_phases WHERE project_id=?", (pid,)).fetchall()}
+    cur_name = old_ph[p["cur_phase_id"]]["name"] if p["cur_phase_id"] in old_ph else None
+    keep = c.execute("SELECT * FROM pm_checks WHERE project_id=? AND status IN (?,?)", (pid, PM_ACT, PM_NA)).fetchall()
+    drop = [r["id"] for r in c.execute("SELECT id FROM pm_checks WHERE project_id=? AND status NOT IN (?,?)", (pid, PM_ACT, PM_NA)).fetchall()]
+    for fid_row in c.execute("SELECT * FROM pm_files WHERE check_id IN (%s)" % ",".join("?" * len(drop)), drop).fetchall() if drop else []:
+        pm_file_remove(fid_row)
+    if drop:
+        c.execute("DELETE FROM pm_files WHERE check_id IN (%s)" % ",".join("?" * len(drop)), drop)
+        c.execute("DELETE FROM pm_checks WHERE id IN (%s)" % ",".join("?" * len(drop)), drop)
+    start = p["open_date"] or datetime.date.today().isoformat()
+    plans = pm_plan_dates(start, phases)
+    name2new, new_ids = {}, []
+    for i, ph in enumerate(phases):
+        nid = c.execute("INSERT INTO pm_phases(project_id, name, sort, plan_start, plan_end) VALUES(?,?,?,?,?)",
+                        (pid, ph["name"], i, plans[i][0], plans[i][1])).lastrowid
+        name2new.setdefault(ph["name"], nid)
+        new_ids.append(nid)
+        for j, k in enumerate(ph["checks"]):
+            c.execute("""INSERT INTO pm_checks(project_id, phase_id, name, descr, required, items, role, due_days, need_file, sort, status)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                      (pid, nid, k["name"], k.get("descr"), 1 if k.get("required") else 0,
+                       json.dumps(pm_items(k.get("items")), ensure_ascii=False), k.get("role"), k.get("due_days"),
+                       1 if k.get("need_file") else 0, j, PM_TODO))
+    if not new_ids:
+        raise ApiError("範本沒有任何階段")
+    for k in keep:
+        nph = name2new.get(old_ph[k["phase_id"]]["name"] if k["phase_id"] in old_ph else None, new_ids[0])
+        c.execute("UPDATE pm_checks SET phase_id=?, sort=1000+sort WHERE id=?", (nph, k["id"]))
+    for m in c.execute("SELECT id, phase_id FROM pm_members WHERE project_id=? AND phase_id IS NOT NULL", (pid,)).fetchall():
+        c.execute("UPDATE pm_members SET phase_id=? WHERE id=?", (name2new.get(old_ph[m["phase_id"]]["name"]) if m["phase_id"] in old_ph else None, m["id"]))
+    if old_ph:
+        c.execute("DELETE FROM pm_phases WHERE id IN (%s)" % ",".join("?" * len(old_ph)), list(old_ph))
+    cur = name2new.get(cur_name) or new_ids[0]
+    c.execute("UPDATE pm_phases SET act_start=COALESCE(act_start, ?) WHERE id=?", (start, cur))
+    for nid in new_ids:
+        pm_recalc_due(c, nid)
+    c.execute("UPDATE pm_projects SET tpl_id=?, tpl_name=?, cur_phase_id=?, updated_at=? WHERE id=?", (tpl_id, src_label, cur, now(), pid))
+    audit(c, user, "套用生命週期", pm_label(p), "來源：%s；階段 %d 個；保留已完成／不適用查核點 %d 項" % (src_label, len(phases), len(keep)),
+          rec=("pm_projects", pid))
+
+
+def pm_file_dir(pid):
+    return os.path.join(os.path.dirname(DB_PATH), "附件", "專案管理", str(pid))
+
+
+def pm_file_remove(f):
+    try:
+        os.remove(f["path"])
+    except (OSError, TypeError):
+        pass
+
+
+def pm_project_full(c, pid):
+    p = dict(c.execute("SELECT * FROM pm_projects WHERE id=?", (pid,)).fetchone())
+    ph = rows(c.execute("SELECT * FROM pm_phases WHERE project_id=? ORDER BY sort, id", (pid,)))
+    ck = rows(c.execute("SELECT * FROM pm_checks WHERE project_id=? ORDER BY sort, id", (pid,)))
+    files = collections.defaultdict(list)
+    for f in c.execute("SELECT id, check_id, name, size, uploaded_by, uploaded_at FROM pm_files WHERE project_id=? ORDER BY id", (pid,)):
+        files[f["check_id"]].append(dict(f))
+    for k in ck:
+        k["items"] = json.loads(k["items"] or "[]")
+        k["files"] = files.get(k["id"], [])
+    mb = rows(c.execute("SELECT * FROM pm_members WHERE project_id=? ORDER BY id", (pid,)))
+    if p["order_id"]:
+        o = c.execute("SELECT project_no, amount, customer, project_name FROM orders WHERE id=?", (p["order_id"],)).fetchone()
+        p["order"] = dict(o) if o else None
+    if p["opp_id"]:
+        o = c.execute("SELECT customer, content, est_amount FROM opportunities WHERE id=?", (p["opp_id"],)).fetchone()
+        p["opp"] = dict(o) if o else None
+    return p, ph, ck, mb
+
+
+def pm_summary(c, p, today):
+    """清單用：目前階段、查核點進度、逾期數"""
+    st = collections.Counter()
+    overdue = 0
+    for k in c.execute("SELECT status, due_date, required FROM pm_checks WHERE project_id=?", (p["id"],)):
+        st["all"] += 1
+        if k["status"] in (PM_ACT, PM_NA):
+            st["done"] += 1
+        elif k["due_date"] and k["due_date"] < today and p["status"] not in PM_INACTIVE:
+            overdue += 1
+    cur = c.execute("SELECT name FROM pm_phases WHERE id=?", (p["cur_phase_id"],)).fetchone() if p["cur_phase_id"] else None
+    return {"cur_phase": cur["name"] if cur else "", "checks_all": st["all"], "checks_done": st["done"], "overdue": overdue}
+
+
+def chg_list_pm(fields, before, after, lbl=None):
+    out = []
+    for k in fields:
+        b, a = (before or {}).get(k), (after or {}).get(k)
+        if (a if a != "" else None) == (b if b != "" else None):
+            continue
+        if k == "pct" and num(a) == num(b):
+            continue
+        out.append({"label": (lbl or {}).get(k) or PM_LABELS.get(k, k), "old": "" if b is None else str(b), "new": "" if a is None else str(a)})
+    return out
+
+
+def chg_snapshot_pm(o):
+    return [{"label": PM_LABELS.get(k, k), "old": "", "new": str(o[k])} for k in PM_PROJ_FIELDS if o.get(k) not in (None, "")]
+
+
 # ================================================================ HTTP
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -2776,6 +3149,525 @@ class Handler(BaseHTTPRequestHandler):
         if not user_perms(user)[page].get(act):
             raise ApiError("您沒有此功能的權限，請洽系統管理者", 403)
 
+    # ================================================================ 專案管理 API：/api/pm/...
+    def api_pm(self, c, user, method, parts):
+        need = lambda page, act="view": self.need(user, page, act)  # noqa: E731
+        scope = dom_scope(user)
+        res = parts[1] if len(parts) > 1 else ""
+        pid = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+        sub = parts[3] if len(parts) > 3 else None
+        today = datetime.date.today().isoformat()
+        mine = pm_staff_names(c, user)
+
+        def get_project(i, act="view"):
+            p = c.execute("SELECT * FROM pm_projects WHERE id=?", (i,)).fetchone() if i else None
+            if not p or not pm_can_see(c, user, scope, p, mine):
+                raise ApiError("找不到這個專案，或您沒有查看權限", 404)
+            if act == "edit" and not pm_can_edit(c, user, scope, p):
+                raise ApiError("您沒有編修這個專案的權限（需「專案」編輯權限與該應用領域的編修權限）", 403)
+            return p
+
+        # ---------- 基本資料：選單、範本清單
+        if res == "meta" and method == "GET":
+            return self.send_json({
+                "templates": rows(c.execute("""SELECT t.id, t.name, t.ptype, (SELECT COUNT(*) FROM pm_tpl_phases WHERE tpl_id=t.id) AS n_phases
+                                               FROM pm_templates t ORDER BY sort, id""")),
+                "lead_roles": pm_lead_roles(c), "fixed_check": list(PM_CHECK_FIXED), "inactive": list(PM_INACTIVE),
+                "done": [PM_ACT, PM_NA], "mine": sorted(mine)})
+
+        if res == "next-id" and method == "GET":
+            need("pm_projects")
+            return self.send_json({"case_id": pm_next_case_id(c, txt(self.query.get("no")), txt(self.query.get("type")))})
+
+        # ---------- 專案
+        if res == "projects":
+            need("pm_projects")
+            if method == "GET" and not pid:
+                out = []
+                for p in c.execute("SELECT * FROM pm_projects ORDER BY COALESCE(open_date,'') DESC, id DESC").fetchall():
+                    if not pm_can_see(c, user, scope, p, mine):
+                        continue
+                    x = dict(p)
+                    x.update(pm_summary(c, p, today))
+                    x["phases"] = rows(c.execute("SELECT id, name, sort, plan_start, plan_end, act_start, act_end FROM pm_phases WHERE project_id=? ORDER BY sort, id", (p["id"],)))
+                    x["members"] = rows(c.execute("SELECT phase_id, role, staff, kind FROM pm_members WHERE project_id=?", (p["id"],)))
+                    x["mine"] = any(m["staff"] in mine for m in x["members"])
+                    x["can_edit"] = pm_can_edit(c, user, scope, p)
+                    if p["order_id"]:
+                        o = c.execute("SELECT amount FROM orders WHERE id=?", (p["order_id"],)).fetchone()
+                        x["amount"] = o["amount"] if o else None
+                    out.append(x)
+                return self.send_json({"rows": out})
+            if method == "GET" and pid and not sub:
+                p0 = get_project(pid)
+                p, ph, ck, mb = pm_project_full(c, pid)
+                p["can_edit"] = pm_can_edit(c, user, scope, p0)
+                p["is_lead"] = pm_is_lead(c, user, p0, mine)
+                return self.send_json({"project": p, "phases": ph, "checks": ck, "members": mb})
+            if method == "POST" and not pid:
+                need("pm_projects", "create")
+                d = self.jbody()
+                o = pm_clean_project(c, d)
+                need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
+                o["created_at"], o["created_by"], o["updated_at"] = now(), user["email"], now()
+                cols = PM_PROJ_FIELDS + ["created_at", "created_by", "updated_at"]
+                nid = c.execute("INSERT INTO pm_projects(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))), [o[k] for k in cols]).lastrowid
+                audit(c, user, "新增專案", pm_label(o), "", rec=("pm_projects", nid), changes=chg_snapshot_pm(o))
+                p = c.execute("SELECT * FROM pm_projects WHERE id=?", (nid,)).fetchone()
+                if str(d.get("tpl_id") or "").isdigit():
+                    t, phases = pm_structure_from_tpl(c, int(d["tpl_id"]))
+                    pm_apply(c, user, p, phases, t["name"], t["id"])
+                elif str(d.get("src_project_id") or "").isdigit():
+                    sp, phases = pm_structure_from_project(c, int(d["src_project_id"]))
+                    if not pm_can_see(c, user, scope, sp, mine):
+                        raise ApiError("找不到作為範本的專案", 404)
+                    pm_apply(c, user, p, phases, "專案 " + pm_label(sp))
+                return self.send_json({"id": nid, "case_id": o["case_id"]})
+            if method == "PUT" and pid and not sub:
+                p = get_project(pid, "edit")
+                d = self.jbody()
+                o = pm_clean_project(c, d, p)
+                need_dom(scope, o["domain"], "edit", c, o["sub_domain"], o["open_date"])
+                c.execute("UPDATE pm_projects SET %s, updated_at=? WHERE id=?" % ",".join("%s=?" % k for k in PM_PROJ_FIELDS),
+                          [o[k] for k in PM_PROJ_FIELDS] + [now(), pid])
+                ch = chg_list_pm(PM_PROJ_FIELDS, dict(p), o)
+                audit(c, user, "修改專案", pm_label(o), "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch),
+                      rec=("pm_projects", pid), changes=ch)
+                return self.send_json({"ok": True})
+            if method == "DELETE" and pid and not sub:
+                need("pm_projects", "delete")
+                p = get_project(pid, "edit")
+                data = {"row": dict(p), "phases": rows(c.execute("SELECT * FROM pm_phases WHERE project_id=?", (pid,))),
+                        "checks": rows(c.execute("SELECT * FROM pm_checks WHERE project_id=?", (pid,))),
+                        "members": rows(c.execute("SELECT * FROM pm_members WHERE project_id=?", (pid,))),
+                        "files": rows(c.execute("SELECT * FROM pm_files WHERE project_id=?", (pid,)))}
+                trash_put(c, user, "pm_projects", pid, pm_label(p), "階段 %d；查核點 %d；成員 %d；附件 %d" % (
+                    len(data["phases"]), len(data["checks"]), len(data["members"]), len(data["files"])), data,
+                    p["domain"], p["sub_domain"], p["open_date"])
+                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members"):
+                    c.execute("DELETE FROM %s WHERE project_id=?" % t, (pid,))
+                c.execute("DELETE FROM pm_projects WHERE id=?", (pid,))
+                audit(c, user, "刪除專案", pm_label(p), "移到回收桶", rec=("pm_projects", pid))
+                return self.send_json({"ok": True})
+            # 套用範本或其他專案
+            if method == "POST" and pid and sub == "apply":
+                p = get_project(pid, "edit")
+                d = self.jbody()
+                if str(d.get("tpl_id") or "").isdigit():
+                    t, phases = pm_structure_from_tpl(c, int(d["tpl_id"]))
+                    pm_apply(c, user, p, phases, t["name"], t["id"])
+                elif str(d.get("src_project_id") or "").isdigit():
+                    if int(d["src_project_id"]) == pid:
+                        raise ApiError("不能以專案本身作為範本")
+                    sp, phases = pm_structure_from_project(c, int(d["src_project_id"]))
+                    if not pm_can_see(c, user, scope, sp, mine):
+                        raise ApiError("找不到作為範本的專案", 404)
+                    pm_apply(c, user, p, phases, "專案 " + pm_label(sp))
+                else:
+                    raise ApiError("請選擇生命週期範本或作為範本的專案")
+                return self.send_json({"ok": True})
+            # 同步範本變更：補上範本中新增的階段與查核點（不刪除既有）
+            if method == "POST" and pid and sub == "sync":
+                p = get_project(pid, "edit")
+                if not p["tpl_id"]:
+                    raise ApiError("這個專案不是套用生命週期範本建立的，無法同步")
+                t, phases = pm_structure_from_tpl(c, p["tpl_id"])
+                exist = {r["name"]: r["id"] for r in c.execute("SELECT id, name FROM pm_phases WHERE project_id=?", (pid,))}
+                n_ph = n_ck = 0
+                srt = (c.execute("SELECT MAX(sort) FROM pm_phases WHERE project_id=?", (pid,)).fetchone()[0] or 0) + 1
+                for ph in phases:
+                    if ph["name"] not in exist:
+                        exist[ph["name"]] = c.execute("INSERT INTO pm_phases(project_id, name, sort) VALUES(?,?,?)", (pid, ph["name"], srt)).lastrowid
+                        srt += 1
+                        n_ph += 1
+                    phid = exist[ph["name"]]
+                    have = {r["name"] for r in c.execute("SELECT name FROM pm_checks WHERE phase_id=?", (phid,))}
+                    s2 = (c.execute("SELECT MAX(sort) FROM pm_checks WHERE phase_id=?", (phid,)).fetchone()[0] or 0) + 1
+                    for k in ph["checks"]:
+                        if k["name"] in have:
+                            continue
+                        c.execute("""INSERT INTO pm_checks(project_id, phase_id, name, descr, required, items, role, due_days, need_file, sort, status)
+                                     VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (pid, phid, k["name"], k.get("descr"), 1 if k.get("required") else 0,
+                                                                       json.dumps(pm_items(k.get("items")), ensure_ascii=False), k.get("role"),
+                                                                       k.get("due_days"), 1 if k.get("need_file") else 0, s2, PM_TODO))
+                        s2 += 1
+                        n_ck += 1
+                    pm_recalc_due(c, phid)
+                audit(c, user, "同步範本變更", pm_label(p), "範本：%s；新增階段 %d 個、查核點 %d 項" % (t["name"], n_ph, n_ck), rec=("pm_projects", pid))
+                return self.send_json({"ok": True, "phases": n_ph, "checks": n_ck})
+            # 編輯專案的階段與查核點結構
+            if method == "PUT" and pid and sub == "structure":
+                p = get_project(pid, "edit")
+                d = self.jbody()
+                return self.send_json(self.pm_save_structure(c, user, p, d.get("phases") or []))
+            # 推進階段
+            if method == "POST" and pid and sub == "advance":
+                p = get_project(pid)
+                editor, lead = pm_can_edit(c, user, scope, p), pm_is_lead(c, user, p, mine)
+                if not editor and not lead:
+                    raise ApiError("只有專案經理（PJM 主責）或有專案編輯權限者可以推進階段", 403)
+                d = self.jbody()
+                phs = rows(c.execute("SELECT * FROM pm_phases WHERE project_id=? ORDER BY sort, id", (pid,)))
+                if not phs:
+                    raise ApiError("這個專案還沒有設定階段")
+                ids = [x["id"] for x in phs]
+                cur = p["cur_phase_id"] if p["cur_phase_id"] in ids else ids[0]
+                ci = ids.index(cur)
+                to = int(d["to"]) if str(d.get("to") or "").isdigit() else (ids[ci + 1] if ci + 1 < len(ids) else None)
+                if not to:
+                    raise ApiError("已經是最後一個階段")
+                if to not in ids:
+                    raise ApiError("階段不正確")
+                ti = ids.index(to)
+                force, reason = bool(d.get("force")), txt(d.get("reason"))
+                left = []
+                if ti > ci:
+                    # 目標階段之前（含目前階段）尚未完成的必要查核點
+                    left = rows(c.execute("""SELECT k.name, ph.name AS phase FROM pm_checks k JOIN pm_phases ph ON ph.id=k.phase_id
+                                             WHERE k.required=1 AND k.status NOT IN (?,?) AND ph.id IN (%s) ORDER BY ph.sort, k.sort""" % ",".join("?" * ti),
+                                       [PM_ACT, PM_NA] + ids[:ti]))
+                    if left and not force:
+                        return self.send_json({"ok": False, "blocked": left}, 409)
+                    if left and not reason:
+                        raise ApiError("強制推進請填寫原因")
+                if ti != ci + 1 and not editor:
+                    raise ApiError("跳過或退回階段需要專案編輯權限", 403)
+                c.execute("UPDATE pm_phases SET act_end=COALESCE(act_end, ?) WHERE project_id=? AND sort<? AND id IN (%s)" % ",".join("?" * len(ids)),
+                          [today, pid, phs[ti]["sort"]] + ids)
+                if ti < ci:
+                    c.execute("UPDATE pm_phases SET act_end=NULL WHERE id IN (%s)" % ",".join("?" * len(ids[ti:])), ids[ti:])
+                c.execute("UPDATE pm_phases SET act_start=COALESCE(act_start, ?), act_end=NULL WHERE id=?", (today, to))
+                c.execute("UPDATE pm_projects SET cur_phase_id=?, updated_at=? WHERE id=?", (to, now(), pid))
+                pm_recalc_due(c, to)
+                left_txt = ""
+                if ti > ci and force:
+                    left_txt = "；強制推進（未完成必要查核點 %d 項）原因：%s" % (len(left), reason)
+                audit(c, user, "推進專案階段" if ti > ci else "退回專案階段", pm_label(p), "「%s」→「%s」%s" % (
+                    phs[ci]["name"], phs[ti]["name"], left_txt), rec=("pm_projects", pid),
+                    changes=[{"label": "目前階段", "old": phs[ci]["name"], "new": phs[ti]["name"]}] +
+                    ([{"label": "強制推進原因", "old": "", "new": "%s（未完成必要查核點 %d 項）" % (reason, len(left))}] if left_txt else []))
+                return self.send_json({"ok": True})
+            raise ApiError("not found", 404)
+
+        # ---------- 查核點（狀態、負責人、日期、檢核項目）
+        if res == "checks":
+            need("pm_projects")
+            if method == "GET" and not pid:
+                # 看板：可查看專案中未完成的查核點
+                out = []
+                for k in c.execute("""SELECT k.*, ph.name AS phase, p.case_id, p.name AS project, p.status AS pstatus, p.domain, p.sub_domain,
+                                      p.open_date, p.id AS pid, p.cur_phase_id FROM pm_checks k JOIN pm_projects p ON p.id=k.project_id
+                                      LEFT JOIN pm_phases ph ON ph.id=k.phase_id WHERE k.status NOT IN (?,?)""", (PM_ACT, PM_NA)).fetchall():
+                    if k["pstatus"] in PM_INACTIVE:
+                        continue
+                    pr = {"id": k["pid"], "domain": k["domain"], "sub_domain": k["sub_domain"], "open_date": k["open_date"]}
+                    if not pm_can_see(c, user, scope, pr, mine):
+                        continue
+                    x = {kk: k[kk] for kk in ("id", "name", "phase", "phase_id", "case_id", "project", "pstatus", "pid", "owner", "role",
+                                              "due_date", "status", "required")}
+                    x["current"] = k["phase_id"] == k["cur_phase_id"]
+                    x["mine"] = (k["owner"] or "") in mine
+                    out.append(x)
+                return self.send_json({"rows": out, "today": today})
+            k = c.execute("SELECT * FROM pm_checks WHERE id=?", (pid,)).fetchone() if pid else None
+            if not k:
+                raise ApiError("找不到查核點", 404)
+            p = get_project(k["project_id"])
+            editor = pm_can_edit(c, user, scope, p)
+            if not (editor or (k["owner"] or "") in mine or pm_is_lead(c, user, p, mine)):
+                raise ApiError("只有查核點負責人、專案經理（PJM 主責）或有專案編輯權限者可以更新查核點", 403)
+            if method == "PUT" and not sub:
+                d = self.jbody()
+                st = txt(d.get("status")) or k["status"]
+                if st not in opt_list(c, "pm_check_status"):
+                    raise ApiError("查核點狀態「%s」不在選單中" % st)
+                o = {"status": st, "owner": txt(d.get("owner")), "due_date": pm_date(d.get("due_date"), "預計完成日"),
+                     "done_date": pm_date(d.get("done_date"), "完成日期"), "note": txt(d.get("note"))}
+                if st == PM_ACT and not o["done_date"]:
+                    raise ApiError("標示為「%s」時請填寫完成日期" % PM_ACT)
+                if st != PM_ACT:
+                    o["done_date"] = None
+                if st == PM_ACT and k["need_file"] and not c.execute("SELECT 1 FROM pm_files WHERE check_id=?", (pid,)).fetchone():
+                    raise ApiError("這個查核點需要上傳附件，請先上傳再標示完成")
+                items = pm_items(d.get("items")) if isinstance(d.get("items"), list) else json.loads(k["items"] or "[]")
+                manual = 1 if (o["due_date"] or None) != (k["due_date"] or None) else k["due_manual"]
+                c.execute("""UPDATE pm_checks SET status=?, owner=?, due_date=?, due_manual=?, done_date=?, note=?, items=?, updated_at=?, updated_by=?
+                             WHERE id=?""", (o["status"], o["owner"], o["due_date"], manual, o["done_date"], o["note"],
+                                             json.dumps(items, ensure_ascii=False), now(), user["email"], pid))
+                before = dict(k)
+                ch = chg_list_pm(PM_CHECK_EDIT, before, o, {"due_date": "預計完成日"})
+                old_it, new_it = json.loads(k["items"] or "[]"), items
+                if old_it != new_it:
+                    ch.append({"label": "檢核項目", "old": "%d/%d" % (sum(1 for i in old_it if i["done"]), len(old_it)),
+                               "new": "%d/%d" % (sum(1 for i in new_it if i["done"]), len(new_it))})
+                if ch:
+                    audit(c, user, "更新查核點", pm_label(p), "%s：%s" % (k["name"], "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch)),
+                          rec=("pm_checks", pid, p["id"]), changes=[dict(x, label=k["name"] + "／" + x["label"]) for x in ch])
+                return self.send_json({"ok": True})
+            if method == "POST" and sub == "files":
+                b = self.body()
+                if not b:
+                    raise ApiError("沒有收到檔案")
+                if len(b) > PM_FILE_MAX:
+                    raise ApiError("附件不可超過 20 MB")
+                name = unquote(self.headers.get("X-Filename") or "附件")
+                name = re.sub(r'[\\/:*?"<>|\r\n]+', "_", os.path.basename(name)).strip() or "附件"
+                fid = c.execute("INSERT INTO pm_files(check_id, project_id, name, size, uploaded_by, uploaded_at) VALUES(?,?,?,?,?,?)",
+                                (pid, p["id"], name[:150], len(b), user["email"], now())).lastrowid
+                folder = pm_file_dir(p["id"])
+                os.makedirs(folder, exist_ok=True)
+                path = os.path.join(folder, "%d_%s" % (fid, name[:150]))
+                with open(path, "wb") as fh:
+                    fh.write(b)
+                c.execute("UPDATE pm_files SET path=? WHERE id=?", (path, fid))
+                audit(c, user, "上傳附件", pm_label(p), "%s：%s（%d KB）" % (k["name"], name, max(1, len(b) // 1024)), rec=("pm_checks", pid, p["id"]))
+                return self.send_json({"id": fid})
+            raise ApiError("not found", 404)
+
+        if res == "files" and pid:
+            need("pm_projects")
+            f = c.execute("SELECT * FROM pm_files WHERE id=?", (pid,)).fetchone()
+            if not f:
+                raise ApiError("找不到附件", 404)
+            p = get_project(f["project_id"])
+            if method == "GET":
+                try:
+                    with open(f["path"], "rb") as fh:
+                        b = fh.read()
+                except (OSError, TypeError):
+                    raise ApiError("附件檔案不存在", 404)
+                self.send_response(200)
+                self.send_header("Content-Type", mimetypes.guess_type(f["name"])[0] or "application/octet-stream")
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''%s" % quote(f["name"]))
+                self.send_header("Content-Length", str(len(b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(b)
+                return
+            if method == "DELETE":
+                k = c.execute("SELECT * FROM pm_checks WHERE id=?", (f["check_id"],)).fetchone()
+                if not (pm_can_edit(c, user, scope, p) or (k and (k["owner"] or "") in mine) or pm_is_lead(c, user, p, mine)):
+                    raise ApiError("您沒有刪除這個附件的權限", 403)
+                c.execute("DELETE FROM pm_files WHERE id=?", (pid,))
+                pm_file_remove(f)
+                audit(c, user, "刪除附件", pm_label(p), "%s：%s" % (k["name"] if k else "", f["name"]), rec=("pm_checks", f["check_id"], p["id"]))
+                return self.send_json({"ok": True})
+            raise ApiError("not found", 404)
+
+        # ---------- 專案成員（可指定階段；未指定＝全期）
+        if res == "members":
+            need("pm_projects")
+            d = self.jbody() if method in ("POST", "PUT") else {}
+            m0 = c.execute("SELECT * FROM pm_members WHERE id=?", (pid,)).fetchone() if pid else None
+            if pid and not m0:
+                raise ApiError("找不到成員", 404)
+            p = get_project(m0["project_id"] if m0 else (int(d["project_id"]) if str(d.get("project_id") or "").isdigit() else None))
+            if not (pm_can_edit(c, user, scope, p) or pm_is_lead(c, user, p, mine)):
+                raise ApiError("只有專案經理（PJM 主責）或有專案編輯權限者可以設定成員", 403)
+            if method == "DELETE" and m0:
+                c.execute("DELETE FROM pm_members WHERE id=?", (pid,))
+                audit(c, user, "移除專案成員", pm_label(p), "%s（%s %s）" % (m0["staff"], m0["role"], m0["kind"]), rec=("pm_members", pid, p["id"]))
+                return self.send_json({"ok": True})
+            if method in ("POST", "PUT"):
+                o = {"role": txt(d.get("role")), "staff": txt(d.get("staff")), "kind": txt(d.get("kind")) or "協同",
+                     "phase_id": int(d["phase_id"]) if str(d.get("phase_id") or "").isdigit() else None, "note": txt(d.get("note")),
+                     "pct": num(d.get("pct"))}
+                if not o["role"] or o["role"] not in opt_list(c, "pm_role"):
+                    raise ApiError("請選擇專案角色")
+                if not o["staff"] or not c.execute("SELECT 1 FROM staff WHERE name_zh=?", (o["staff"],)).fetchone():
+                    raise ApiError("請選擇人員（人員須在「人員管理」中）")
+                if o["kind"] not in PM_KINDS:
+                    raise ApiError("類型須為主責或協同")
+                if o["pct"] is not None and not (0 <= o["pct"] <= 100):
+                    raise ApiError("參與% 須介於 0～100")
+                if o["phase_id"] and not c.execute("SELECT 1 FROM pm_phases WHERE id=? AND project_id=?", (o["phase_id"], p["id"])).fetchone():
+                    raise ApiError("階段不正確")
+                same = "project_id=? AND role=? AND COALESCE(phase_id,0)=? AND id<>?"
+                args = [p["id"], o["role"], o["phase_id"] or 0, pid or -1]
+                if o["kind"] == "主責" and c.execute("SELECT 1 FROM pm_members WHERE %s AND kind='主責'" % same, args).fetchone():
+                    raise ApiError("同一階段（或全期）的「%s」已有主責，請先把原主責改為協同或移除" % o["role"])
+                if c.execute("SELECT 1 FROM pm_members WHERE %s AND staff=?" % same, args + [o["staff"]]).fetchone():
+                    raise ApiError("%s 已是此階段的「%s」" % (o["staff"], o["role"]))
+                phn = c.execute("SELECT name FROM pm_phases WHERE id=?", (o["phase_id"],)).fetchone() if o["phase_id"] else None
+                o["phase"] = phn["name"] if phn else "全期"
+                if m0:
+                    c.execute("UPDATE pm_members SET role=?, staff=?, kind=?, phase_id=?, note=?, pct=?, updated_at=? WHERE id=?",
+                              (o["role"], o["staff"], o["kind"], o["phase_id"], o["note"], o["pct"], now(), pid))
+                    b = dict(m0)
+                    ph0 = c.execute("SELECT name FROM pm_phases WHERE id=?", (m0["phase_id"],)).fetchone() if m0["phase_id"] else None
+                    b["phase"] = ph0["name"] if ph0 else "全期"
+                    ch = chg_list_pm(["phase", "role", "staff", "kind", "pct", "note"], b, o)
+                    audit(c, user, "修改專案成員", pm_label(p), "%s：%s" % (o["staff"], "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch)),
+                          rec=("pm_members", pid, p["id"]), changes=ch)
+                    return self.send_json({"ok": True})
+                nid = c.execute("""INSERT INTO pm_members(project_id, phase_id, role, staff, kind, pct, note, created_at, updated_at)
+                                   VALUES(?,?,?,?,?,?,?,?,?)""", (p["id"], o["phase_id"], o["role"], o["staff"], o["kind"], o["pct"], o["note"], now(), now())).lastrowid
+                audit(c, user, "新增專案成員", pm_label(p), "%s：%s %s（%s）" % (o["staff"], o["role"], o["kind"], o["phase"]), rec=("pm_members", nid, p["id"]),
+                      changes=[{"label": "成員", "old": "", "new": "%s｜%s｜%s｜%s" % (o["phase"], o["role"], o["kind"], o["staff"])}])
+                return self.send_json({"id": nid})
+            raise ApiError("not found", 404)
+
+        # ---------- 人員投入分析
+        if res == "load" and method == "GET":
+            need("pm_load")
+            out = []
+            for m in c.execute("""SELECT m.*, p.status, p.domain, p.sub_domain, p.open_date, p.case_id, p.name AS project, p.cur_phase_id,
+                                  ph.name AS phase FROM pm_members m JOIN pm_projects p ON p.id=m.project_id LEFT JOIN pm_phases ph ON ph.id=m.phase_id""").fetchall():
+                pr = {"id": m["project_id"], "domain": m["domain"], "sub_domain": m["sub_domain"], "open_date": m["open_date"]}
+                if not pm_can_see(c, user, scope, pr, mine):
+                    continue
+                out.append({"staff": m["staff"], "role": m["role"], "kind": m["kind"], "phase": m["phase"] or "全期", "status": m["status"],
+                            "pid": m["project_id"], "case_id": m["case_id"], "project": m["project"], "pct": m["pct"],
+                            "current": m["phase_id"] is None or m["phase_id"] == m["cur_phase_id"]})
+            return self.send_json({"rows": out, "inactive": list(PM_INACTIVE)})
+
+        # ---------- 生命週期範本
+        if res == "templates":
+            need("pm_templates")
+            if method == "GET" and not pid:
+                out = rows(c.execute("""SELECT t.*, (SELECT COUNT(*) FROM pm_tpl_phases WHERE tpl_id=t.id) AS n_phases,
+                                        (SELECT COUNT(*) FROM pm_tpl_checks k JOIN pm_tpl_phases ph ON ph.id=k.phase_id WHERE ph.tpl_id=t.id) AS n_checks,
+                                        (SELECT COUNT(*) FROM pm_projects WHERE tpl_id=t.id) AS n_projects FROM pm_templates t ORDER BY sort, id"""))
+                return self.send_json({"rows": out})
+            if method == "GET" and pid:
+                t, phases = pm_structure_from_tpl(c, pid)
+                return self.send_json({"template": dict(t), "phases": phases})
+            need("pm_templates", "edit")
+            if method == "POST" and pid is None and len(parts) > 2 and parts[2] == "from-project":
+                d = self.jbody()
+                sp = get_project(int(d.get("project_id") or 0))
+                _, phases = pm_structure_from_project(c, sp["id"])
+                tid = self.pm_save_tpl(c, user, None, {"name": d.get("name"), "ptype": sp["ptype"], "note": "由專案 %s 建立" % pm_label(sp), "phases": phases})
+                return self.send_json({"id": tid})
+            if method == "POST" and not pid:
+                return self.send_json({"id": self.pm_save_tpl(c, user, None, self.jbody())})
+            if method == "PUT" and pid:
+                return self.send_json({"id": self.pm_save_tpl(c, user, pid, self.jbody())})
+            if method == "DELETE" and pid:
+                t = c.execute("SELECT * FROM pm_templates WHERE id=?", (pid,)).fetchone()
+                if not t:
+                    raise ApiError("找不到範本", 404)
+                n = c.execute("SELECT COUNT(*) FROM pm_projects WHERE tpl_id=?", (pid,)).fetchone()[0]
+                c.execute("UPDATE pm_projects SET tpl_id=NULL WHERE tpl_id=?", (pid,))
+                c.execute("DELETE FROM pm_tpl_checks WHERE phase_id IN (SELECT id FROM pm_tpl_phases WHERE tpl_id=?)", (pid,))
+                c.execute("DELETE FROM pm_tpl_phases WHERE tpl_id=?", (pid,))
+                c.execute("DELETE FROM pm_templates WHERE id=?", (pid,))
+                audit(c, user, "刪除生命週期範本", t["name"], "已套用的 %d 個專案保留原有階段與查核點" % n)
+                return self.send_json({"ok": True})
+            raise ApiError("not found", 404)
+        raise ApiError("not found", 404)
+
+    def pm_save_tpl(self, c, user, tid, d):
+        name = txt(d.get("name"))
+        if not name or len(name) > 60:
+            raise ApiError("範本名稱必填，且不超過 60 字")
+        if c.execute("SELECT 1 FROM pm_templates WHERE name=? AND id<>?", (name, tid or -1)).fetchone():
+            raise ApiError("已有同名的範本")
+        phases = d.get("phases") or []
+        if not phases:
+            raise ApiError("請至少建立一個階段")
+        roles = opt_list(c, "pm_role")
+        for ph in phases:
+            if not txt(ph.get("name")):
+                raise ApiError("階段名稱必填")
+            for k in ph.get("checks") or []:
+                if not txt(k.get("name")):
+                    raise ApiError("階段「%s」有查核點沒有名稱" % ph["name"])
+                if txt(k.get("role")) and txt(k.get("role")) not in roles:
+                    raise ApiError("負責角色「%s」不在專案角色選單中" % k["role"])
+        names = [txt(ph["name"]) for ph in phases]
+        if len(set(names)) != len(names):
+            raise ApiError("階段名稱不可重複")
+        is_upd = bool(tid)
+        if tid:
+            t0 = c.execute("SELECT * FROM pm_templates WHERE id=?", (tid,)).fetchone()
+            if not t0:
+                raise ApiError("找不到範本", 404)
+            c.execute("UPDATE pm_templates SET name=?, ptype=?, note=?, updated_at=?, updated_by=? WHERE id=?",
+                      (name, txt(d.get("ptype")), txt(d.get("note")), now(), user["email"], tid))
+            c.execute("DELETE FROM pm_tpl_checks WHERE phase_id IN (SELECT id FROM pm_tpl_phases WHERE tpl_id=?)", (tid,))
+            c.execute("DELETE FROM pm_tpl_phases WHERE tpl_id=?", (tid,))
+        else:
+            srt = (c.execute("SELECT MAX(sort) FROM pm_templates").fetchone()[0] or 0) + 1
+            tid = c.execute("INSERT INTO pm_templates(name, ptype, note, sort, created_at, updated_at, updated_by) VALUES(?,?,?,?,?,?,?)",
+                            (name, txt(d.get("ptype")), txt(d.get("note")), srt, now(), now(), user["email"])).lastrowid
+        n_ck = 0
+        for i, ph in enumerate(phases):
+            days = int(num(ph.get("days"))) if num(ph.get("days")) else None
+            phid = c.execute("INSERT INTO pm_tpl_phases(tpl_id, name, days, sort) VALUES(?,?,?,?)", (tid, txt(ph["name"]), days, i)).lastrowid
+            for j, k in enumerate(ph.get("checks") or []):
+                dd = num(k.get("due_days"))
+                c.execute("""INSERT INTO pm_tpl_checks(phase_id, name, descr, required, items, role, due_days, need_file, sort)
+                             VALUES(?,?,?,?,?,?,?,?,?)""", (phid, txt(k["name"]), txt(k.get("descr")), 1 if k.get("required") else 0,
+                                                            json.dumps(pm_items(k.get("items")), ensure_ascii=False), txt(k.get("role")),
+                                                            int(dd) if dd is not None else None, 1 if k.get("need_file") else 0, j))
+                n_ck += 1
+        audit(c, user, "修改生命週期範本" if is_upd else "新增生命週期範本", name, "階段 %d 個、查核點 %d 項：%s" % (
+            len(phases), n_ck, " → ".join(names)))
+        return tid
+
+    def pm_save_structure(self, c, user, p, phases):
+        """專案自己的階段與查核點：保留既有編號（狀態、附件不變），新增、刪除、改名、排序"""
+        pid = p["id"]
+        if not phases:
+            raise ApiError("請至少保留一個階段")
+        roles = opt_list(c, "pm_role")
+        names = [txt(ph.get("name")) for ph in phases]
+        if not all(names) or len(set(names)) != len(names):
+            raise ApiError("階段名稱必填且不可重複")
+        old_ph = {r["id"] for r in c.execute("SELECT id FROM pm_phases WHERE project_id=?", (pid,))}
+        old_ck = {r["id"]: r for r in c.execute("SELECT * FROM pm_checks WHERE project_id=?", (pid,)).fetchall()}
+        keep_ph, keep_ck, n_new = set(), set(), 0
+        for i, ph in enumerate(phases):
+            ps, pe = pm_date(ph.get("plan_start"), "預計開始"), pm_date(ph.get("plan_end"), "預計結束")
+            if ps and pe and pe < ps:
+                raise ApiError("階段「%s」的預計結束早於預計開始" % names[i])
+            phid = ph.get("id") if ph.get("id") in old_ph else None
+            if phid:
+                c.execute("UPDATE pm_phases SET name=?, sort=?, plan_start=?, plan_end=? WHERE id=?", (names[i], i, ps, pe, phid))
+            else:
+                phid = c.execute("INSERT INTO pm_phases(project_id, name, sort, plan_start, plan_end) VALUES(?,?,?,?,?)", (pid, names[i], i, ps, pe)).lastrowid
+            keep_ph.add(phid)
+            for j, k in enumerate(ph.get("checks") or []):
+                nm = txt(k.get("name"))
+                if not nm:
+                    raise ApiError("階段「%s」有查核點沒有名稱" % names[i])
+                if txt(k.get("role")) and txt(k.get("role")) not in roles:
+                    raise ApiError("負責角色「%s」不在專案角色選單中" % k["role"])
+                dd = num(k.get("due_days"))
+                vals = (phid, nm, txt(k.get("descr")), 1 if k.get("required") else 0, txt(k.get("role")), int(dd) if dd is not None else None,
+                        1 if k.get("need_file") else 0, j)
+                if k.get("id") in old_ck:
+                    ok = old_ck[k["id"]]
+                    items = pm_items(k.get("items")) if isinstance(k.get("items"), list) else json.loads(ok["items"] or "[]")
+                    c.execute("UPDATE pm_checks SET phase_id=?, name=?, descr=?, required=?, role=?, due_days=?, need_file=?, sort=?, items=? WHERE id=?",
+                              vals + (json.dumps(items, ensure_ascii=False), k["id"]))
+                    keep_ck.add(k["id"])
+                else:
+                    c.execute("""INSERT INTO pm_checks(phase_id, name, descr, required, role, due_days, need_file, sort, items, project_id, status)
+                                 VALUES(?,?,?,?,?,?,?,?,?,?,?)""", vals + (json.dumps(pm_items(k.get("items")), ensure_ascii=False), pid, PM_TODO))
+                    n_new += 1
+        gone_ck = [i for i in old_ck if i not in keep_ck]
+        for f in c.execute("SELECT * FROM pm_files WHERE check_id IN (%s)" % ",".join("?" * len(gone_ck)), gone_ck).fetchall() if gone_ck else []:
+            pm_file_remove(f)
+        if gone_ck:
+            c.execute("DELETE FROM pm_files WHERE check_id IN (%s)" % ",".join("?" * len(gone_ck)), gone_ck)
+            c.execute("DELETE FROM pm_checks WHERE id IN (%s)" % ",".join("?" * len(gone_ck)), gone_ck)
+        gone_ph = [i for i in old_ph if i not in keep_ph]
+        if gone_ph:
+            c.execute("UPDATE pm_members SET phase_id=NULL WHERE phase_id IN (%s)" % ",".join("?" * len(gone_ph)), gone_ph)
+            c.execute("DELETE FROM pm_phases WHERE id IN (%s)" % ",".join("?" * len(gone_ph)), gone_ph)
+        cur = p["cur_phase_id"] if p["cur_phase_id"] in keep_ph else None
+        if not cur:
+            cur = c.execute("SELECT id FROM pm_phases WHERE project_id=? ORDER BY sort LIMIT 1", (pid,)).fetchone()["id"]
+            c.execute("UPDATE pm_phases SET act_start=COALESCE(act_start, ?) WHERE id=?", (p["open_date"] or datetime.date.today().isoformat(), cur))
+        c.execute("UPDATE pm_projects SET cur_phase_id=?, updated_at=? WHERE id=?", (cur, now(), pid))
+        for phid in keep_ph:
+            pm_recalc_due(c, phid)
+        audit(c, user, "修改專案階段與查核點", pm_label(p), "階段 %d 個（%s）；新增查核點 %d 項、刪除 %d 項、刪除階段 %d 個" % (
+            len(phases), " → ".join(names), n_new, len(gone_ck), len(gone_ph)), rec=("pm_projects", pid))
+        return {"ok": True}
+
     def trash_restore(self, c, user, t):
         """自回收桶還原：以原本的編號寫回，並檢查重複、所屬資料是否存在"""
         data = json.loads(t["data"])
@@ -2811,6 +3703,14 @@ class Handler(BaseHTTPRequestHandler):
                 row_insert(c, "opp_logs", lg)
             audit(c, user, "還原機會案源", row.get("customer") or "", "連同進度紀錄 %d 筆；自回收桶還原" % len(data.get("logs") or []),
                   rec=("opportunities", row["id"]))
+        elif kind == "pm_projects":
+            if c.execute("SELECT 1 FROM pm_projects WHERE case_id=?", (row["case_id"],)).fetchone():
+                raise ApiError("已有案件ID「%s」的專案，無法還原（請先改掉其中一個的案件ID）" % row["case_id"])
+            row_insert(c, "pm_projects", row)
+            for t2 in ("phases", "checks", "members", "files"):
+                for x in data.get(t2) or []:
+                    row_insert(c, "pm_" + t2, x)
+            audit(c, user, "還原專案", pm_label(row), "自回收桶還原", rec=("pm_projects", row["id"]))
         else:
             if not c.execute("SELECT 1 FROM opportunities WHERE id=?", (row["opp_id"],)).fetchone():
                 raise ApiError("所屬案源已不存在（可能也在回收桶），請先還原所屬案源")
@@ -2878,6 +3778,8 @@ class Handler(BaseHTTPRequestHandler):
             sub = parts[2] if len(parts) > 2 else None
             if user.get("must_change_pw"):
                 raise ApiError("請先變更初始密碼", 428)
+            if res == "pm":
+                return self.api_pm(c, user, method, parts)
             return self.api_data(c, user, method, res, rid, sub, parts)
 
     def admin_impact(self, c, user, method, parts, imp):
@@ -3630,7 +4532,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 資料中有使用、但不在選單內的值（例如匯入的舊資料）
                 extra = opt_distinct(c, uses)
                 others = [{"value": v, "usage": usage(v)} for v in sorted(extra - set(vals))]
-                out = {"label": label, "items": items, "others": others, "tables": [n for _, _, n in uses]}
+                out = {"label": label, "items": items, "others": others, "tables": [n for _, _, n in uses], "fixed": list(OPT_FIXED.get(cat, ()))}
                 if cat == "case_status":
                     out["default"] = case_status_default(c)
                 return self.send_json(out)
@@ -3741,6 +4643,8 @@ class Handler(BaseHTTPRequestHandler):
                 old, v = txt(d.get("old")), txt(d.get("value"))
                 if old not in vals:
                     raise ApiError("找不到「%s」" % old)
+                if old in OPT_FIXED.get(cat, ()) and v != old:
+                    raise ApiError("「%s」是系統固定使用的項目，不能改名" % old)
                 if not v or len(v) > 50:
                     raise ApiError("項目名稱必填，且不超過 50 字")
                 if v != old and v in vals:
@@ -3763,6 +4667,8 @@ class Handler(BaseHTTPRequestHandler):
                 v, rep_to = txt(d.get("value")), txt(d.get("replace"))
                 if v not in vals:
                     raise ApiError("找不到「%s」" % v)
+                if v in OPT_FIXED.get(cat, ()):
+                    raise ApiError("「%s」是系統固定使用的項目，不能刪除" % v)
                 if rep_to and (rep_to not in vals or rep_to == v):
                     raise ApiError("替換的項目不正確")
                 save([x for x in vals if x != v])
@@ -4014,12 +4920,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(self.trash_restore(c, user, t))
             if method == "DELETE":
                 need("trash", "edit")
+                trash_files_cleanup(t)
                 c.execute("DELETE FROM trash WHERE id=?", (t["id"],))
                 audit(c, user, "永久刪除", "%s｜%s" % (kname, t["label"] or ""), "自回收桶永久刪除")
                 return self.send_json({"ok": True})
             raise ApiError("not found", 404)
 
         # ---------- 更新歷程（資料明細頁）
+        if res == "history" and method == "GET" and len(parts) > 2 and parts[1] == "pm_projects":
+            need("pm_projects")
+            hid = int(parts[2]) if parts[2].isdigit() else 0
+            p = c.execute("SELECT * FROM pm_projects WHERE id=?", (hid,)).fetchone()
+            if not p or not pm_can_see(c, user, scope, p):
+                raise ApiError("找不到這筆資料", 404)
+            out = rows(c.execute("""SELECT a.at, a.user_email, u.name AS user_name, a.action, a.target, a.detail, a.rec_kind, a.changes
+                                    FROM audit a LEFT JOIN users u ON u.email=a.user_email
+                                    WHERE (a.rec_kind='pm_projects' AND a.rec_id=?) OR (a.rec_kind IN ('pm_checks','pm_members') AND a.rec_parent=?)
+                                    ORDER BY a.id DESC LIMIT 500""", (hid, hid)))
+            for x in out:
+                x["changes"] = json.loads(x["changes"]) if x["changes"] else []
+            return self.send_json({"rows": out})
         if res == "history" and method == "GET" and len(parts) > 2 and parts[1] in ("orders", "payments", "opportunities"):
             kind, hid = parts[1], int(parts[2]) if parts[2].isdigit() else 0
             if kind == "orders":
