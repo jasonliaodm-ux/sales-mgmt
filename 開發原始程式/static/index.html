@@ -299,12 +299,20 @@ button .bs{display:none}
   table.kv{width:100%;table-layout:fixed}table.kv th{width:36% !important;white-space:normal}
   .card{min-width:0;max-width:100%}
   .ptchips{gap:4px}.ptchips .c{max-width:100%;overflow-wrap:anywhere}
-  .pmsteps{overflow-x:auto}
+  /* 階段卡片：一次約 2.3 張、左右滑動，名稱最多兩行，目前階段自動捲到畫面內 */
+  .pmsteps{overflow-x:auto;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;padding-bottom:4px}
+  .pmsteps .st{flex:0 0 42%;min-width:0;scroll-snap-align:start;padding:7px 9px}
+  .pmsteps .st b{font-size:13px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .pmsteps .st span{font-size:11px}
+  #p-pm_projects .bar button{font-size:13px;padding:6px 10px}
+  #pm-tabs{flex-wrap:nowrap;overflow-x:auto}#pm-tabs button{padding:8px 11px;white-space:nowrap;flex:none}
 }
 .pmbar{display:inline-block;width:70px;height:7px;background:#e7ebf2;border-radius:4px;vertical-align:middle;overflow:hidden}.pmbar i{display:block;height:100%;background:#3c8c5a}
 .pmsteps{display:flex;gap:6px;margin:6px 0 12px;overflow-x:auto}
 .pmsteps .st{flex:1;min-width:120px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fff;display:flex;flex-direction:column;gap:2px;position:relative}
-.pmsteps .st span{font-size:12px;color:var(--muted)}.pmsteps .st em{position:absolute;right:8px;top:8px;font-style:normal;font-size:12px;color:var(--muted)}
+.pmsteps .st span{font-size:12px;color:var(--muted)}
+.pmsteps .st .hd{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}
+.pmsteps .st em{flex:none;font-style:normal;font-size:12px;color:var(--muted);white-space:nowrap;padding-top:1px}
 .pmsteps .st.done{background:#eef7f1;border-color:#b8dcc4}.pmsteps .st.cur{background:#eaf2ff;border-color:#5d9bff;box-shadow:0 0 0 2px #dbe8ff}
 .pmsteps .st[onclick]{cursor:pointer}
 table.kv th,table.kv td{padding:6px 10px;border-bottom:1px solid var(--line)}
@@ -3932,12 +3940,13 @@ async function pmDetail(id){
     ${can('pm_templates','edit') && ph.length ? `<button onclick="pmTplFromProject(${id})">另存為範本</button>` : ''}
     ${ed && can('pm_projects','delete') ? `<button class="danger" onclick="pmDelete(${id})">刪除</button>` : ''}
   </div>
-  <div class="pmsteps">${ph.length ? ph.map((x,i)=>`<div class="st ${i<curI?'done':i===curI?'cur':''}" ${(ed&&i!==curI)?`onclick="pmAdvance(${x.id})" title="設為目前階段"`:''}><b>${i<curI?'✓ ':''}${esc(x.name)}</b>
-      <span>${x.act_start ? '實際 '+dt(x.act_start, x.act_end) : x.plan_start ? '預計 '+dt(x.plan_start, x.plan_end) : ''}</span>
-      <em>${ck.filter(k=>k.phase_id===x.id && pmDone(k.status)).length}/${ck.filter(k=>k.phase_id===x.id).length}</em></div>`).join('')
+  <div class="pmsteps">${ph.length ? ph.map((x,i)=>`<div class="st ${i<curI?'done':i===curI?'cur':''}" ${(ed&&i!==curI)?`onclick="pmAdvance(${x.id})" title="設為目前階段"`:''}><div class="hd"><b>${i<curI?'✓ ':''}${esc(x.name)}</b><em title="已完成／查核點數">${ck.filter(k=>k.phase_id===x.id && pmDone(k.status)).length}/${ck.filter(k=>k.phase_id===x.id).length}</em></div>
+      <span>${x.act_start ? '實際 '+dt(x.act_start, x.act_end) : x.plan_start ? '預計 '+dt(x.plan_start, x.plan_end) : ''}</span></div>`).join('')
     : `<div class="muted" style="padding:10px">尚未套用生命週期。${ed?'請按上方「套用生命週期」選擇範本或其他專案。':''}</div>`}</div>
   <div class="tabs" id="pm-tabs">${[['checks','階段與查核點'],['members','成員'],['info','基本資料'],['hist','更新歷程']].map(([t,n])=>`<button class="${t===tab?'on':''}" onclick="S.pmTab='${t}';pmDetail(${id})">${n}${t==='members'?` <span class="muted">${d.members.length}</span>`:''}</button>`).join('')}</div>
   <div id="pm-tab"></div>`;
+  { const cur = document.querySelector('.pmsteps .st.cur'), sb = cur && cur.parentElement;
+    if(sb && sb.scrollWidth > sb.clientWidth) sb.scrollLeft = Math.max(0, cur.offsetLeft - sb.offsetLeft - 8); }
   ({checks:pmTabChecks, members:pmTabMembers, info:pmTabInfo, hist:()=>{ $('pm-tab').innerHTML = histBlock('pm_projects', id).replace('<details ', '<details open ');
      loadHist($('pm-tab').querySelector('details')); }})[tab]();
   if(S.pmOpenK){ const k = S.pmOpenK; S.pmOpenK = null; pmEditCheck(k); }
