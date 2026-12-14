@@ -257,6 +257,8 @@ a.cv-chip{cursor:pointer;font-size:13px}a.cv-chip.on{outline:2px solid var(--pri
 /* 手機版（v0.68）：選單收進 ☰，頁首自動換行，內容撐滿螢幕寬 */
 .hamb{display:none;background:transparent;color:#fff;border:1px solid rgba(255,255,255,.3);padding:3px 11px;font-size:18px;line-height:1.2}
 .hamb:hover{background:rgba(255,255,255,.1)}
+button .bi{display:inline-block;margin-right:5px}
+button .bs{display:none}
 @media(max-width:820px){
   header{flex-wrap:wrap;height:auto;padding:8px 12px;gap:8px 10px}
   header h1{font-size:16px;flex:1 1 calc(100% - 64px);min-width:0;overflow:hidden;letter-spacing:0}
@@ -273,6 +275,19 @@ a.cv-chip{cursor:pointer;font-size:13px}a.cv-chip.on{outline:2px solid var(--pri
   .modal .bd{grid-template-columns:1fr;padding:14px}
   .modal .hd,.modal .ft{padding:12px 14px}
   .msel>.mp{max-width:calc(100vw - 24px)}
+  /* 工具列：標題、搜尋各佔一列；下拉篩選兩欄；功能按鈕改圖示 */
+  .bar{gap:8px}
+  .bar>h2{flex:1 1 100%}
+  .bar>input:not([type=checkbox]):not([type=radio]){flex:1 1 100%;min-width:0}
+  .bar>select,.bar>.msel{flex:1 1 calc(50% - 8px);min-width:0;max-width:none}
+  .bar>.msel>.mb{min-width:0;max-width:none;width:100%}
+  .bar>.sp{display:none}
+  .bar button{padding:7px 11px}
+  button.icm .bl{display:none}
+  button.icm .bi{margin:0;font-size:16px}
+  button .bs{display:inline}button .bf{display:none}
+  .tabs{flex-wrap:wrap}
+  .tw{max-height:calc(100vh - 120px)}
 }
 .pmbar{display:inline-block;width:70px;height:7px;background:#e7ebf2;border-radius:4px;vertical-align:middle;overflow:hidden}.pmbar i{display:block;height:100%;background:#3c8c5a}
 .pmsteps{display:flex;gap:6px;margin:6px 0 12px;overflow-x:auto}
@@ -5257,6 +5272,20 @@ async function saveDomains(){
   try{ await send('/api/admin/config','PUT',{allowed_domains:$('cfg-domains').value.split('\n')}); toast('已儲存'); }catch(e){ toast(e.message,1); }
 }
 
+// 工具列按鈕加圖示（參照名片管理系統）：[文字規則, 圖示, 手機顯示方式 1＝只顯示圖示、2＝圖示＋短字, 短字]
+const BTN_ICONS = [[/^重新整理$/,'↻',1], [/^欄位$/,'⚙',1], [/^匯出/,'⬇',2,'匯出'], [/^清除欄位篩選$/,'⊘',2,'清除'], [/簡報模式$/,'▶',1],
+  [/^匯入/,'⬆',2,'匯入'], [/^下載範本/,'⤓',2,'範本'], [/^(進入)?編輯模式$/,'✎',2,'編輯'], [/^完成編輯$/,'✓',2,'完成'], [/^編輯(目標|選單)$/,'✎',2,'編輯']];
+function iconBtns(){
+  document.querySelectorAll('main .bar button').forEach(b=>{
+    if(b.querySelector('.bl')) return;
+    const lab = b.textContent.trim().replace(/^[✎▶⬇↻⚙⊘⬆⤓✓]\s*/,''); if(!lab) return;
+    const m = BTN_ICONS.find(([re])=>re.test(lab)); if(!m) return;
+    const [, ic, mode, sh] = m;
+    b.innerHTML = `<span class="bi">${ic}</span><span class="bl">${mode===2?`<span class="bf">${esc(lab)}</span><span class="bs">${esc(sh)}</span>`:esc(lab)}</span>`;
+    b.classList.toggle('icm', mode===1); if(!b.title) b.title = lab;
+  });
+}
+{ let q = 0; new MutationObserver(()=>{ if(!q){ q = 1; requestAnimationFrame(()=>{ q = 0; iconBtns(); }); } }).observe(document.querySelector('main'), {childList:true, subtree:true, characterData:true}); }
 
 boot();
 // ======================================================= 資料轉換（外部清單 → 欄位對應 → 值對照 → 預覽 → 匯入）
