@@ -205,6 +205,7 @@ a.cv-chip{cursor:pointer;font-size:13px}a.cv-chip.on{outline:2px solid var(--pri
 .f label em{color:var(--bad);font-style:normal}
 .f input,.f select,.f textarea{width:100%}
 .f input[type=radio],.f input[type=checkbox]{width:auto;flex:none}
+.f input[type=date],.f input[type=month],.f input[type=time]{min-width:0;max-width:100%;display:block;-webkit-appearance:none;appearance:none;min-height:34px;text-align:left}
 .f label select{width:auto;min-width:180px}
 .f.full{grid-column:1/-1}
 .x{border:0;background:none;font-size:20px;color:var(--muted);padding:0 4px}
@@ -274,6 +275,7 @@ button .bs{display:none}
   main{padding:12px 12px 48px}
   h2{font-size:17px;margin-right:8px}
   .modal .bd{grid-template-columns:1fr;padding:14px}
+  .modal .bd>*{min-width:0}
   .modal .hd,.modal .ft{padding:12px 14px}
   .msel>.mp{max-width:calc(100vw - 24px)}
   /* 工具列：標題、搜尋各佔一列；下拉篩選兩欄；功能按鈕改圖示 */
@@ -2706,11 +2708,35 @@ function formYear(){ const f = $('m-body'), ys = f && f.querySelector('.ym [data
   if(ys && ys.value) return +ys.value;          // 已選年度（月份未選時也依此年度）
   const e = f && (f.querySelector('[name=open_date]') || f.querySelector('[name=expected_month]'));
   return (e && +e.value.slice(0,4)) || new Date().getFullYear(); }
-const domEditListY = y => (S.options.domain||[]).filter(d=>yearOn(y, d) && (domPermOK('edit', d, '', y) || yearSubs(y, d).some(sb=>domPermOK('edit', d, sb, y))));
-const domYearTxt = y => yearCfg(y) ? `依 ${y} 年度應用領域設定（隨日期年度自動切換）` : `${y} 年度尚未建立應用領域設定，暫列全部項目`;
+// 下拉清單依哪一年度的應用領域設定：該年度已設定就用該年度；未設定時沿用已建立的清單（預設最接近的年度，可在欄位下方改選）
+const cfgYears = () => Object.keys((S.options && S.options.domain_years) || {}).map(Number).filter(n=>yearCfg(n)).sort((a,b)=>b-a);
+function listYear(y){
+  if(yearCfg(y)) return y;
+  if(S.domSrcY==='all') return null;
+  if(S.domSrcY && yearCfg(S.domSrcY)) return S.domSrcY;
+  const ys = cfgYears(); return ys.find(n=>n<=y) ?? ys[ys.length-1] ?? null;
+}
+const domEditListY = y => { const ly = listYear(y);
+  return (S.options.domain||[]).filter(d=>yearOn(ly, d) && (domPermOK('edit', d, '', y) || yearSubs(ly ?? y, d).some(sb=>domPermOK('edit', d, sb, y)))); };
+function domYearTxt(y){
+  if(yearCfg(y)) return `依 ${y} 年度的應用領域清單（隨日期年度切換）`;
+  const ys = cfgYears(), ly = listYear(y);
+  const tip = can('adm_options','edit') ? `；可到「管理後台 → 選單管理 → 應用領域」按「＋ 新增年度」建立 ${y} 年度` : '';
+  if(!ys.length) return `${y} 年度還沒設定應用領域清單，先列出所有應用領域${esc(tip)}`;
+  return `${y} 年度還沒設定應用領域清單，使用 <select id="dom-src-y" style="width:auto;display:inline-block;padding:1px 4px;font-size:12px" onchange="S.domSrcY = this.value==='all' ? 'all' : +this.value; domRebuild()">` +
+    ys.map(n=>`<option value="${n}" ${n===ly?'selected':''}>${n} 年度</option>`).join('') + `<option value="all" ${ly==null?'selected':''}>全部應用領域</option></select> 的清單${tip ? '<br>' + esc(tip.slice(1)) : ''}`;
+}
 const domYearNote = y => `<div class="muted" style="font-size:12px;margin-top:3px" id="dom-year-note">${domYearTxt(y)}</div>`;
+// 依目前日期年度與所選清單重新產生應用領域、第2階選項（保留原本選的值）
+function domRebuild(){
+  const f = $('m-body'), ds = f && f.querySelector('[name=domain]'); if(!ds) return;
+  const y = formYear(), dv = ds.value, ss = f.querySelector('[name=sub_domain]'), sv = ss ? ss.value : '';
+  ds.innerHTML = sel('domain', domEditListY(y), dv).replace(/^<select[^>]*>|<\/select>$/g, '');
+  if(ss) ss.innerHTML = subOpts(ds.value, sv, y);
+  const n = $('dom-year-note'); if(n) n.innerHTML = domYearTxt(y);
+}
 function domFields(o){
-  const y = objYear(o);
+  const y = objYear(o); S.domSrcY = null;
   return fld('應用領域', sel('domain', domEditListY(y), o.domain).replace('<select ', '<select onchange="fillSubSel(this.value)" ') + domYearNote(y)) +
          fld('應用領域第2階', `<select name="sub_domain">${subOpts(o.domain, o.sub_domain, y)}</select>`);
 }
@@ -2718,16 +2744,12 @@ function domFields(o){
 function hookDomYear(){
   const f = $('m-body'), e = f.querySelector('[name=open_date]') || f.querySelector('[name=expected_month]'), ds = f.querySelector('[name=domain]');
   if(!e || !ds) return;
-  e.addEventListener('change', ()=>{
-    const y = formYear(), dv = ds.value, ss = f.querySelector('[name=sub_domain]'), sv = ss ? ss.value : '';
-    ds.innerHTML = sel('domain', domEditListY(y), dv).replace(/^<select[^>]*>|<\/select>$/g, '');
-    if(ss) ss.innerHTML = subOpts(dv, sv, y);
-    const n = $('dom-year-note'); if(n) n.textContent = domYearTxt(y);
-  });
+  e.addEventListener('change', domRebuild);
 }
 function subOpts(d, v, y){
   const full = !d || domPermOK('edit', d, '', y);
-  const base = (y ? yearSubs(y, d) : subsOf(d)).filter(sb=>full || domPermOK('edit', d, sb, y));
+  const ly = y ? listYear(y) : null;
+  const base = (ly ? yearSubs(ly, d) : subsOf(d)).filter(sb=>full || domPermOK('edit', d, sb, y));
   const list = base.concat(v && !base.includes(v) ? [v] : []);
   return `<option value="">${d ? (!full ? '— 請選擇第2階（您只有部分第2階的權限）—' : list.length ? '— 不分第2階 —' : '（此領域未設定第2階）') : '— 請先選應用領域 —'}</option>` + list.map(x=>`<option ${x===v?'selected':''}>${esc(x)}</option>`).join('');
 }
