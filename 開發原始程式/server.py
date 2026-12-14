@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.72"
+APP_VERSION = "v0.73"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -86,7 +86,7 @@ PAGES = {
     # 專案管理（v0.58）
     "pm_dash": ["view"],                       # 專案總覽
     "pm_projects": ["view", "create", "edit", "delete", "export"],
-    "pm_gantt": ["view", "export"],            # 專案期程（甘特圖）
+    "pm_gantt": ["view", "export"],            # 專案期程、甘特圖（v0.73 甘特圖頁共用此權限）
     "pm_load": ["view", "export"],             # 人員投入分析
     "pm_templates": ["view", "edit"],          # 生命週期範本
     "trash": ["view", "edit"],            # 回收桶：view＝查看（還原需該資料頁的「刪除」權限）、edit＝永久刪除
@@ -107,7 +107,7 @@ TRASH_DAYS = 90                         # 回收桶保留天數，到期自動�
 
 PAGE_NAMES = {"dashboard": "簽約達成率看板", "revenue": "營收達成率看板", "orders": "已簽約訂單", "payments": "收款明細",
               "opps": "機會案源", "settings": "目標與設定", "logs": "使用紀錄", "convert": "資料轉換", "admin": "管理後台",
-              "pm_dash": "專案總覽", "pm_projects": "專案", "pm_gantt": "專案期程", "pm_load": "人員投入", "pm_templates": "生命週期範本",
+              "pm_dash": "專案總覽", "pm_projects": "專案", "pm_gantt": "專案期程／甘特圖", "pm_load": "人員投入", "pm_templates": "生命週期範本",
               "trash": "回收桶", "adm_users": "帳號管理", "adm_roles": "角色管理", "adm_staff": "人員管理",
               "adm_options": "選單管理", "adm_prob": "成案機率等級", "adm_config": "寄信與申請設定"}
 ACT_NAMES = {"view": "檢視", "create": "新增", "edit": "編輯", "delete": "刪除", "export": "匯出"}
@@ -3777,14 +3777,23 @@ def pm_summary(c, p, today):
     """清單用：目前階段、查核點進度、逾期數"""
     st = collections.Counter()
     overdue = 0
-    for k in c.execute("SELECT status, due_date, required FROM pm_checks WHERE project_id=?", (p["id"],)):
+    ph = collections.defaultdict(collections.Counter)    # 甘特圖（v0.73）：各階段的預定／實際進度（不含「不適用」）
+    pend = {r["id"]: r["plan_end"] for r in c.execute("SELECT id, plan_end FROM pm_phases WHERE project_id=?", (p["id"],))}
+    for k in c.execute("SELECT status, due_date, required, phase_id FROM pm_checks WHERE project_id=?", (p["id"],)):
         st["all"] += 1
         if k["status"] in (PM_ACT, PM_NA):
             st["done"] += 1
         elif k["due_date"] and k["due_date"] < today and p["status"] not in PM_INACTIVE:
             overdue += 1
+        if k["status"] != PM_NA:
+            for key in ("_all", k["phase_id"]):
+                ph[key]["n"] += 1
+                due = k["due_date"] or pend.get(k["phase_id"])      # 沒有預計完成日時以階段預計結束日計
+                ph[key]["plan"] += 1 if due and due <= today else 0
+                ph[key]["act"] += 1 if k["status"] == PM_ACT else 0
     cur = c.execute("SELECT name FROM pm_phases WHERE id=?", (p["cur_phase_id"],)).fetchone() if p["cur_phase_id"] else None
-    return {"cur_phase": cur["name"] if cur else "", "checks_all": st["all"], "checks_done": st["done"], "overdue": overdue}
+    return {"cur_phase": cur["name"] if cur else "", "checks_all": st["all"], "checks_done": st["done"], "overdue": overdue,
+            "prog": {("all" if k == "_all" else str(k)): dict(v) for k, v in ph.items()}}
 
 
 def chg_list_pm(fields, before, after, lbl=None):

@@ -314,6 +314,22 @@ label.ck{font-weight:400;display:inline-flex;gap:6px;align-items:center}
 .gantt i.pj{top:6px;background:#d5dbe6}
 .gantt i.ph{top:18px;height:12px;background:#c9d7ee}.gantt i.ph.done{background:#7cc196}.gantt i.ph.cur{background:#3d7fe0}
 .gantt em{position:absolute;top:0;bottom:0;border-left:2px solid #e0533b;z-index:1}
+/* 甘特圖（預定 vs 實際，v0.73） */
+.pgt .gl{width:auto;flex:none;display:flex;gap:0;padding:0}
+.pgt .gl>div{padding:6px 8px}.pgt .gl .nm{width:270px;overflow:hidden}.pgt .gl .pc{width:64px;text-align:right;border-left:1px solid #eef1f6;font-variant-numeric:tabular-nums}
+.pgt .gr.ph .gl .nm{padding-left:22px;color:#4a5568}.pgt .gr.ph{background:#fcfdff}.pgt .gr.ph .gt{min-height:30px}
+.pgt i.pl{top:7px;height:9px;background:#dbe4f3;border:1px solid #b7c7e3;box-sizing:border-box}
+.pgt i.pl b{position:absolute;left:0;top:0;bottom:0;background:#9fb6dc;border-radius:4px}
+.pgt i.ac{top:19px;height:9px}.pgt .gr.ph i.pl{top:5px;height:7px}.pgt .gr.ph i.ac{top:15px;height:7px}
+i.ac.ok{background:#3d7fe0}i.ac.done{background:#3fa66b}i.ac.late{background:#e0533b}
+.pgt-leg{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--muted);margin:-4px 0 8px}
+.pgt-leg span{display:inline-flex;align-items:center;gap:5px}.pgt-leg i{display:inline-block;width:22px;height:9px;border-radius:4px}
+.pgt-leg i.pl{background:#dbe4f3;border:1px solid #b7c7e3}.pgt-leg em{display:inline-block;width:0;height:12px;border-left:2px solid #e0533b}
+.pgt .df.bad{color:#c0392b;font-weight:600}.pgt .df.good{color:#2e8b57}
+.gwrap{overflow-x:auto;border-radius:8px}
+@media(max-width:820px){.pgt .gl .nm{width:140px}.pgt .gl .pc{width:44px;padding:6px 4px;font-size:12px}
+  .gwrap .gantt{min-width:900px}.gwrap .gantt .gl{position:sticky;left:0;z-index:2;background:#fff}.gwrap .gantt .gh .gl{background:#f7f8fb}
+  .gwrap .gantt:not(.pgt) .gl{width:160px}.pgt .gr.ph .gl{background:#fcfdff}}
 details.hist{border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:#fafbfd}
 details.hist summary{cursor:pointer;font-weight:600;font-size:13.5px}
 details.hist table{width:100%;margin-top:6px;font-size:12.5px}details.hist td,details.hist th{padding:4px 6px;vertical-align:top}
@@ -785,6 +801,22 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
   </div>
   <div id="pmg-box"></div>
   <div class="note">上方灰條＝專案期間（立案日期～預計結案，未填預計結案時用最後階段的預計結束）；下方色條＝各階段：綠色已完成、藍色目前階段、淺藍未開始（有實際日期時以實際日期顯示）；紅線＝今天。點兩下開啟專案。</div>
+</section>
+
+<section class="page" id="p-pm_plan">
+  <div class="bar">
+    <h2>甘特圖</h2>
+    <input id="pgt-q" placeholder="搜尋專案" style="width:180px"><div class="msel" id="pgt-status" title="可複選專案狀態；不勾＝全部；預設＝進行中（不含暫停、結案、取消）"></div><div class="msel" id="pgt-type" title="可複選專案性質；不勾＝全部"></div><div class="msel" id="pgt-src" title="可複選案件來源；不勾＝全部"></div><div class="msel" id="pgt-crole" title="可複選承攬角色（只有標案有承攬角色）；不勾＝全部"></div>
+    <label class="ck"><input type="checkbox" id="pgt-mine"> 只看我參與的</label>
+    <label class="ck"><input type="checkbox" id="pgt-ph" checked> 展開階段</label>
+    <label class="ck"><input type="checkbox" id="pgt-late"> 只看落後</label>
+    <span class="sp"></span>
+    <button onclick="pgtShift(-3)">‹ 前 3 個月</button><input type="month" id="pgt-from"><select id="pgt-n"><option value="6">6 個月</option><option value="12" selected>12 個月</option><option value="18">18 個月</option><option value="24">24 個月</option></select><button onclick="pgtShift(3)">後 3 個月 ›</button><button onclick="pgtFit()" title="依篩選後專案的最早與最晚日期自動調整期間">全部期間</button>
+  </div>
+  <div class="pgt-leg"><span><i class="pl"></i>預定</span><span><i class="ac ok"></i>實際（進行中）</span><span><i class="ac done"></i>實際（已完成）</span><span><i class="ac late"></i>實際（落後／超過預定）</span><span><em></em>今天</span></div>
+  <div id="pgt-box"></div>
+  <div class="note">每列上條＝預定（階段預計開始～預計結束；專案列為立案日期／最早預計開始～預計結案／最後預計結束），下條＝實際（實際開始～實際結束，尚未結束畫到今天）。
+    預定進度＝預計完成日已到的查核點比例，實際進度＝已完成的查核點比例（都不含「不適用」）；差異為實際減預定，落後 5 個百分點以上或有逾期查核點標紅。點兩下開啟專案。</div>
 </section>
 
 <section class="page" id="p-pm_load">
@@ -1535,9 +1567,9 @@ document.addEventListener('visibilitychange', ()=>{ if(S.me && document.visibili
 
 // ======================================================= 啟動
 const PAGE_DEF = [['dashboard','簽約達成率看板'], ['revenue','營收達成率看板'], ['orders','已簽約訂單'], ['payments','收款明細'], ['opps','機會案源'], ['convert','資料轉換'], ['settings','目標與設定'],
-  ['pm_dash','專案總覽'], ['pm_projects','專案'], ['pm_gantt','專案期程'], ['pm_load','人員投入'], ['pm_templates','生命週期範本'],
+  ['pm_dash','專案總覽'], ['pm_projects','專案'], ['pm_gantt','專案期程'], ['pm_plan','甘特圖'], ['pm_load','人員投入'], ['pm_templates','生命週期範本'],
   ['logs','使用紀錄'], ['trash','回收桶'], ['admin','管理後台']];
-const pageOK = p => p==='admin' ? admOK() : can(p);
+const pageOK = p => p==='admin' ? admOK() : p==='pm_plan' ? can('pm_gantt') : can(p);
 // 系統更新後，手機或分頁沿用舊網頁時自動重新載入（每個版號最多一次，避免重複載入）
 const PAGE_VER = document.querySelector('meta[name=app-ver]')?.content || '';
 function pageStale(v){
@@ -1628,7 +1660,7 @@ function render(){
   if(!p) return toast('您的帳號目前沒有任何頁面權限，請洽系統管理者',1);
   if(p!==S.lastPage){ S.lastPage=p; track('瀏覽頁面', (PAGE_DEF.find(x=>x[0]===p)||[])[1]); }
   ({dashboard:renderDash, revenue:renderRev, orders:renderOrders, payments:renderPayments, opps:()=>{ renderOpps(); if(S.aview==='logs') renderOppLogTable(); }, settings:renderSettings, logs:renderLogs, convert:renderConvert, trash:renderTrash, admin:renderAdmin,
-    pm_dash:renderPmDash, pm_projects:renderPmProjects, pm_gantt:renderPmGantt, pm_load:renderPmLoad, pm_templates:renderPmTemplates}[p])();
+    pm_dash:renderPmDash, pm_projects:renderPmProjects, pm_gantt:renderPmGantt, pm_plan:renderPmPlan, pm_load:renderPmLoad, pm_templates:renderPmTemplates}[p])();
 }
 window.addEventListener('hashchange', ()=>{
   if(S.me && S.me.must_change_pw) return;
@@ -3612,7 +3644,7 @@ async function createUser(){
 }
 
 // ======================================================= 專案管理（v0.58）
-const PM_PAGES = ['pm_dash','pm_projects','pm_gantt','pm_load','pm_templates'];
+const PM_PAGES = ['pm_dash','pm_projects','pm_gantt','pm_plan','pm_load','pm_templates'];
 const COMMON_PAGES = ['logs','trash','admin'];
 const sysOf = p => PM_PAGES.includes(p) ? 'pm' : COMMON_PAGES.includes(p) ? null : 'sales';
 const SYS_NAME = {sales:'業績管理系統', pm:'專案管理系統'};
@@ -4285,18 +4317,81 @@ function renderPmGantt(){
   const tp = pos(today());
   const bar = (a, b, cls, title) => { const x = pos(a), y = pos(b ? new Date(new Date(b).getTime()+864e5).toISOString().slice(0,10) : null);
     if(x==null || y==null || y<=x) return ''; return `<i class="${cls}" style="left:${x}%;width:${Math.max(.4, y-x)}%" title="${esc(title)}"></i>`; };
-  $('pmg-box').innerHTML = `<div class="gantt"><div class="gh"><div class="gl">專案</div><div class="gt">${ms.map(m=>`<span style="width:${100/months}%">${m}</span>`).join('')}</div></div>` +
+  $('pmg-box').innerHTML = `<div class="gwrap"><div class="gantt"><div class="gh"><div class="gl">專案</div><div class="gt">${ms.map(m=>`<span style="width:${100/months}%">${m}</span>`).join('')}</div></div>` +
     (list.length ? list.map(p=>{ const ci = p.phases.findIndex(x=>x.id===p.cur_phase_id);
       const last = p.phases.length ? p.phases[p.phases.length-1].plan_end : null;
       return `<div class="gr" ondblclick="pmGoProject(${p.id},'checks')" title="點兩下開啟專案"><div class="gl"><b>${esc(p.case_id)}</b> ${esc(p.name)}<div class="muted">${esc(p.status||'')}${p.cur_phase?'・'+esc(p.cur_phase):''}${p.overdue?` <span class="tag bad">逾期 ${p.overdue}</span>`:''}</div></div>
         <div class="gt" style="--m:${months}">${tp>0&&tp<100?`<em style="left:${tp}%"></em>`:''}${bar(p.open_date, p.due_date || last, 'pj', `${p.case_id} 專案期間 ${p.open_date||'?'} ～ ${p.due_date||last||'?'}`)}
         ${p.phases.map((x,i)=>bar(x.act_start||x.plan_start, x.act_end || (i===ci ? (x.plan_end && x.plan_end>today() ? x.plan_end : today()) : x.plan_end), i<ci?'ph done':i===ci?'ph cur':'ph',
           `${x.name}：${x.act_start?'實際 '+x.act_start+' ～ '+(x.act_end||'進行中'):'預計 '+(x.plan_start||'?')+' ～ '+(x.plan_end||'?')}`)).join('')}</div></div>`; }).join('')
-     : '<div class="empty" style="padding:20px">沒有符合的專案</div>') + '</div>';
+     : '<div class="empty" style="padding:20px">沒有符合的專案</div>') + '</div></div>';
 }
 ['pmg-q','pmg-mine','pmg-n'].forEach(id=>$(id).oninput=renderPmGantt);
 $('pmg-from').onchange = e => { if(e.target.value){ S.pmgFrom = e.target.value; renderPmGantt(); } };
 function pmgShift(n){ const [y,m] = S.pmgFrom.split('-').map(Number), d = new Date(y, m-1+n, 1); S.pmgFrom = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; renderPmGantt(); }
+
+// ---------- 甘特圖：預定進度與實際進度（v0.73）
+const pgtPct = (a, n) => n ? Math.round(a / n * 100) : null;
+function pgtDay(d, add=0){ const t = new Date(d); t.setDate(t.getDate()+add); return t.toISOString().slice(0,10); }
+function pgtProj(p){
+  const T = today(), ph = p.phases || [], ps = ph.map(x=>x.plan_start).filter(Boolean), pe = ph.map(x=>x.plan_end).filter(Boolean);
+  const as = ph.map(x=>x.act_start).filter(Boolean), ae = ph.map(x=>x.act_end).filter(Boolean);
+  const planA = [p.open_date, ...ps].filter(Boolean).sort()[0] || null, planB = [p.due_date, ...pe].filter(Boolean).sort().pop() || null;
+  const closed = pmInactive(p.status) || (ph.length && ph.every(x=>x.act_end));
+  const actA = as.sort()[0] || null, actB = actA ? (p.closed_date || (closed ? ae.sort().pop() : T) || T) : null;
+  const g = (p.prog||{}).all || {}, plan = pgtPct(g.plan||0, g.n), act = pgtPct(g.act||0, g.n);
+  const late = !closed && ((plan!=null && act!=null && act - plan <= -5) || p.overdue > 0 || (planB && planB < T));
+  return {planA, planB, actA, actB, plan, act, late, done: closed && !!actA};
+}
+function pgtPhase(p, x, i){
+  const T = today(), ci = p.phases.findIndex(y=>y.id===p.cur_phase_id);
+  const g = (p.prog||{})[String(x.id)] || {}, plan = pgtPct(g.plan||0, g.n), act = pgtPct(g.act||0, g.n);
+  const actB = x.act_start ? (x.act_end || T) : null, done = !!x.act_end;
+  const late = done ? (x.plan_end && x.act_end > x.plan_end) : ((x.plan_end && x.plan_end < T && (i>=ci || !x.act_end)) || (plan!=null && act!=null && act - plan <= -5));
+  return {planA:x.plan_start, planB:x.plan_end, actA:x.act_start, actB, plan, act, late:!!late && (done || !!x.act_start || (x.plan_start && x.plan_start < T)), done};
+}
+function renderPmPlan(){
+  const okST = pmStTyMsel('pgt-status', 'pgt-type', renderPmPlan);
+  if(!S.pgtFrom){ const d = new Date(); d.setMonth(d.getMonth()-3); S.pgtFrom = d.toISOString().slice(0,7); }
+  $('pgt-from').value = S.pgtFrom;
+  const months = +$('pgt-n').value || 12, [fy, fm] = S.pgtFrom.split('-').map(Number);
+  const start = new Date(fy, fm-1, 1), end = new Date(fy, fm-1+months, 1), span = end - start;
+  const pos = d => d ? Math.max(0, Math.min(100, (new Date(d) - start) / span * 100)) : null;
+  const ms = []; for(let i=0;i<months;i++){ const d = new Date(fy, fm-1+i, 1); ms.push(`${d.getFullYear()}/${d.getMonth()+1}`); }
+  const q = $('pgt-q').value.trim().toLowerCase(), mine = $('pgt-mine').checked, showPh = $('pgt-ph').checked, onlyLate = $('pgt-late').checked;
+  const list = (S.pmP?.rows||[]).filter(p=>okST(p) && (!mine || p.mine) &&
+      (!q || [p.case_id, p.name, p.customer, p.party_txt].some(v=>(v||'').toLowerCase().includes(q))))
+    .map(p=>({p, s:pgtProj(p)})).filter(x=>!onlyLate || x.s.late)
+    .sort((a,b)=>(a.s.planA||a.p.open_date||'9').localeCompare(b.s.planA||b.p.open_date||'9'));
+  S.pgtList = list;
+  const tp = pos(today());
+  const bar = (a, b, cls, title, fill) => { const x = pos(a), y = pos(b ? pgtDay(b, 1) : null);
+    if(x==null || y==null || y<=x) return ''; return `<i class="${cls}" style="left:${x}%;width:${Math.max(.4, y-x)}%" title="${esc(title)}">${fill!=null?`<b style="width:${fill}%"></b>`:''}</i>`; };
+  const pc = v => v==null ? '<span class="muted">—</span>' : v + '%';
+  const df = s => s.plan==null || s.act==null ? '<span class="muted">—</span>' : `<span class="df ${s.act - s.plan <= -5 ? 'bad' : s.act >= s.plan ? 'good' : ''}">${s.act - s.plan > 0 ? '+' : ''}${s.act - s.plan}</span>`;
+  // 預定條內以深色顯示「到今天為止應完成的時間比例」
+  const tfill = (a, b) => { if(!a || !b) return null; const T = today(); if(T <= a) return 0; if(T > b) return 100;
+    return Math.round((new Date(T) - new Date(a)) / (new Date(pgtDay(b,1)) - new Date(a)) * 100); };
+  const row = (cls, nm, s, dbl, tip) => `<div class="gr ${cls}" ${dbl} title="點兩下開啟專案"><div class="gl"><div class="nm">${nm}</div><div class="pc">${pc(s.plan)}</div><div class="pc">${pc(s.act)}</div><div class="pc">${df(s)}</div></div>
+      <div class="gt" style="--m:${months}">${tp>0&&tp<100?`<em style="left:${tp}%"></em>`:''}${bar(s.planA, s.planB, 'pl', `${tip}　預定 ${s.planA||'?'} ～ ${s.planB||'?'}`, tfill(s.planA, s.planB))}
+      ${bar(s.actA, s.actB, 'ac ' + (s.late ? 'late' : s.done ? 'done' : 'ok'), `${tip}　實際 ${s.actA||'?'} ～ ${s.done ? s.actB : (s.actA ? '進行中' : '?')}`)}</div></div>`;
+  $('pgt-box').innerHTML = `<div class="gwrap"><div class="gantt pgt"><div class="gh"><div class="gl"><div class="nm">專案／階段</div><div class="pc" title="預計完成日已到的查核點比例">預定</div><div class="pc" title="已完成的查核點比例">實際</div><div class="pc" title="實際－預定（百分點）">差異</div></div><div class="gt">${ms.map(m=>`<span style="width:${100/months}%">${m}</span>`).join('')}</div></div>` +
+    (list.length ? list.map(({p, s})=>{ const dbl = `ondblclick="pmGoProject(${p.id},'checks')"`;
+      return row('', `<b>${esc(p.case_id)}</b> ${esc(p.name)}<div class="muted">${esc(p.status||'')}${p.cur_phase?'・'+esc(p.cur_phase):''}${p.overdue?` <span class="tag bad">逾期 ${p.overdue}</span>`:''}</div>`, s, dbl, `${p.case_id} ${p.name}`) +
+        (showPh ? p.phases.map((x,i)=>row('ph', `${esc(x.name)}${x.id===p.cur_phase_id?' <span class="tag">目前</span>':''}`, pgtPhase(p, x, i), dbl, `${p.case_id}・${x.name}`)).join('') : ''); }).join('')
+     : '<div class="empty" style="padding:20px">沒有符合的專案</div>') + '</div></div>';
+}
+['pgt-q','pgt-mine','pgt-n','pgt-ph','pgt-late'].forEach(id=>$(id).oninput=renderPmPlan);
+$('pgt-from').onchange = e => { if(e.target.value){ S.pgtFrom = e.target.value; renderPmPlan(); } };
+function pgtShift(n){ const [y,m] = S.pgtFrom.split('-').map(Number), d = new Date(y, m-1+n, 1); S.pgtFrom = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; renderPmPlan(); }
+function pgtFit(){
+  const ds = (S.pgtList||[]).flatMap(({s})=>[s.planA, s.planB, s.actA, s.actB]).filter(Boolean).sort();
+  if(!ds.length) return toast('目前篩選的專案沒有日期資料',1);
+  const a = ds[0].slice(0,7), b = ds[ds.length-1].slice(0,7), [ay,am] = a.split('-').map(Number), [by,bm] = b.split('-').map(Number);
+  const n = (by-ay)*12 + (bm-am) + 1, opts = [6,12,18,24];
+  S.pgtFrom = a; $('pgt-n').value = String(opts.find(x=>x>=n) || 24); renderPmPlan();
+  if(n > 24) toast('期間超過 24 個月，只顯示前 24 個月；可按「後 3 個月 ›」往後看');
+}
 
 // ---------- 人員投入分析
 async function renderPmLoad(){
@@ -5028,7 +5123,7 @@ async function doDelOpt(cat, i){
 // ======================================================= 管理後台
 const STATUS = {unverified:['待 Email 驗證','gray'], pending:['待授權','warn'], active:['啟用','ok'], disabled:['停用','bad'], rejected:['已駁回','bad']};
 const PAGE_NAME = {dashboard:'簽約達成率看板', revenue:'營收達成率看板', orders:'已簽約訂單', payments:'收款明細', opps:'機會案源', convert:'資料轉換', settings:'目標與設定',
-  pm_dash:'專案總覽', pm_projects:'專案', pm_gantt:'專案期程', pm_load:'人員投入', pm_templates:'生命週期範本', logs:'使用紀錄', trash:'回收桶',
+  pm_dash:'專案總覽', pm_projects:'專案', pm_gantt:'專案期程／甘特圖', pm_load:'人員投入', pm_templates:'生命週期範本', logs:'使用紀錄', trash:'回收桶',
   adm_users:'帳號管理', adm_roles:'角色管理', adm_staff:'人員管理', adm_options:'選單管理', adm_prob:'成案機率等級', adm_config:'寄信與申請設定'};
 const ACT_NAME = {view:'檢視', create:'新增', edit:'編輯', delete:'刪除', export:'匯出'};
 let admTab = 'users';

@@ -1034,6 +1034,27 @@ def run(log):
     run_v066(log)
     run_v067(log)
     run_v072(log)
+    run_v073(log)
+
+
+def run_v073(log):
+    """v0.73：甘特圖的預定／實際進度（查核點比例）"""
+    A = ADMIN_OP[0]
+    tpl = {"name": "甘特圖測試範本", "phases": [
+        {"name": "甲", "days": 5, "checks": [{"name": "k1", "due_days": 1}, {"name": "k2", "due_days": 2}, {"name": "k3", "due_days": 3}]},
+        {"name": "乙", "days": 5, "checks": [{"name": "k4", "due_days": 1}]}]}
+    tid = call(A, "POST", "/api/pm/templates", tpl)[1].get("id")
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "甘特圖測試", "open_date": "2020-01-01", "tpl_id": tid})
+    pid = r.get("id")
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]
+    ks = {k["name"]: k["id"] for k in p["checks"]}
+    call(A, "PUT", "/api/pm/checks/%d" % ks["k1"], {"status": "已完成", "done_date": "2020-01-02"})
+    call(A, "PUT", "/api/pm/checks/%d" % ks["k2"], {"status": "不適用"})
+    row = [x for x in call(A, "GET", "/api/pm/projects")[1]["rows"] if x["id"] == pid][0]
+    g, ph0 = row["prog"]["all"], row["prog"].get(str(row["phases"][0]["id"]), {})
+    check("甘特圖：專案預定進度＝已到預計完成日的查核點（不含不適用）", g.get("n") == 3 and g.get("plan") == 3, g)
+    check("甘特圖：專案實際進度＝已完成查核點", g.get("act") == 1, g)
+    check("甘特圖：階段進度", ph0.get("n") == 2 and ph0.get("act") == 1 and ph0.get("plan") == 2, ph0)
 
 
 def run_v072(log):
