@@ -291,6 +291,15 @@ button .bs{display:none}
   button .bs{display:inline}button .bf{display:none}
   .tabs{flex-wrap:wrap}
   .tw{max-height:calc(100vh - 120px)}
+  /* 一律滿版：任何內容都不撐寬整頁（寬表格、甘特圖在各自框內左右捲動） */
+  html,body{max-width:100%;overflow-x:hidden}
+  main,#app{max-width:100vw;overflow-x:clip}
+  main img,main svg,main canvas{max-width:100%}
+  /* 明細頁：基本資料表固定版面、長字（Email、網址）換行，卡片與內容不超出螢幕 */
+  table.kv{width:100%;table-layout:fixed}table.kv th{width:36% !important;white-space:normal}
+  .card{min-width:0;max-width:100%}
+  .ptchips{gap:4px}.ptchips .c{max-width:100%;overflow-wrap:anywhere}
+  .pmsteps{overflow-x:auto}
 }
 .pmbar{display:inline-block;width:70px;height:7px;background:#e7ebf2;border-radius:4px;vertical-align:middle;overflow:hidden}.pmbar i{display:block;height:100%;background:#3c8c5a}
 .pmsteps{display:flex;gap:6px;margin:6px 0 12px;overflow-x:auto}
@@ -299,6 +308,7 @@ button .bs{display:none}
 .pmsteps .st.done{background:#eef7f1;border-color:#b8dcc4}.pmsteps .st.cur{background:#eaf2ff;border-color:#5d9bff;box-shadow:0 0 0 2px #dbe8ff}
 .pmsteps .st[onclick]{cursor:pointer}
 table.kv th,table.kv td{padding:6px 10px;border-bottom:1px solid var(--line)}
+table.kv{display:table;width:100%;border-collapse:collapse}table.kv td{white-space:normal;overflow-wrap:anywhere;word-break:break-word}
 .seg{display:flex;gap:16px;flex-wrap:wrap}.seg label{display:flex;gap:4px;align-items:center;font-weight:400}
 label.ck{font-weight:400;display:inline-flex;gap:6px;align-items:center}
 .danger-link{color:#c0392b}
