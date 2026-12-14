@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="app-ver" content="__APP_VERSION__">
 <title>業績管理系統</title>
 <style>
 :root{
@@ -1535,10 +1536,23 @@ const PAGE_DEF = [['dashboard','簽約達成率看板'], ['revenue','營收達�
   ['pm_dash','專案總覽'], ['pm_projects','專案'], ['pm_gantt','專案期程'], ['pm_load','人員投入'], ['pm_templates','生命週期範本'],
   ['logs','使用紀錄'], ['trash','回收桶'], ['admin','管理後台']];
 const pageOK = p => p==='admin' ? admOK() : can(p);
+// 系統更新後，手機或分頁沿用舊網頁時自動重新載入（每個版號最多一次，避免重複載入）
+const PAGE_VER = document.querySelector('meta[name=app-ver]')?.content || '';
+function pageStale(v){
+  if(!v || !PAGE_VER || PAGE_VER.startsWith('__') || v===PAGE_VER) return false;
+  let done = ''; try{ done = sessionStorage.getItem('reloadFor') || ''; }catch(e){}
+  if(done===v) return false;
+  try{ sessionStorage.setItem('reloadFor', v); }catch(e){}
+  location.reload(); return true;
+}
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible')
+  fetch('/api/auth/state', {cache:'no-store'}).then(r=>r.json()).then(st=>pageStale(st.version)).catch(()=>{}); });
+window.addEventListener('pageshow', e=>{ if(e.persisted) location.reload(); });   // 從瀏覽器「上一頁快取」還原時重新載入
 async function boot(){
   let st;
   try{ st = await api('/api/auth/state'); }
   catch(e){ $('app').classList.add('hidden'); $('auth').classList.remove('hidden'); $('authcard').innerHTML='<div class="msg err">無法連線到系統，請確認伺服器視窗仍開著。</div>'; return; }
+  if(pageStale(st.version)) return;
   S.smtp = st.smtp; S.domains = st.domains; S.version = st.version; S.stage = st.stage;
   if(S.version){ $('app-ver').textContent = `${S.version}${S.stage?' '+S.stage:''}`; document.title = `業績管理系統 ${S.version}`; }
   if(st.setup_needed) return showAuth('setup');

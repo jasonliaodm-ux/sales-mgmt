@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.69"
+APP_VERSION = "v0.70"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -3887,6 +3887,8 @@ class Handler(BaseHTTPRequestHandler):
                  ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}.get(os.path.splitext(f)[1], "application/octet-stream")
         with open(f, "rb") as fh:
             b = fh.read()
+        if f.endswith(".html"):          # 網頁內嵌版號：前端發現與伺服器版號不同時自動重新載入（避免手機沿用舊網頁）
+            b = b.replace(b"__APP_VERSION__", APP_VERSION.encode())
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
