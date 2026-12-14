@@ -1033,6 +1033,31 @@ def run(log):
     run_v064(log)
     run_v066(log)
     run_v067(log)
+    run_v072(log)
+
+
+def run_v072(log):
+    """v0.72：案件類型由機會案源與專案共用"""
+    A = ADMIN_OP[0]
+    m = call(A, "GET", "/api/admin/options/case_type")[1]
+    dn = m["domains"][0]["domain"]
+    call(A, "POST", "/api/admin/options/case_type", {"domain": dn, "value": "共用類型A"})
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "案件類型共用測試", "domain": dn, "case_type": "共用類型A"})
+    check("專案：可填案件類型", s == 200, r)
+    pid = r.get("id")
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    check("專案：保存案件類型", p["case_type"] == "共用類型A", p.get("case_type"))
+    it = [x for x in call(A, "GET", "/api/admin/options/case_type")[1]["domains"][0]["items"] if x["value"] == "共用類型A"][0]
+    check("選單管理：案件類型列出專案使用筆數", it["usage_pm"] == 1 and it["usage"] == it["usage_opp"] + 1, it)
+    s, r = call(A, "PUT", "/api/admin/options/case_type", {"domain": dn, "old": "共用類型A", "value": "共用類型B", "cascade": True})
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    check("案件類型改名：同步更新專案", s == 200 and p["case_type"] == "共用類型B", (r, p.get("case_type")))
+    call(A, "POST", "/api/admin/options/case_type", {"domain": dn, "value": "共用類型C"})
+    s, r = call(A, "DELETE", "/api/admin/options/case_type", {"domain": dn, "value": "共用類型B", "replace": "共用類型C"})
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    check("案件類型刪除並替換：同步更新專案", s == 200 and p["case_type"] == "共用類型C", (r, p.get("case_type")))
+    h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]
+    check("更新歷程：新增專案記錄案件類型", any(c["label"] == "案件類型" for x in h for c in x["changes"]), h[:1])
 
 
 def run_v067(log):

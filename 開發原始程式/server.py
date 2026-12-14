@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.71"
+APP_VERSION = "v0.72"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -3079,9 +3079,9 @@ PM_FILE_MAX = 20 * 1024 * 1024
 PM_PROJ_FIELDS = ["case_id", "project_no", "name", "customer", "ptype", "status", "domain", "sub_domain", "open_date",
                   "due_date", "closed_date", "order_id", "opp_id", "note",
                   "budget", "exp_award_date", "award_date", "award_amount", "complete_date", "warranty_start", "warranty_end",
-                  "src", "crole"]
+                  "src", "crole", "case_type"]
 PM_NEW_COLS = (("budget", "INTEGER"), ("exp_award_date", "TEXT"), ("award_date", "TEXT"), ("award_amount", "INTEGER"),
-               ("complete_date", "TEXT"), ("warranty_start", "TEXT"), ("warranty_end", "TEXT"), ("src", "TEXT"), ("crole", "TEXT"))
+               ("complete_date", "TEXT"), ("warranty_start", "TEXT"), ("warranty_end", "TEXT"), ("src", "TEXT"), ("crole", "TEXT"), ("case_type", "TEXT"))
 PM_TENDER = "標案"                              # 案件來源「標案」才有承攬角色（固定項目）
 PM_CROLES = ("主標商", "共同投標", "分包商")
 PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專案名稱", "customer": "客戶", "ptype": "專案性質",
@@ -3089,7 +3089,7 @@ PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專�
              "closed_date": "實際結案", "order_id": "對應訂單", "opp_id": "對應案源", "note": "備註",
              "budget": "預計預算金額", "exp_award_date": "預計成案日期", "award_date": "成案日期", "award_amount": "成案金額",
              "complete_date": "合約竣工日", "warranty_start": "保固起日", "warranty_end": "保固迄日",
-             "src": "案件來源", "crole": "承攬角色",
+             "src": "案件來源", "crole": "承攬角色", "case_type": "案件類型",
              "owner": "負責人", "due_date_c": "預計完成日", "done_date": "完成日期", "role": "負責角色", "kind": "類型",
              "staff": "人員", "pct": "參與%", "phase": "階段"}
 PM_CHECK_EDIT = ["status", "owner", "due_date", "done_date", "note"]
@@ -6440,15 +6440,27 @@ class Handler(BaseHTTPRequestHandler):
         doms = [r["value"] for r in c.execute("SELECT value FROM options WHERE category='domain' ORDER BY sort")]
         tree = case_type_tree(c)
 
+        CT_TABLES = ("opportunities", "pm_projects")      # 業績管理（機會案源）與專案管理（專案）共用案件類型（v0.72）
+
+        def usage2(dn, v):
+            return [c.execute("SELECT COUNT(*) FROM %s WHERE domain=? AND case_type=?" % t, (dn, v)).fetchone()[0] for t in CT_TABLES]
+
         def usage(dn, v):
-            return c.execute("SELECT COUNT(*) FROM opportunities WHERE domain=? AND case_type=?", (dn, v)).fetchone()[0]
+            return sum(usage2(dn, v))
+
+        def item(dn, v):
+            a, b = usage2(dn, v)
+            return {"value": v, "usage": a + b, "usage_opp": a, "usage_pm": b}
+
+        def cascade(dn, old, new):
+            return sum(c.execute("UPDATE %s SET case_type=? WHERE domain=? AND case_type=?" % t, (new, dn, old)).rowcount for t in CT_TABLES)
 
         if method == "GET":
             out = []
             for dn in doms + sorted(set(tree) - set(doms)):
-                items = [{"value": v, "usage": usage(dn, v)} for v in tree.get(dn, [])]
-                used = {r[0] for r in c.execute("SELECT DISTINCT case_type FROM opportunities WHERE domain=? AND COALESCE(case_type,'')<>''", (dn,))}
-                others = [{"value": v, "usage": usage(dn, v)} for v in sorted(used - set(tree.get(dn, [])))]
+                items = [item(dn, v) for v in tree.get(dn, [])]
+                used = {r[0] for t in CT_TABLES for r in c.execute("SELECT DISTINCT case_type FROM %s WHERE domain=? AND COALESCE(case_type,'')<>''" % t, (dn,))}
+                others = [item(dn, v) for v in sorted(used - set(tree.get(dn, [])))]
                 out.append({"domain": dn, "items": items, "others": others, "inactive": dn not in doms})
             return self.send_json({"label": label, "domains": out})
         d = self.jbody()
@@ -6484,7 +6496,7 @@ class Handler(BaseHTTPRequestHandler):
             case_types_save(c, dn, [v if x == old else x for x in vals])
             n = 0
             if d.get("cascade", True) and v != old:
-                n = c.execute("UPDATE opportunities SET case_type=? WHERE domain=? AND case_type=?", (v, dn, old)).rowcount
+                n = cascade(dn, old, v)
             audit(c, user, "修改選單項目", where, "「%s」改為「%s」；同步更新資料 %d 筆" % (old, v, n))
             return self.send_json({"ok": True, "updated": n})
         if method == "DELETE":
@@ -6495,7 +6507,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError("替換的項目不正確")
             total = usage(dn, v)
             case_types_save(c, dn, [x for x in vals if x != v])
-            n = c.execute("UPDATE opportunities SET case_type=? WHERE domain=? AND case_type=?", (rep_to, dn, v)).rowcount if rep_to else 0
+            n = cascade(dn, v, rep_to) if rep_to else 0
             audit(c, user, "刪除選單項目", where, "刪除「%s」；%s" % (
                 v, "已使用的 %d 筆改為「%s」" % (n, rep_to) if rep_to else "已使用的 %d 筆保留原值" % total))
             return self.send_json({"ok": True, "updated": n})
