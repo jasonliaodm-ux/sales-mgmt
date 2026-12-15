@@ -146,6 +146,18 @@ tr.dd-before td{box-shadow:inset 0 3px 0 #2b6cb0 !important}tr.dd-after td{box-s
 .domperm td:nth-child(n+2),.domperm th:nth-child(n+2){text-align:center;width:90px}
 tr.child td:nth-child(2){padding-left:30px}
 .h3bar{display:flex;align-items:center;gap:12px}
+main .tw{max-height:none}
+main .tw>table{border-collapse:separate;border-spacing:0}
+.hsb{position:sticky;bottom:0;z-index:8;overflow-x:auto;overflow-y:hidden;display:none;height:14px;background:#eef1f6;border-radius:0 0 8px 8px;scrollbar-width:auto;scrollbar-color:#a9b3c4 #eef1f6}
+.hsb>div{height:1px}
+.hsb::-webkit-scrollbar{height:14px}.hsb::-webkit-scrollbar-track{background:#eef1f6;border-radius:7px}
+.hsb::-webkit-scrollbar-thumb{background:#a9b3c4;border-radius:7px;border:3px solid #eef1f6}.hsb::-webkit-scrollbar-thumb:hover{background:#8591a6}
+.hsbon+.hsb{display:block}
+.tw.hsbon,.gwrap.hsbon{scrollbar-width:none}.tw.hsbon::-webkit-scrollbar,.gwrap.hsbon::-webkit-scrollbar{height:0}
+thead.hfloat th{position:relative;top:auto !important;z-index:6 !important}
+thead.hfloat tr:last-child th{border-bottom-color:#b9c3d3}
+tfoot.ffloat td,tfoot.ffloat th{position:relative;bottom:auto !important;z-index:6 !important}
+tfoot.ffloat tr:first-child td,tfoot.ffloat tr:first-child th{border-top-color:#b9c3d3}
 .pmg-h td{background:#f3f5f9;font-size:14px}
 .pmg-h a{color:inherit;text-decoration:none}.pmg-h a:hover{text-decoration:underline}
 .pmd-due{white-space:nowrap}.pmd-due small{margin-left:6px;font-size:12px;color:var(--muted)}
@@ -308,8 +320,10 @@ button .bs{display:none}
   button .bs{display:inline}button .bf{display:none}
   .tabs{flex-wrap:wrap}
   .tw{max-height:calc(100vh - 120px)}
+  main .tw{max-height:none}
+  .hsb{height:8px}.hsb::-webkit-scrollbar{height:8px}.hsb::-webkit-scrollbar-thumb{border-width:2px}
   /* 一律滿版：任何內容都不撐寬整頁（寬表格、甘特圖在各自框內左右捲動） */
-  html,body{max-width:100%;overflow-x:hidden}
+  html,body{max-width:100%;overflow-x:clip}
   main,#app{max-width:100vw;overflow-x:clip}
   main img,main svg,main canvas{max-width:100%}
   /* 明細頁：基本資料表固定版面、長字（Email、網址）換行，卡片與內容不超出螢幕 */
@@ -5549,7 +5563,71 @@ function iconBtns(){
     b.classList.toggle('icm', mode===1); if(!b.title) b.title = lab;
   });
 }
-{ let q = 0; new MutationObserver(()=>{ if(!q){ q = 1; requestAnimationFrame(()=>{ q = 0; iconBtns(); }); } }).observe(document.querySelector('main'), {childList:true, subtree:true, characterData:true}); }
+{ let q = 0; new MutationObserver(()=>{ if(!q){ q = 1; requestAnimationFrame(()=>{ q = 0; iconBtns(); hsbScan(); }); } }).observe(document.querySelector('main'), {childList:true, subtree:true, characterData:true}); }
+
+// ======================================================= 清單：底部固定水平捲動條＋表頭固定（v0.78）
+// 頁面上的清單（.tw、甘特圖 .gwrap）不再限制高度，整頁上下捲動；欄位超出寬度時，表格下方加一條
+// position:sticky 的捲動條（只要表格在畫面中就貼在視窗底部），與表格雙向同步；表頭依捲動位置位移，
+// 停在頁首（與每頁筆數列）下方；合計列（tfoot）停在捲動條上方。視窗內（.modal）的表格維持原樣。
+const HSB = new Set();
+function hsbScan(){
+  document.querySelectorAll('main .tw, main .gwrap').forEach(tw=>{
+    if(tw.dataset.hsb || tw.closest('.modal') || getComputedStyle(tw).maxHeight!=='none') return;
+    tw.dataset.hsb = '1';
+    const bar = document.createElement('div'); bar.className = 'hsb'; bar.innerHTML = '<div></div>';
+    tw.after(bar); tw._bar = bar;
+    bar.addEventListener('scroll', ()=>{ if(Math.abs(tw.scrollLeft-bar.scrollLeft)>1) tw.scrollLeft = bar.scrollLeft; }, {passive:true});
+    tw.addEventListener('scroll', ()=>{ if(Math.abs(tw.scrollLeft-bar.scrollLeft)>1) bar.scrollLeft = tw.scrollLeft; }, {passive:true});
+    const ro = new ResizeObserver(()=>hsbSize(tw)); ro.observe(tw); [...tw.children].forEach(c=>ro.observe(c));
+    HSB.add(tw); hsbSize(tw);
+  });
+  for(const tw of HSB) if(!tw.isConnected) HSB.delete(tw);
+  hsbFloat();
+}
+function hsbSize(tw){
+  const bar = tw._bar; if(!bar) return;
+  const on = tw.scrollWidth > tw.clientWidth + 1;
+  tw.classList.toggle('hsbon', on);
+  bar.firstChild.style.width = tw.scrollWidth + 'px';
+  bar.style.width = tw.offsetWidth + 'px';
+  bar.scrollLeft = tw.scrollLeft;
+  hsbFloat();
+}
+function hsbTop(tw){
+  let t = 0; const h = document.querySelector('header');
+  if(h && getComputedStyle(h).position!=='static') t = Math.max(t, h.getBoundingClientRect().bottom);
+  const pg = tw.closest('.page')?.querySelector('.pager');
+  if(pg && pg.offsetParent && getComputedStyle(pg).position==='sticky'){ const r = pg.getBoundingClientRect(); if(r.top <= t + 1) t = Math.max(t, r.bottom); }
+  return t;
+}
+let hsbQ = 0;
+function hsbFloat(){
+  if(hsbQ) return; hsbQ = 1;
+  requestAnimationFrame(()=>{ hsbQ = 0;
+    for(const tw of HSB){
+      if(!tw.isConnected || !tw.offsetParent) continue;
+      const tb = tw.querySelector(':scope>table'); if(!tb) continue;
+      const r = tb.getBoundingClientRect();
+      const th = tb.tHead, tf = tb.tFoot, hh = th ? th.offsetHeight : 0, fh = tf ? tf.offsetHeight : 0;
+      if(th){
+        let off = hsbTop(tw) - r.top;
+        off = Math.max(0, Math.min(off, r.height - hh - fh - 36));
+        const v = off>0 ? `translateY(${Math.round(off)}px)` : '';
+        if(th._off !== v){ th._off = v; th.classList.toggle('hfloat', !!v); th.querySelectorAll('th').forEach(c=>c.style.transform = v); }
+      }
+      if(tf){
+        const bh = tw.classList.contains('hsbon') ? tw._bar.offsetHeight : 0;
+        let off = (Math.min(window.innerHeight, tw.getBoundingClientRect().bottom + bh) - bh) - r.bottom;
+        off = Math.min(0, Math.max(off, -(r.height - hh - fh - 36)));
+        const v = off<0 ? `translateY(${Math.round(off)}px)` : '';
+        if(tf._off !== v){ tf._off = v; tf.classList.toggle('ffloat', !!v); tf.querySelectorAll('td,th').forEach(c=>c.style.transform = v); }
+      }
+    }
+  });
+}
+window.addEventListener('scroll', hsbFloat, {passive:true});
+window.addEventListener('resize', ()=>{ for(const tw of HSB) hsbSize(tw); });
+hsbScan();
 
 boot();
 // ======================================================= 資料轉換（外部清單 → 欄位對應 → 值對照 → 預覽 → 匯入）
