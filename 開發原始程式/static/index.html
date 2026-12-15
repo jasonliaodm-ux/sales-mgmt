@@ -146,6 +146,10 @@ tr.dd-before td{box-shadow:inset 0 3px 0 #2b6cb0 !important}tr.dd-after td{box-s
 .domperm td:nth-child(n+2),.domperm th:nth-child(n+2){text-align:center;width:90px}
 tr.child td:nth-child(2){padding-left:30px}
 .h3bar{display:flex;align-items:center;gap:12px}
+h3.h3x{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+h3.h3x>.cexp{margin-left:auto;order:2;font-size:13px;padding:4px 10px;font-weight:400}
+h3.h3x>.muted{order:3;flex:1 1 100%;margin-left:0 !important}
+.grid2>*{min-width:0}
 .seg.sm button{padding:3px 10px;font-size:12.5px;font-weight:400}
 tfoot td{font-weight:600;background:#fafbfd;border-top:2px solid var(--line);position:sticky;bottom:0}
 .tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:var(--pri-2);color:var(--pri)}
@@ -262,6 +266,8 @@ a.cv-chip{cursor:pointer;font-size:13px}a.cv-chip.on{outline:2px solid var(--pri
 button .bi{display:inline-block;margin-right:5px}
 button .bs{display:none}
 @media(max-width:820px){
+  .h3bar{flex-wrap:wrap;gap:4px 10px}.h3bar>.muted{flex:1 1 100%}
+  #opt-cards .card{padding:12px}
   header{flex-wrap:wrap;height:auto;padding:8px 12px;gap:8px 10px}
   header h1{font-size:16px;flex:1 1 calc(100% - 64px);min-width:0;overflow:hidden;letter-spacing:0}
   .hamb{display:inline-block;order:1}
@@ -939,7 +945,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
   <div id="adm-prob" class="hidden">
     <div class="card">
       <div class="bar" style="margin-bottom:8px"><h3 style="margin:0">成案機率等級</h3><span id="pl-mode"></span><span class="sp"></span>
-        <button id="pl-edit" onclick="plSetEdit(true)">✎ 編輯</button><button id="pl-add" class="hidden" onclick="plAdd()">＋ 新增等級</button>
+        <button onclick="exportDom('pl-table','成案機率等級')">匯出 ▾</button><button id="pl-edit" onclick="plSetEdit(true)">✎ 編輯</button><button id="pl-add" class="hidden" onclick="plAdd()">＋ 新增等級</button>
         <button id="pl-cancel" class="hidden" onclick="plSetEdit(false)">取消</button><button id="pl-save" class="pri hidden" onclick="plSave()">儲存</button></div>
       <div class="tw"><table id="pl-table"></table></div>
       <div class="note">
@@ -980,6 +986,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
     <div class="bar">
       <span class="muted" id="bk-note"></span>
       <span class="sp"></span>
+      <button onclick="exportGrid('bk-table','資料備份清單','admin')">匯出 ▾</button>
       <button class="pri" onclick="backupNow()">立即備份</button>
     </div>
     <div class="tw"><table id="bk-table"></table></div>
@@ -1420,6 +1427,55 @@ async function exportGrid(id, name, page, fmt){
     saveBlob(await r.blob(), `${name}_${today().replace(/-/g,'')}.${fmt}`);
     toast(`已匯出 ${t.list.length} 筆 ${fmt.toUpperCase()}（依目前的搜尋、篩選、排序與顯示欄位）`);
   }catch(e){ toast('匯出失敗：'+e.message, 1); }
+}
+
+// 管理後台非清單元件的表格（選單、成案機率等級）：依畫面上目前顯示的表格內容匯出
+function domCell(td){
+  const c = td.cloneNode(true);
+  c.querySelectorAll('button,.dd-grip,.edonly,a').forEach(x=>x.remove());
+  c.querySelectorAll('select').forEach(s=>s.replaceWith(s.selectedIndex>=0 ? s.options[s.selectedIndex].text : ''));
+  c.querySelectorAll('input,textarea').forEach(i=>{
+    const o = td.querySelector(`[data-xi="${i.dataset.xi}"]`); i.replaceWith(o ? o.value : i.value); });
+  c.querySelectorAll('.tag').forEach(t=>t.textContent = '（'+t.textContent.trim()+'）');
+  return c.textContent.replace(/\s+/g,' ').trim();
+}
+async function exportDom(tb, name, fmt){
+  if(typeof tb==='string') tb = $(tb);
+  if(!tb) return;
+  if(!fmt){ const ev = window.event; return pickFmt(ev && ev.currentTarget || ev && ev.target, FMT_ITEMS, f=>exportDom(tb, name, f)); }
+  tb.querySelectorAll('input,textarea').forEach((i,k)=>i.dataset.xi = k);
+  const ths = [...tb.querySelectorAll('thead th')];
+  const keep = ths.map((th,i)=>{ const t = th.textContent.trim(); return t && !/^(操作|下載)$/.test(t) ? i : -1; }).filter(i=>i>=0);
+  const rows = [];
+  tb.querySelectorAll('tbody tr').forEach(tr=>{
+    if(getComputedStyle(tr).display==='none' || tr.children.length !== ths.length) return;
+    rows.push(keep.map(i=>domCell(tr.children[i])));
+  });
+  const cols = keep.map((i,j)=>{
+    const vs = rows.map(r=>r[j]).filter(v=>v!=='');
+    const num = vs.length && vs.every(v=>/^-?[\d,]+$/.test(v));
+    return {t:ths[i].textContent.replace(/\s+/g,' ').trim(), type: num ? 'int' : 'text'};
+  });
+  rows.forEach(r=>cols.forEach((c,j)=>{ if(r[j]==='') r[j] = null; else if(c.type==='int') r[j] = +r[j].replace(/,/g,''); }));
+  const body = {page:'admin', sheet:name.slice(0,30), title:`${name}（匯出時間 ${nowStr()}）`, columns:cols, rows, foot:null, filter:''};
+  try{
+    const r = await fetch('/api/export/'+fmt, {method:'POST', headers:{'X-Req':'1','Content-Type':'application/json'}, body:JSON.stringify(body)});
+    if(!r.ok){ const j=await r.json().catch(()=>({})); throw new Error(j.error||('HTTP '+r.status)); }
+    saveBlob(await r.blob(), `${name.replace(/[\\/:*?"<>|]/g,'_')}_${today().replace(/-/g,'')}.${fmt}`);
+    toast(`已匯出 ${rows.length} 筆 ${fmt.toUpperCase()}（依畫面目前顯示的內容）`);
+  }catch(e){ toast('匯出失敗：'+e.message, 1); }
+}
+// 選單管理：每張選單卡片標題列加「匯出」；卡片內容重繪時自動補上
+function optCardExports(){
+  document.querySelectorAll('#opt-cards>.card').forEach(card=>{
+    const h = card.querySelector(':scope>h3'), tb = card.querySelector('table');
+    if(!h || !tb || h.querySelector('.cexp')) return;
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'cexp keep'; b.textContent = '匯出 ▾';
+    b.title = '匯出此選單清單（Excel／CSV）';
+    b.onclick = ev => { ev.stopPropagation(); const name = '選單_' + (h.firstChild ? h.firstChild.textContent : '').replace(/（\d+ 項）/,'').trim();
+      const t = card.querySelector('table'); if(t) exportDom(t, name); };
+    h.classList.add('h3x'); h.appendChild(b);
+  });
 }
 
 // ======================================================= 欄位設定（每位使用者各自保存）
@@ -4727,6 +4783,8 @@ async function renderOptMgr(){
   document.querySelectorAll('#opt-cards tbody[data-cat]').forEach(tb=>rowDrag(tb, (f,t)=>moveOpt(tb.dataset.cat, f, t)));
   dyLoad(S.dyYear || new Date().getFullYear());
   renderCaseTypes();
+  optCardExports();
+  if(!S.optObs){ S.optObs = new MutationObserver(()=>optCardExports()); S.optObs.observe($('opt-cards'), {childList:true, subtree:true}); }
 }
 // ---------- 案件類型（依應用領域）
 async function renderCaseTypes(){
