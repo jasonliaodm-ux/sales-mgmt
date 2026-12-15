@@ -146,6 +146,16 @@ tr.dd-before td{box-shadow:inset 0 3px 0 #2b6cb0 !important}tr.dd-after td{box-s
 .domperm td:nth-child(n+2),.domperm th:nth-child(n+2){text-align:center;width:90px}
 tr.child td:nth-child(2){padding-left:30px}
 .h3bar{display:flex;align-items:center;gap:12px}
+.pmg-h td{background:#f3f5f9;font-size:14px}
+.pmg-h a{color:inherit;text-decoration:none}.pmg-h a:hover{text-decoration:underline}
+.pmd-due{white-space:nowrap}.pmd-due small{margin-left:6px;font-size:12px;color:var(--muted)}
+.pmd-due.near,.pmd-due.near small{color:var(--warn)}.pmd-due.od,.pmd-due.od small{color:var(--bad);font-weight:600}
+.pmg-m{display:none}
+.pmg-card{padding:10px 14px;margin-bottom:10px}.pmg-card .hd{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-bottom:4px}
+.pmg-card .hd a{color:inherit;text-decoration:none;font-size:15px}
+.pmg-card .ck{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:8px 0;border-top:1px solid var(--line);cursor:pointer}
+.pmg-card .ck .sm{font-size:12px;margin-top:2px}.pmg-card .pmd-due{text-align:right}.pmg-card .pmd-due small{display:block;margin:0}
+#pmd-view{margin-left:10px}
 h3.h3x{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
 h3.h3x>.cexp{margin-left:auto;order:2;font-size:13px;padding:4px 10px;font-weight:400}
 h3.h3x>.muted{order:3;flex:1 1 100%;margin-left:0 !important}
@@ -267,6 +277,7 @@ button .bi{display:inline-block;margin-right:5px}
 button .bs{display:none}
 @media(max-width:820px){
   .h3bar{flex-wrap:wrap;gap:4px 10px}.h3bar>.muted{flex:1 1 100%}
+  .pmg-d{display:none}.pmg-m{display:block}
   #opt-cards .card{padding:12px}
   header{flex-wrap:wrap;height:auto;padding:8px 12px;gap:8px 10px}
   header h1{font-size:16px;flex:1 1 calc(100% - 64px);min-width:0;overflow:hidden;letter-spacing:0}
@@ -323,7 +334,7 @@ button .bs{display:none}
 .pmsteps .st[onclick]{cursor:pointer}
 table.kv th,table.kv td{padding:6px 10px;border-bottom:1px solid var(--line)}
 table.kv{display:table;width:100%;border-collapse:collapse}table.kv td{white-space:normal;overflow-wrap:anywhere;word-break:break-word}
-.seg{display:flex;gap:16px;flex-wrap:wrap}.seg label{display:flex;gap:4px;align-items:center;font-weight:400}
+.f>.seg{display:flex;gap:16px;flex-wrap:wrap;border:0;border-radius:0;overflow:visible}.f>.seg label{display:flex;gap:4px;align-items:center;font-weight:400}
 label.ck{font-weight:400;display:inline-flex;gap:6px;align-items:center}
 .danger-link{color:#c0392b}
 .gantt{border:1px solid var(--line);border-radius:8px;background:#fff;overflow:hidden}
@@ -792,9 +803,12 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
   <div class="bar"><h2>專案總覽</h2><label class="ck"><input type="checkbox" id="pmd-mine" onchange="renderPmDash()"> 只看我參與的專案</label><span class="sp"></span>
     <button onclick="pmReload()">重新整理</button></div>
   <div class="kpis" id="pmd-kpis"></div>
-  <div class="bar"><h3 id="pmd-title" style="margin:0"></h3><span class="sp"></span><button onclick="clearColFilters('pmd-table')">清除欄位篩選</button><button onclick="colSettings('pmd-table')">欄位</button></div>
-  <div class="tw"><table id="pmd-table"></table></div>
-  <div class="note">點上方卡片切換清單；點兩下查核點可開啟專案並更新狀態。暫停、結案、取消的專案不列入提醒。查核點的預計完成日＝階段開始後 N 天（可在查核點手動修改）。</div>
+  <div class="bar"><h3 id="pmd-title" style="margin:0"></h3>
+    <span class="seg sm" id="pmd-view"><button data-v="grp" title="同一專案的查核點收在一起">依專案分組</button><button data-v="due" title="每列一個查核點，依預計完成日排序">依到期日</button></span>
+    <span class="sp"></span><span class="pmd-dueonly"><button onclick="clearColFilters('pmd-table')">清除欄位篩選</button><button onclick="colSettings('pmd-table')">欄位</button></span></div>
+  <div class="tw pmd-dueonly"><table id="pmd-table"></table></div>
+  <div id="pmd-grp"></div>
+  <div class="note">點上方卡片切換清單；點兩下查核點（手機點一下）可開啟專案並更新狀態，點專案名稱開啟專案。暫停、結案、取消的專案不列入提醒。查核點的預計完成日＝階段開始後 N 天（可在查核點手動修改）。</div>
 </section>
 
 <section class="page" id="p-pm_projects">
@@ -3773,12 +3787,51 @@ function renderPmDash(){
     `<div class="card kpi"><div class="lb">專案狀態</div><div class="sub" style="font-size:13px;line-height:1.9">${Object.entries(byS).map(([k,v])=>`<a href="javascript:void 0" onclick="pmGo({status:'${esc(k)}'})">${esc(k)} ${v}</a>`).join('　') || '尚無專案'}</div></div>`;
   const f = S.pmdF || 'due', list = f==='od' ? od : f==='soon' ? soon : f==='mine' ? my : od.concat(soon);
   $('pmd-title').textContent = {due:'逾期與 7 天內到期的查核點', od:'逾期的查核點', soon:'7 天內到期的查核點', mine:'我負責的查核點'}[f];
+  const view = pmdView();
+  $('pmd-view').querySelectorAll('button').forEach(b=>{ b.classList.toggle('on', b.dataset.v===view);
+    b.onclick = ()=>{ S.pmdView = b.dataset.v; try{ localStorage.setItem('pmdView', b.dataset.v); }catch(_){} renderPmDash(); }; });
+  document.querySelectorAll('#p-pm_dash .pmd-dueonly').forEach(e=>e.classList.toggle('hidden', view!=='due'));
+  $('pmd-grp').innerHTML = view==='grp' ? pmdGroups(list) : '';
+  if(view!=='due') return;
   grid('pmd-table', [
     {k:'case_id', t:'案件ID'}, {k:'project', t:'專案名稱', w:1}, {k:'phase', t:'階段', h:k=>esc(k.phase||'')+(k.current?' <span class="tag">目前</span>':'')},
     {k:'name', t:'查核點', h:k=>(k.required?'':'<span class="muted">（選填）</span>')+esc(k.name)}, {k:'role', t:'負責角色'}, {k:'owner', t:'負責人'},
     {k:'due_date', t:'預計完成'}, {k:'status', t:'狀態', h:pmCheckTag},
   ], list, {sort:'due_date', dir:1, filters:1, click:'pmOpenCheck', rerender:renderPmDash, empty:'沒有符合的查核點'});
 }
+function pmdView(){
+  if(!S.pmdView){ try{ S.pmdView = localStorage.getItem('pmdView'); }catch(_){} }
+  return S.pmdView==='due' ? 'due' : 'grp';
+}
+// 到期提示：逾期（紅）、今天／2 天內（橘）、其他（灰）
+function pmdDue(k){
+  if(!k.due_date) return {t:'未設定', c:'muted', s:''};
+  const d = pmDays(k.due_date), done = pmDone(k.status);
+  if(done) return {t:k.due_date.slice(5), c:'muted', s:''};
+  if(d<0) return {t:k.due_date.slice(5), c:'od', s:`逾期 ${-d} 天`};
+  return {t:k.due_date.slice(5), c: d<=2 ? 'near' : '', s: d===0 ? '今天' : `${d} 天後`};
+}
+// 依專案分組：專案依最早到期的查核點排序；電腦版表格、手機版卡片
+function pmdGroups(list){
+  if(!list.length) return '<div class="card muted" style="text-align:center">沒有符合的查核點</div>';
+  const G = new Map();
+  list.slice().sort((a,b)=>(a.due_date||'9999').localeCompare(b.due_date||'9999')).forEach(k=>{
+    if(!G.has(k.pid)) G.set(k.pid, []); G.get(k.pid).push(k); });
+  const P = S.pmP?.rows||[], gs = [...G.entries()].map(([pid, ks])=>({p:P.find(x=>x.id===pid)||{id:pid, case_id:ks[0].case_id, name:ks[0].project}, ks}));
+  const nm = k => (k.required?'':'<span class="muted">（選填）</span>')+esc(k.name);
+  const who = k => [k.role, k.owner].filter(Boolean).map(esc).join('・');
+  const ph = k => esc(k.phase||'')+(k.current?' <span class="tag">目前</span>':'');
+  const dueH = k => { const x = pmdDue(k); return `<span class="pmd-due ${x.c}">${esc(x.t)}${x.s?`<small>${x.s}</small>`:''}</span>`; };
+  const head = g => `<a href="javascript:void 0" onclick="pmOpenProj(${g.p.id})"><b>${esc(g.p.case_id||'')}</b>　${esc(g.p.name||'')}</a> ${pmStatusTag(g.p.status)} <span class="muted">${g.ks.length} 項</span>`;
+  const desk = `<div class="tw pmg-d"><table><thead><tr><th>查核點</th><th>預計完成</th><th>階段</th><th>負責角色</th><th>負責人</th><th>狀態</th></tr></thead><tbody>` +
+    gs.map(g=>`<tr class="pmg-h"><td colspan="6">${head(g)}</td></tr>` + g.ks.map(k=>
+      `<tr class="click" ondblclick="pmOpenCheck(${k.id})" title="點兩下開啟專案並更新查核點"><td>${nm(k)}</td><td>${dueH(k)}</td><td>${ph(k)}</td><td>${esc(k.role||'')}</td><td>${esc(k.owner||'')}</td><td>${pmCheckTag(k)}</td></tr>`).join('')).join('') +
+    `</tbody></table></div>`;
+  const mob = `<div class="pmg-m">` + gs.map(g=>`<div class="card pmg-card"><div class="hd">${head(g)}</div>` + g.ks.map(k=>
+      `<div class="ck" onclick="pmOpenCheck(${k.id})"><div><div>${nm(k)}</div><div class="muted sm">${who(k)||'未指定負責'}・${esc(k.status||'')}</div></div>${dueH(k)}</div>`).join('') + `</div>`).join('') + `</div>`;
+  return desk + mob + `<div class="muted" style="font-size:12px;margin-top:6px">共 ${gs.length} 個專案、${list.length} 個查核點</div>`;
+}
+function pmOpenProj(pid){ S.pmCur = pid; S.pmOpenK = null; if(page()==='pm_projects') render(); else location.hash = 'pm_projects'; }
 function pmDueFilter(f){ S.pmdF = S.pmdF===f ? 'due' : f; renderPmDash(); }
 function pmGo(f){ S.pmF = f; S.pmCur = null; if(page()==='pm_projects') render(); else location.hash = 'pm_projects'; }
 async function pmOpenCheck(kid){
