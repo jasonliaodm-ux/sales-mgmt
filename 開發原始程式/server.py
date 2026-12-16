@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.78"
+APP_VERSION = "v0.79"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +64,8 @@ DEFAULT_OPTIONS = {
     "pm_src": ["標案", "民間案"],
     "pm_status": ["立案", "成案", "執行", "驗收", "保固", "結案", "暫停", "取消"],
     "pm_check_status": ["未開始", "進行中", "已完成", "不適用"],
+    "pm_org_role": ["業主機關", "上包", "我方", "平行包", "下包", "監造／顧問", "其他"],
+    "pm_rel": ["隸屬", "承攬／合約", "平行協作", "指揮督導", "窗口對接"],
     "site_location": ["臺北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣",
                       "嘉義市", "嘉義縣", "臺南市", "高雄市", "屏東縣", "宜蘭縣", "花蓮縣", "臺東縣", "澎湖縣", "金門縣", "連江縣"],
 }
@@ -716,9 +718,12 @@ ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已�
                  "pm_type": ("專案性質", [("pm_projects", "ptype", "專案"), ("pm_templates", "ptype", "生命週期範本")]),
                  "pm_src": ("案件來源", [("pm_projects", "src", "專案"), ("pm_templates", "src", "生命週期範本")]),
                  "pm_status": ("專案狀態", [("pm_projects", "status", "專案")]),
-                 "pm_check_status": ("查核點狀態", [("pm_checks", "status", "專案查核點")])}
+                 "pm_check_status": ("查核點狀態", [("pm_checks", "status", "專案查核點")]),
+                 "pm_org_role": ("組織角色（專案關係圖）", [("pm_gnodes", "role", "關係圖組織")]),
+                 "pm_rel": ("關係類型（專案關係圖）", [("pm_gedges", "rtype", "關係圖連線")])}
 # 系統固定使用、不可改名或刪除的選單項目
-OPT_FIXED = {"pm_check_status": ("未開始", "已完成", "不適用"), "pm_status": ("立案", "成案", "結案", "暫停", "取消"), "pm_src": ("標案",)}
+OPT_FIXED = {"pm_check_status": ("未開始", "已完成", "不適用"), "pm_status": ("立案", "成案", "結案", "暫停", "取消"), "pm_src": ("標案",),
+             "pm_org_role": ("業主機關", "上包", "我方", "平行包", "下包"), "pm_rel": ("隸屬", "承攬／合約")}
 JSON_COLS = {("staff", "roles")}       # 以 JSON 陣列儲存多個值的欄位
 
 
@@ -3122,6 +3127,12 @@ def pm_tables(c):
     CREATE TABLE IF NOT EXISTS pm_parties(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER, kind TEXT, seq INTEGER, name TEXT, tax_id TEXT,
         is_lead INTEGER DEFAULT 0, is_prime INTEGER DEFAULT 0, pending INTEGER DEFAULT 0, ratio REAL, amount INTEGER, items TEXT, note TEXT);
     CREATE INDEX IF NOT EXISTS ix_pm_party ON pm_parties(project_id);
+    CREATE TABLE IF NOT EXISTS pm_gnodes(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER, nid TEXT, kind TEXT, name TEXT, role TEXT,
+        tax_id TEXT, title TEXT, phone TEXT, email TEXT, note TEXT, x REAL, y REAL);
+    CREATE INDEX IF NOT EXISTS ix_pm_gn ON pm_gnodes(project_id);
+    CREATE TABLE IF NOT EXISTS pm_gedges(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER, eid TEXT, src TEXT, dst TEXT, rtype TEXT,
+        bidir INTEGER DEFAULT 0, label TEXT);
+    CREATE INDEX IF NOT EXISTS ix_pm_ge ON pm_gedges(project_id);
     CREATE TABLE IF NOT EXISTS db_backups(id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, note TEXT, size INTEGER, summary TEXT, data BLOB);
     """)
     if get_setting(c, "pm_init") is None:
@@ -3614,6 +3625,141 @@ def pm_parties_save(c, pid, ps):
         c.execute("INSERT INTO pm_parties(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))), [r.get(k) for k in cols])
 
 
+# ---------- 專案關係圖（v0.79）：組織／人員節點＋關係連線；整張圖一次儲存
+PM_G_KINDS = {"org": "組織", "person": "人員"}
+PM_G_DIRS = {0: "單向", 1: "雙向", 2: "無方向"}
+PM_G_MAX = (300, 600)
+
+
+def pm_graph_get(c, pid):
+    ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, phone, email, note, x, y
+                           FROM pm_gnodes WHERE project_id=? ORDER BY id""", (pid,)))
+    es = rows(c.execute("SELECT eid AS id, src AS s, dst AS t, rtype AS type, bidir AS dir, label FROM pm_gedges WHERE project_id=? ORDER BY id", (pid,)))
+    return {"nodes": ns, "edges": es}
+
+
+def pm_graph_clean(c, d):
+    roles, rels = opt_list(c, "pm_org_role"), opt_list(c, "pm_rel")
+    nodes = [x for x in (d.get("nodes") or []) if isinstance(x, dict)] if isinstance(d.get("nodes"), list) else []
+    edges = [x for x in (d.get("edges") or []) if isinstance(x, dict)] if isinstance(d.get("edges"), list) else []
+    if len(nodes) > PM_G_MAX[0] or len(edges) > PM_G_MAX[1]:
+        raise ApiError("關係圖最多 %d 個節點、%d 條連線" % PM_G_MAX)
+
+    def cut(v, n, who, label):
+        v = txt(v)
+        if v and len(v) > n:
+            raise ApiError("%s的%s太長（最多 %d 字）" % (who, label, n))
+        return v
+
+    def num(v):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return 0.0
+        return round(max(-50000.0, min(50000.0, v)), 1) if v == v else 0.0
+
+    out_n, names = [], {}
+    for i, n in enumerate(nodes, 1):
+        nid = txt(n.get("id"))
+        if not nid or not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", nid) or nid in names:
+            raise ApiError("第 %d 個節點的編號不正確" % i)
+        kind = n.get("kind")
+        if kind not in PM_G_KINDS:
+            raise ApiError("第 %d 個節點的類型不正確" % i)
+        name = cut(n.get("name"), 80, "第 %d 個節點" % i, "名稱")
+        if not name:
+            raise ApiError("第 %d 個%s節點沒有名稱" % (i, PM_G_KINDS[kind]))
+        who = "%s「%s」" % (PM_G_KINDS[kind], name)
+        o = {"nid": nid, "kind": kind, "name": name, "role": None, "tax_id": None, "title": None, "phone": None, "email": None,
+             "note": cut(n.get("note"), 500, who, "備註"), "x": num(n.get("x")), "y": num(n.get("y"))}
+        if kind == "org":
+            o["role"] = txt(n.get("role"))
+            if o["role"] and o["role"] not in roles:
+                raise ApiError("%s的組織角色「%s」不在選單中（管理後台 → 選單管理 → 組織角色）" % (who, o["role"]))
+            o["tax_id"] = tax_id_check(n.get("tax_id"), who)
+            for x in out_n:
+                if x["kind"] == "org" and co_same({"name": x["name"], "tax_id": x["tax_id"]}, {"name": name, "tax_id": o["tax_id"]}):
+                    raise ApiError("組織「%s」與「%s」重複（名稱或統一編號相同）" % (name, x["name"]))
+        else:
+            o["title"] = cut(n.get("title"), 60, who, "職稱")
+            o["phone"] = cut(n.get("phone"), 40, who, "電話")
+            o["email"] = cut(n.get("email"), 120, who, "Email")
+            if o["email"] and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", o["email"]):
+                raise ApiError("%s的 Email 格式不正確" % who)
+        names[nid] = name
+        out_n.append(o)
+    out_e, eids, seen = [], set(), set()
+    for i, e in enumerate(edges, 1):
+        eid = txt(e.get("id"))
+        if not eid or not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", eid) or eid in eids:
+            raise ApiError("第 %d 條連線的編號不正確" % i)
+        s, t = txt(e.get("s")), txt(e.get("t"))
+        if s not in names or t not in names:
+            raise ApiError("第 %d 條連線的端點不存在" % i)
+        if s == t:
+            raise ApiError("「%s」的連線不能連到自己" % names[s])
+        typ = txt(e.get("type"))
+        if typ not in rels:
+            raise ApiError("「%s」與「%s」的關係類型「%s」不在選單中（管理後台 → 選單管理 → 關係類型）" % (names[s], names[t], typ or "未選"))
+        try:
+            dr = int(e.get("dir") or 0)
+        except (TypeError, ValueError):
+            dr = -1
+        if dr not in PM_G_DIRS:
+            raise ApiError("第 %d 條連線的方向不正確" % i)
+        key = (typ,) + ((s, t) if dr == 0 else tuple(sorted((s, t))))
+        if key in seen:
+            raise ApiError("「%s」與「%s」已有「%s」連線" % (names[s], names[t], typ))
+        seen.add(key)
+        eids.add(eid)
+        out_e.append({"eid": eid, "src": s, "dst": t, "rtype": typ, "bidir": dr,
+                      "label": cut(e.get("label"), 60, "「%s」與「%s」的連線" % (names[s], names[t]), "說明")})
+    return out_n, out_e
+
+
+def pm_graph_save(c, pid, ns, es):
+    c.execute("DELETE FROM pm_gnodes WHERE project_id=?", (pid,))
+    c.execute("DELETE FROM pm_gedges WHERE project_id=?", (pid,))
+    nc = ("project_id", "nid", "kind", "name", "role", "tax_id", "title", "phone", "email", "note", "x", "y")
+    for r in ns:
+        r = dict(r, project_id=pid)
+        c.execute("INSERT INTO pm_gnodes(%s) VALUES(%s)" % (",".join(nc), ",".join("?" * len(nc))), [r.get(k) for k in nc])
+    ec = ("project_id", "eid", "src", "dst", "rtype", "bidir", "label")
+    for r in es:
+        r = dict(r, project_id=pid)
+        c.execute("INSERT INTO pm_gedges(%s) VALUES(%s)" % (",".join(ec), ",".join("?" * len(ec))), [r.get(k) for k in ec])
+
+
+def pm_graph_diff(old, ns, es):
+    """回傳 (內容是否有變, 變更清單)；只移動位置不算內容變更"""
+    on = {n["id"]: n for n in old["nodes"]}
+    nn = {n["nid"]: n for n in ns}
+    nm = lambda d, k: (d.get(k) or {}).get("name") or "?"
+    ek = lambda s, t, typ, dr: "%s %s %s（%s）" % (s, {0: "→", 1: "↔", 2: "—"}.get(dr, "→"), t, typ)
+    flds = ("kind", "name", "role", "tax_id", "title", "phone", "email", "note")
+    add = [n["name"] for k, n in nn.items() if k not in on]
+    rem = [n["name"] for k, n in on.items() if k not in nn]
+    mod = [n["name"] for k, n in nn.items() if k in on and any((on[k].get(f) or None) != (n.get(f) or None) for f in flds)]
+    oe = {ek(nm(on, e["s"]), nm(on, e["t"]), e["type"], e["dir"]) + ("：" + e["label"] if e.get("label") else "") for e in old["edges"]}
+    ne = {ek(nm(nn, e["src"]), nm(nn, e["dst"]), e["rtype"], e["bidir"]) + ("：" + e["label"] if e.get("label") else "") for e in es}
+    ch = []
+    if add:
+        ch.append({"label": "新增節點", "old": "", "new": "、".join(add)})
+    if rem:
+        ch.append({"label": "移除節點", "old": "、".join(rem), "new": ""})
+    if mod:
+        ch.append({"label": "修改節點", "old": "", "new": "、".join(mod)})
+    if oe - ne:
+        ch.append({"label": "移除連線", "old": "；".join(sorted(oe - ne)), "new": ""})
+    if ne - oe:
+        ch.append({"label": "新增連線", "old": "", "new": "；".join(sorted(ne - oe))})
+    return bool(ch), ch
+
+
+def pm_graph_text(ns, es):
+    return "組織 %d、人員 %d、連線 %d" % (sum(1 for n in ns if n["kind"] == "org"), sum(1 for n in ns if n["kind"] == "person"), len(es))
+
+
 def pm_structure_from_tpl(c, tpl_id):
     t = c.execute("SELECT * FROM pm_templates WHERE id=?", (tpl_id,)).fetchone()
     if not t:
@@ -4068,16 +4214,36 @@ class Handler(BaseHTTPRequestHandler):
                         "checks": rows(c.execute("SELECT * FROM pm_checks WHERE project_id=?", (pid,))),
                         "members": rows(c.execute("SELECT * FROM pm_members WHERE project_id=?", (pid,))),
                         "files": rows(c.execute("SELECT * FROM pm_files WHERE project_id=?", (pid,))),
-                        "parties": rows(c.execute("SELECT * FROM pm_parties WHERE project_id=?", (pid,)))}
+                        "parties": rows(c.execute("SELECT * FROM pm_parties WHERE project_id=?", (pid,))),
+                        "gnodes": rows(c.execute("SELECT * FROM pm_gnodes WHERE project_id=?", (pid,))),
+                        "gedges": rows(c.execute("SELECT * FROM pm_gedges WHERE project_id=?", (pid,)))}
                 trash_put(c, user, "pm_projects", pid, pm_label(p), "階段 %d；查核點 %d；成員 %d；附件 %d" % (
                     len(data["phases"]), len(data["checks"]), len(data["members"]), len(data["files"])), data,
                     p["domain"], p["sub_domain"], p["open_date"])
-                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members", "pm_parties"):
+                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members", "pm_parties", "pm_gnodes", "pm_gedges"):
                     c.execute("DELETE FROM %s WHERE project_id=?" % t, (pid,))
                 c.execute("DELETE FROM pm_projects WHERE id=?", (pid,))
                 audit(c, user, "刪除專案", pm_label(p), "移到回收桶", rec=("pm_projects", pid))
                 return self.send_json({"ok": True})
             # 轉成案（v0.63）：立案 → 成案；記成案日期、金額、合約竣工日、保固起訖；可建立新訂單、對應既有訂單或不建立
+            # 專案關係圖（v0.79）：檢視＝可看到專案；編修＝專案編輯權限或專案經理（PJM 主責），與「成員」相同
+            if pid and sub == "graph" and method in ("GET", "PUT"):
+                p = get_project(pid)
+                ok = pm_can_edit(c, user, scope, p) or pm_is_lead(c, user, p, mine)
+                if method == "GET":
+                    return self.send_json(dict(pm_graph_get(c, pid), can_edit=ok))
+                if not ok:
+                    raise ApiError("只有專案經理（PJM 主責）或有專案編輯權限者可以編輯關係圖", 403)
+                old = pm_graph_get(c, pid)
+                ns, es = pm_graph_clean(c, self.jbody())
+                pm_graph_save(c, pid, ns, es)
+                changed, ch = pm_graph_diff(old, ns, es)
+                if changed:
+                    audit(c, user, "修改專案關係圖", pm_label(p), pm_graph_text(ns, es) + "；" + "；".join(
+                        "%s：%s" % (x["label"], x["new"] or x["old"]) for x in ch), rec=("pm_projects", pid), changes=ch)
+                else:
+                    audit(c, user, "調整專案關係圖版面", pm_label(p), pm_graph_text(ns, es))
+                return self.send_json(dict(pm_graph_get(c, pid), can_edit=ok))
             if method == "POST" and pid and sub == "award":
                 p = get_project(pid, "edit")
                 if p["status"] != PM_ST_OPEN:
@@ -4583,7 +4749,7 @@ class Handler(BaseHTTPRequestHandler):
             if c.execute("SELECT 1 FROM pm_projects WHERE case_id=?", (row["case_id"],)).fetchone():
                 raise ApiError("已有案件ID「%s」的專案，無法還原（請先改掉其中一個的案件ID）" % row["case_id"])
             row_insert(c, "pm_projects", row)
-            for t2 in ("phases", "checks", "members", "files", "parties"):
+            for t2 in ("phases", "checks", "members", "files", "parties", "gnodes", "gedges"):
                 for x in data.get(t2) or []:
                     row_insert(c, "pm_" + t2, x)
             audit(c, user, "還原專案", pm_label(row), "自回收桶還原", rec=("pm_projects", row["id"]))

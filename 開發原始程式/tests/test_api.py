@@ -1035,6 +1035,70 @@ def run(log):
     run_v067(log)
     run_v072(log)
     run_v073(log)
+    run_v079(log)
+
+
+def run_v079(log):
+    """v0.79：專案關係圖（組織／人員節點、關係連線、選單維護、權限、更新歷程、回收桶）"""
+    A = ADMIN_OP[0]
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "關係圖測試", "customer": "測試機關"})
+    pid = r.get("id")
+    s, g = call(A, "GET", "/api/pm/projects/%d/graph" % pid)
+    check("關係圖：新專案為空、可編輯", s == 200 and g["nodes"] == [] and g["edges"] == [] and g["can_edit"] is True, g)
+    opts = call(A, "GET", "/api/options")[1]
+    check("關係圖：預設組織角色與關係類型", "業主機關" in opts.get("pm_org_role", []) and "承攬／合約" in opts.get("pm_rel", []), opts.get("pm_rel"))
+    G = {"nodes": [{"id": "n1", "kind": "org", "name": "測試機關", "role": "業主機關", "x": 0, "y": 0},
+                   {"id": "n2", "kind": "org", "name": "思納捷", "role": "我方", "x": 0, "y": 120},
+                   {"id": "n3", "kind": "person", "name": "王大明", "title": "承辦人", "email": "wang@gov.tw", "x": 200, "y": 0}],
+         "edges": [{"id": "e1", "s": "n1", "t": "n2", "type": "承攬／合約", "dir": 0, "label": "主標"},
+                   {"id": "e2", "s": "n3", "t": "n1", "type": "隸屬", "dir": 0}]}
+    s, r = call(A, "PUT", "/api/pm/projects/%d/graph" % pid, G)
+    check("關係圖：儲存節點與連線", s == 200 and len(r["nodes"]) == 3 and len(r["edges"]) == 2
+          and [e for e in r["edges"] if e["id"] == "e1"][0]["label"] == "主標", r)
+    bad = lambda **kw: call(A, "PUT", "/api/pm/projects/%d/graph" % pid, dict(G, **kw))[0]
+    check("關係圖：組織角色須在選單中", bad(nodes=G["nodes"][:2] + [dict(G["nodes"][2], kind="org", role="不存在")]) == 400)
+    check("關係圖：關係類型須在選單中", bad(edges=[dict(G["edges"][0], type="不存在")]) == 400)
+    check("關係圖：連線端點須存在", bad(edges=[dict(G["edges"][0], t="n9")]) == 400)
+    check("關係圖：不能連到自己", bad(edges=[dict(G["edges"][0], t="n1")]) == 400)
+    check("關係圖：同類型連線不重複", bad(edges=G["edges"] + [dict(G["edges"][0], id="e3")]) == 400)
+    check("關係圖：組織不重複（名稱相同）", bad(nodes=G["nodes"] + [{"id": "n4", "kind": "org", "name": "測試 機關"}]) == 400)
+    check("關係圖：統一編號檢查碼", bad(nodes=G["nodes"] + [{"id": "n4", "kind": "org", "name": "乙公司", "tax_id": "12345678"}]) == 400)
+    check("關係圖：Email 格式", bad(nodes=G["nodes"][:2] + [dict(G["nodes"][2], email="abc")]) == 400)
+    check("關係圖：節點須有名稱", bad(nodes=G["nodes"] + [{"id": "n4", "kind": "person", "name": " "}]) == 400)
+    h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]
+    check("關係圖：更新歷程記錄新增節點與連線", any(c["label"] == "新增連線" and "主標" in c["new"] for x in h for c in x["changes"]), h[:1])
+    # 選單改名同步
+    s, r = call(A, "PUT", "/api/admin/options/pm_rel", {"old": "指揮督導", "value": "指揮監督", "cascade": True})
+    check("關係類型：可改名（非固定項目）", s == 200, r)
+    check("關係類型：固定項目不能改名", call(A, "PUT", "/api/admin/options/pm_rel", {"old": "隸屬", "value": "所屬", "cascade": True})[0] == 400)
+    G2 = dict(G, edges=G["edges"] + [{"id": "e3", "s": "n2", "t": "n3", "type": "指揮監督", "dir": 2}])
+    call(A, "PUT", "/api/pm/projects/%d/graph" % pid, G2)
+    s, r = call(A, "PUT", "/api/admin/options/pm_rel", {"old": "指揮監督", "value": "指揮督導", "cascade": True})
+    g = call(A, "GET", "/api/pm/projects/%d/graph" % pid)[1]
+    check("關係類型改名：同步更新關係圖", s == 200 and any(e["type"] == "指揮督導" and e["dir"] == 2 for e in g["edges"]), g["edges"])
+    it = [x for x in call(A, "GET", "/api/admin/options/pm_org_role")[1]["items"] if x["value"] == "業主機關"][0]
+    check("組織角色：使用筆數", sum((it.get("usage") or {}).values()) >= 1 if isinstance(it.get("usage"), dict) else it.get("usage", 0) >= 1, it)
+    # 權限：檢視者可看不可改
+    s, rl = call(A, "GET", "/api/admin/roles")
+    vid = [x for x in rl["roles"] if x["name"] == "檢視者"][0]["id"]
+    call(A, "POST", "/api/admin/users", {"email": "graphview@corp.com.tw", "name": "關係圖檢視", "password": "Init1234", "must_change": False,
+                                        "role_id": vid, "domain_perms": {"view": "*", "edit": []}})
+    V = client(); call(V, "POST", "/api/auth/login", {"email": "graphview@corp.com.tw", "password": "Init1234"})
+    s, g = call(V, "GET", "/api/pm/projects/%d/graph" % pid)
+    check("關係圖權限：檢視者可查看、不可編輯", s == 200 and g["can_edit"] is False and len(g["nodes"]) == 3, g)
+    check("關係圖權限：檢視者不能儲存", call(V, "PUT", "/api/pm/projects/%d/graph" % pid, G)[0] == 403)
+    # 只移動位置：不記入更新歷程
+    n0 = len(call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"])
+    G3 = call(A, "GET", "/api/pm/projects/%d/graph" % pid)[1]
+    G3["nodes"][0]["x"] = 333
+    call(A, "PUT", "/api/pm/projects/%d/graph" % pid, G3)
+    check("關係圖：只移動位置不寫入更新歷程", len(call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]) == n0)
+    # 回收桶：刪除後還原
+    call(A, "DELETE", "/api/pm/projects/%d" % pid)
+    t = [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["kind"] == "pm_projects" and "關係圖測試" in (x.get("label") or "")][0]
+    s, r = call(A, "POST", "/api/trash/%d/restore" % t["id"])
+    g = call(A, "GET", "/api/pm/projects/%d/graph" % pid)[1]
+    check("關係圖：刪除專案後還原，關係圖一併還原", s == 200 and len(g["nodes"]) == 3 and len(g["edges"]) == 3, (r, g))
 
 
 def run_v073(log):
