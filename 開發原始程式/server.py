@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.79"
+APP_VERSION = "v0.80"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -3141,6 +3141,12 @@ def pm_tables(c):
     for col, typ in PM_NEW_COLS:
         if col not in have:
             c.execute("ALTER TABLE pm_projects ADD COLUMN %s %s" % (col, typ))
+    # v0.80：關係圖文字對齊、連線連接點與轉折位置
+    for tbl, cols in (("pm_gnodes", (("talign", "TEXT"),)), ("pm_gedges", (("sport", "TEXT"), ("tport", "TEXT"), ("bend", "REAL")))):
+        have = [r["name"] for r in c.execute("PRAGMA table_info(%s)" % tbl)]
+        for col, typ in cols:
+            if col not in have:
+                c.execute("ALTER TABLE %s ADD COLUMN %s %s" % (tbl, col, typ))
     if get_setting(c, "pm_status_v063") is None:
         pm_status_v063(c)
     if get_setting(c, "pm_tpl_tender") is None:
@@ -3632,9 +3638,10 @@ PM_G_MAX = (300, 600)
 
 
 def pm_graph_get(c, pid):
-    ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, phone, email, note, x, y
+    ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, phone, email, note, x, y, talign
                            FROM pm_gnodes WHERE project_id=? ORDER BY id""", (pid,)))
-    es = rows(c.execute("SELECT eid AS id, src AS s, dst AS t, rtype AS type, bidir AS dir, label FROM pm_gedges WHERE project_id=? ORDER BY id", (pid,)))
+    es = rows(c.execute("""SELECT eid AS id, src AS s, dst AS t, rtype AS type, bidir AS dir, label, sport, tport, bend
+                           FROM pm_gedges WHERE project_id=? ORDER BY id""", (pid,)))
     return {"nodes": ns, "edges": es}
 
 
@@ -3671,7 +3678,8 @@ def pm_graph_clean(c, d):
             raise ApiError("第 %d 個%s節點沒有名稱" % (i, PM_G_KINDS[kind]))
         who = "%s「%s」" % (PM_G_KINDS[kind], name)
         o = {"nid": nid, "kind": kind, "name": name, "role": None, "tax_id": None, "title": None, "phone": None, "email": None,
-             "note": cut(n.get("note"), 500, who, "備註"), "x": num(n.get("x")), "y": num(n.get("y"))}
+             "note": cut(n.get("note"), 500, who, "備註"), "x": num(n.get("x")), "y": num(n.get("y")),
+             "talign": txt(n.get("talign")) if re.fullmatch(r"[lcr][tmb]", txt(n.get("talign")) or "") else None}
         if kind == "org":
             o["role"] = txt(n.get("role"))
             if o["role"] and o["role"] not in roles:
@@ -3712,7 +3720,9 @@ def pm_graph_clean(c, d):
             raise ApiError("「%s」與「%s」已有「%s」連線" % (names[s], names[t], typ))
         seen.add(key)
         eids.add(eid)
-        out_e.append({"eid": eid, "src": s, "dst": t, "rtype": typ, "bidir": dr,
+        port = lambda v: v if v in ("t", "b", "l", "r") else None
+        out_e.append({"eid": eid, "src": s, "dst": t, "rtype": typ, "bidir": dr, "sport": port(e.get("sport")), "tport": port(e.get("tport")),
+                      "bend": num(e.get("bend")) if e.get("bend") not in (None, "") else None,
                       "label": cut(e.get("label"), 60, "「%s」與「%s」的連線" % (names[s], names[t]), "說明")})
     return out_n, out_e
 
@@ -3720,11 +3730,11 @@ def pm_graph_clean(c, d):
 def pm_graph_save(c, pid, ns, es):
     c.execute("DELETE FROM pm_gnodes WHERE project_id=?", (pid,))
     c.execute("DELETE FROM pm_gedges WHERE project_id=?", (pid,))
-    nc = ("project_id", "nid", "kind", "name", "role", "tax_id", "title", "phone", "email", "note", "x", "y")
+    nc = ("project_id", "nid", "kind", "name", "role", "tax_id", "title", "phone", "email", "note", "x", "y", "talign")
     for r in ns:
         r = dict(r, project_id=pid)
         c.execute("INSERT INTO pm_gnodes(%s) VALUES(%s)" % (",".join(nc), ",".join("?" * len(nc))), [r.get(k) for k in nc])
-    ec = ("project_id", "eid", "src", "dst", "rtype", "bidir", "label")
+    ec = ("project_id", "eid", "src", "dst", "rtype", "bidir", "label", "sport", "tport", "bend")
     for r in es:
         r = dict(r, project_id=pid)
         c.execute("INSERT INTO pm_gedges(%s) VALUES(%s)" % (",".join(ec), ",".join("?" * len(ec))), [r.get(k) for k in ec])

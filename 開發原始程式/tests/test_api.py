@@ -1067,6 +1067,15 @@ def run_v079(log):
     check("關係圖：節點須有名稱", bad(nodes=G["nodes"] + [{"id": "n4", "kind": "person", "name": " "}]) == 400)
     h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]
     check("關係圖：更新歷程記錄新增節點與連線", any(c["label"] == "新增連線" and "主標" in c["new"] for x in h for c in x["changes"]), h[:1])
+    # v0.80：文字對齊、連接點、轉折位置
+    G4 = {"nodes": [dict(G["nodes"][0], talign="cb"), dict(G["nodes"][1], talign="zz"), G["nodes"][2]],
+          "edges": [dict(G["edges"][0], sport="b", tport="t", bend=-35.26), dict(G["edges"][1], sport="x", tport="", bend="")]}
+    r = call(A, "PUT", "/api/pm/projects/%d/graph" % pid, G4)[1]
+    nn = {n["id"]: n for n in r["nodes"]}; ee = {e["id"]: e for e in r["edges"]}
+    check("關係圖：文字對齊儲存、不正確的值忽略", nn["n1"]["talign"] == "cb" and nn["n2"]["talign"] is None, nn)
+    check("關係圖：連接點與轉折位置儲存、不正確的值忽略", ee["e1"]["sport"] == "b" and ee["e1"]["tport"] == "t" and ee["e1"]["bend"] == -35.3
+          and ee["e2"]["sport"] is None and ee["e2"]["bend"] is None, ee)
+    call(A, "PUT", "/api/pm/projects/%d/graph" % pid, G)
     # 選單改名同步
     s, r = call(A, "PUT", "/api/admin/options/pm_rel", {"old": "指揮督導", "value": "指揮監督", "cascade": True})
     check("關係類型：可改名（非固定項目）", s == 200, r)
