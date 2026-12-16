@@ -4339,13 +4339,13 @@ function pmgEdgeSvg(e){
     </g>` + (txt ? `\u0000<text class="pmg-lb" data-e="${e.id}" x="${lx + (R.axis==='x' ? 8 : 0)}" y="${ly + (R.axis==='y' ? -9 : 0)}" text-anchor="${R.axis==='x'?'start':'middle'}" dominant-baseline="middle" font-size="11.5" fill="${s.c}" stroke="#fff" stroke-width="4" paint-order="stroke" opacity="${dim?0.18:1}">${esc(pmgCut(txt, 26))}</text>` : '');
 }
 // ---------- 節點：組織＝角色在上、名稱在下；人員＝姓名在上、職稱在下；文字可置左／中／右、上／中／下
-function pmgTA(n){ return /^[lcr][tmb]$/.test(n.talign||'') ? n.talign : (n.kind==='org' ? 'lm' : 'cm'); }
+function pmgTA(n){ return /^[lcr][tmb]$/.test(n.talign||'') ? n.talign : 'cm'; }   // 預設水平、垂直都置中
 function pmgText(n, w, h, l1, l2){   // l1、l2：[文字, 字級, 粗細, 顏色]
   const [ha, va] = pmgTA(n), x0 = n.kind==='org' ? -w/2+16 : -w/2+16, x1 = w/2-14;
   const x = ha==='l' ? x0 : ha==='r' ? x1 : n.kind==='org' ? (x0+x1)/2 : 0, an = ha==='l' ? 'start' : ha==='r' ? 'end' : 'middle';
-  const bh = l2 ? 33 : 17, top = va==='t' ? -h/2+6 : va==='b' ? h/2-6-bh : -bh/2;
+  const bh = l2 ? l1[1] + l2[1] + 6 : l1[1] + 3, top = va==='t' ? -h/2+7 : va==='b' ? h/2-7-bh : -bh/2;
   const t = (l, y) => `<text x="${x}" y="${y}" text-anchor="${an}" font-size="${l[1]}" font-weight="${l[2]}" fill="${l[3]}">${l[0]}</text>`;
-  return l2 ? t(l1, top + 12) + t(l2, top + 29) : t(l1, top + 13);
+  return l2 ? t(l1, top + l1[1] - 1) + t(l2, top + l1[1] + 5 + l2[1] - 1) : t(l1, top + l1[1]);
 }
 function pmgNodeSvg(n){
   const [w,h] = pmgSz(n), sel = S.pmg.sel, on = sel && sel.k==='n' && sel.id===n.id;
@@ -4354,11 +4354,11 @@ function pmgNodeSvg(n){
     return `<circle class="pmg-p${act?' on':''}" data-p="${n.id}:${sd}" cx="${px}" cy="${py}" r="${act?7:5.5}" fill="${act?'#2b6cb0':'#fff'}" stroke="#2b6cb0" stroke-width="2"/>`; }).join('') : '';
   if(n.kind==='org'){
     const c = pmgRoleC(n.role), me = n.role==='我方';
-    const role = esc(n.role||'未設定角色') + (n.tax_id ? `<tspan fill="#8a92a3">　${esc(n.tax_id)}</tspan>` : '');
+    const role = esc(n.role||'未設定角色') + (n.tax_id ? `<tspan fill="#8a92a3" font-size="10.5" font-weight="400">　${esc(n.tax_id)}</tspan>` : '');
     return `<g class="pmg-n" data-n="${n.id}" transform="translate(${n.x},${n.y})" opacity="${nb?0.25:1}">
       <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="8" fill="${me?'#eef8f1':'#fff'}" stroke="${on?'#2b6cb0':c}" stroke-width="${on?3:1.6}"/>
       <rect x="${-w/2}" y="${-h/2}" width="6" height="${h}" rx="3" fill="${c}"/>
-      ${pmgText(n, w, h, [role, 11.5, 400, c], [esc(pmgCut(n.name, 20)), 13.5, 700, '#1d2433'])}${ports}</g>`;
+      ${pmgText(n, w, h, [role, 13.5, 700, c], [esc(pmgCut(n.name, 22)), 11.5, 400, '#1d2433'])}${ports}</g>`;
   }
   return `<g class="pmg-n" data-n="${n.id}" transform="translate(${n.x},${n.y})" opacity="${nb?0.25:1}">
     <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="${h/2}" fill="#fff" stroke="${on?'#2b6cb0':'#9aa3b2'}" stroke-width="${on?3:1.3}"/>
