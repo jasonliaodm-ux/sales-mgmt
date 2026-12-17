@@ -1037,6 +1037,68 @@ def run(log):
     run_v073(log)
     run_v079(log)
     run_v084(log)
+    run_v087(log)
+
+
+def run_v087(log):
+    """v0.87：分包組織圖＋各組織人員組織圖、對外窗口、舊資料搬移"""
+    A = ADMIN_OP[0]
+    pid = call(A, "POST", "/api/pm/projects", {"name": "人員組織圖測試", "customer": "業主機關甲"})[1]["id"]
+    G = "/api/pm/projects/%d/graph" % pid
+    org = {"nodes": [{"id": "oa", "kind": "org", "name": "業主機關甲", "role": "業主機關"}, {"id": "ob", "kind": "org", "name": "思納捷", "role": "我方"},
+                     {"id": "oc", "kind": "org", "name": "乙工程", "role": "下包"}],
+           "edges": [{"id": "e1", "s": "oa", "t": "ob", "type": "承攬／合約", "dir": 0}, {"id": "e2", "s": "ob", "t": "oc", "type": "承攬／合約", "dir": 0}]}
+    check("人員組織圖：儲存分包組織圖", call(A, "PUT", G, org)[0] == 200)
+    s, r = call(A, "GET", G + "?scope=ob")
+    check("人員組織圖：組織的人員圖預設空白並帶組織資料", s == 200 and r["nodes"] == [] and r["org"]["name"] == "思納捷" and r["cross"] == [], r)
+    check("人員組織圖：不存在的組織回 404", call(A, "GET", G + "?scope=zz")[0] == 404)
+    pb = {"nodes": [{"id": "pb1", "kind": "person", "name": "我方經理", "title": "PM"}, {"id": "pb2", "kind": "person", "name": "我方工程師"}],
+          "edges": [{"id": "f1", "s": "pb1", "t": "pb2", "type": "指揮督導", "dir": 0}], "cross": []}
+    check("人員組織圖：只能放人員方框", call(A, "PUT", G + "?scope=ob", dict(pb, nodes=pb["nodes"] + [{"id": "x9", "kind": "org", "name": "某公司"}]))[0] == 400)
+    check("人員組織圖：儲存思納捷人員", call(A, "PUT", G + "?scope=ob", pb)[0] == 200)
+    check("人員組織圖：節點編號不可與其他圖重複", call(A, "PUT", G + "?scope=oa", {"nodes": [{"id": "pb1", "kind": "person", "name": "承辦"}]})[0] == 400)
+    pa = {"nodes": [{"id": "pa1", "kind": "person", "name": "業主承辦"}], "edges": [],
+          "cross": [{"id": "x1", "s": "pa1", "t": "pb1", "type": "窗口對接", "dir": 1, "label": "主要窗口"}]}
+    check("人員組織圖：對外窗口只能連其他組織", call(A, "PUT", G + "?scope=oa", dict(pa, cross=[dict(pa["cross"][0], t="pa1")]))[0] == 400)
+    check("人員組織圖：儲存業主人員與對外窗口", call(A, "PUT", G + "?scope=oa", pa)[0] == 200)
+    rb = call(A, "GET", G + "?scope=ob")[1]
+    check("人員組織圖：對方組織也看得到對外窗口", len(rb["cross"]) == 1 and rb["cross"][0]["label"] == "主要窗口"
+          and any(o["name"] == "業主承辦" and o["org"] == "業主機關甲" for o in rb["others"]), rb["cross"])
+    pc = {"nodes": [{"id": "pc1", "kind": "person", "name": "乙工地主任"}], "edges": [],
+          "cross": [{"id": "x2", "s": "pc1", "t": "ob", "type": "窗口對接", "dir": 0}]}
+    check("人員組織圖：對外窗口可連到其他組織本身", call(A, "PUT", G + "?scope=oc", pc)[0] == 200)
+    rb = call(A, "GET", G + "?scope=ob")[1]
+    check("人員組織圖：以本組織為對象的窗口標示為唯讀", any(e.get("ro") and e["s"] == "pc1" for e in rb["cross"]) and len(rb["cross"]) == 2, rb["cross"])
+    rb2 = call(A, "PUT", G + "?scope=ob", dict(pb, cross=[e for e in rb["cross"] if not e.get("ro")]))[1]
+    check("人員組織圖：儲存時保留對外窗口（含對方建立的）", len(rb2["cross"]) == 2, rb2.get("cross"))
+    r0 = call(A, "GET", G)[1]
+    check("人員組織圖：分包組織圖回傳各組織人數", r0["people"] == {"oa": 1, "ob": 2, "oc": 1} and len(r0["nodes"]) == 3, r0.get("people"))
+    h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]
+    check("人員組織圖：更新歷程標示人員組織圖", any(c["label"].startswith("人員組織圖（思納捷）") for x in h for c in x["changes"]), h[:2])
+    org2 = dict(org, nodes=org["nodes"][:2] + [org["nodes"][2]], edges=org["edges"])
+    org2["nodes"] = [n for n in org["nodes"] if n["id"] != "ob"]; org2["edges"] = []
+    check("人員組織圖：移除組織", call(A, "PUT", G, org2)[0] == 200)
+    ra = call(A, "GET", G + "?scope=oa")[1]
+    check("人員組織圖：移除組織時連同其人員與對外窗口刪除", call(A, "GET", G + "?scope=ob")[0] == 404 and ra["cross"] == [] and len(ra["nodes"]) == 1, ra)
+    h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]
+    check("人員組織圖：更新歷程記錄移除人員組織圖", any(c["label"] == "移除人員組織圖" for c in h[0]["changes"]), h[0])
+    # 舊資料搬移（直接在記憶體資料庫驗證 pm_graph_migrate）
+    import importlib.util, sqlite3 as _sq
+    spec = importlib.util.spec_from_file_location("_srv87", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server.py"))
+    srv = importlib.util.module_from_spec(spec); spec.loader.exec_module(srv)
+    mc = _sq.connect(":memory:"); mc.row_factory = _sq.Row
+    mc.execute("CREATE TABLE pm_gnodes(id INTEGER PRIMARY KEY, project_id INTEGER, nid TEXT, kind TEXT, name TEXT, scope TEXT)")
+    mc.execute("CREATE TABLE pm_gedges(id INTEGER PRIMARY KEY, project_id INTEGER, eid TEXT, src TEXT, dst TEXT, rtype TEXT, scope TEXT)")
+    for nid, k in (("o1", "org"), ("o2", "org"), ("p1", "person"), ("p2", "person"), ("p3", "person"), ("p4", "person")):
+        mc.execute("INSERT INTO pm_gnodes(project_id,nid,kind,name) VALUES(1,?,?,?)", (nid, k, nid))
+    for eid, s, t, ty in (("a", "o1", "o2", "承攬／合約"), ("b", "p1", "o1", "隸屬"), ("c", "p2", "o1", "隸屬"), ("d", "p3", "o2", "隸屬"),
+                          ("e", "p1", "p2", "指揮督導"), ("f", "p2", "p3", "窗口對接"), ("g", "p4", "o2", "窗口對接")):
+        mc.execute("INSERT INTO pm_gedges(project_id,eid,src,dst,rtype) VALUES(1,?,?,?,?)", (eid, s, t, ty))
+    srv.pm_graph_migrate(mc, 1)
+    sc = {r["nid"]: r["scope"] for r in mc.execute("SELECT nid, scope FROM pm_gnodes")}
+    es = {r["eid"]: r["scope"] for r in mc.execute("SELECT eid, scope FROM pm_gedges")}
+    check("人員組織圖：舊資料依隸屬搬到組織的人員圖", sc == {"o1": "", "o2": "", "p1": "o1", "p2": "o1", "p3": "o2", "p4": ""}, sc)
+    check("人員組織圖：舊連線分到各圖、跨組織改為對外窗口、隸屬移除", es == {"a": "", "e": "o1", "f": "x", "g": ""}, es)
 
 
 def run_v084(log):

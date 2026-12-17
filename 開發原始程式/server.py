@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.86"
+APP_VERSION = "v0.87"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -3155,11 +3155,16 @@ def pm_tables(c):
         if col not in have:
             c.execute("ALTER TABLE pm_projects ADD COLUMN %s %s" % (col, typ))
     # v0.80：關係圖文字對齊、連線連接點與轉折位置
-    for tbl, cols in (("pm_gnodes", (("talign", "TEXT"), ("style", "TEXT"))), ("pm_gedges", (("sport", "TEXT"), ("tport", "TEXT"), ("bend", "REAL"), ("style", "TEXT")))):
+    for tbl, cols in (("pm_gnodes", (("talign", "TEXT"), ("style", "TEXT"), ("scope", "TEXT"))),
+                      ("pm_gedges", (("sport", "TEXT"), ("tport", "TEXT"), ("bend", "REAL"), ("style", "TEXT"), ("scope", "TEXT")))):
         have = [r["name"] for r in c.execute("PRAGMA table_info(%s)" % tbl)]
         for col, typ in cols:
             if col not in have:
                 c.execute("ALTER TABLE %s ADD COLUMN %s %s" % (tbl, col, typ))
+    # v0.87：關係圖分為分包組織圖與各組織的人員組織圖（舊資料依「隸屬」搬移）
+    for r in c.execute("SELECT DISTINCT project_id FROM pm_gnodes WHERE scope IS NULL").fetchall():
+        pm_graph_migrate(c, r["project_id"])
+    c.execute("UPDATE pm_gedges SET scope='' WHERE scope IS NULL")
     if get_setting(c, "pm_status_v063") is None:
         pm_status_v063(c)
     if get_setting(c, "pm_tpl_tender") is None:
@@ -3650,17 +3655,83 @@ PM_G_DIRS = {0: "單向", 1: "雙向", 2: "無方向"}
 PM_G_MAX = (300, 600)
 
 
-def pm_graph_get(c, pid):
+PM_G_CROSS = "x"     # v0.87：跨組織的人員連線（對外窗口）
+
+
+def pm_graph_migrate(c, pid):
+    """v0.87：舊關係圖（scope 為 NULL）拆成分包組織圖與人員組織圖。
+    人員有「隸屬」連到組織者搬進該組織的人員組織圖（隸屬連線移除）；同一張圖內的連線跟著搬；
+    兩端在不同圖的人員連線改為對外窗口（scope='x'）；沒有隸屬的人員留在分包組織圖。"""
+    ns = rows(c.execute("SELECT nid, kind, scope FROM pm_gnodes WHERE project_id=?", (pid,)))
+    kind = {n["nid"]: n["kind"] for n in ns}
+    sc = {n["nid"]: (n["scope"] or "") for n in ns if n["scope"] is not None}
+    es = rows(c.execute("SELECT id, src, dst, rtype FROM pm_gedges WHERE project_id=? AND scope IS NULL ORDER BY id", (pid,)))
+    member = {}
+    for e in es:
+        if e["rtype"] == "隸屬":
+            for a, b in ((e["src"], e["dst"]), (e["dst"], e["src"])):
+                if kind.get(a) == "person" and kind.get(b) == "org" and a not in member and a not in sc:
+                    member[a] = (b, e["id"])
+    for n in ns:
+        if n["scope"] is None:
+            sc[n["nid"]] = member[n["nid"]][0] if n["nid"] in member else ""
+            c.execute("UPDATE pm_gnodes SET scope=? WHERE project_id=? AND nid=?", (sc[n["nid"]], pid, n["nid"]))
+    drop = {v[1] for v in member.values()}
+    for e in es:
+        if e["id"] in drop:
+            c.execute("DELETE FROM pm_gedges WHERE id=?", (e["id"],))
+            continue
+        a, b = sc.get(e["src"], ""), sc.get(e["dst"], "")
+        s = a if a == b else PM_G_CROSS
+        c.execute("UPDATE pm_gedges SET scope=? WHERE id=?", (s, e["id"]))
+
+
+def pm_graph_rows(c, pid, scope):
     ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, phone, email, note, x, y, talign, style
-                           FROM pm_gnodes WHERE project_id=? ORDER BY id""", (pid,)))
+                           FROM pm_gnodes WHERE project_id=? AND COALESCE(scope,'')=? ORDER BY id""", (pid, scope)))
     es = rows(c.execute("""SELECT eid AS id, src AS s, dst AS t, rtype AS type, bidir AS dir, label, sport, tport, bend, style
-                           FROM pm_gedges WHERE project_id=? ORDER BY id""", (pid,)))
+                           FROM pm_gedges WHERE project_id=? AND COALESCE(scope,'')=? ORDER BY id""", (pid, scope)))
     for r in ns + es:
         try:
             r["style"] = json.loads(r["style"]) if r.get("style") else None
         except (TypeError, ValueError):
             r["style"] = None
-    return {"nodes": ns, "edges": es}
+    return ns, es
+
+
+def pm_graph_get(c, pid, scope=""):
+    """scope＝''：分包組織圖（另回各組織的人員數）；scope＝組織節點編號：該組織的人員組織圖（另回對外窗口、可連的對象）"""
+    ns, es = pm_graph_rows(c, pid, scope)
+    out = {"nodes": ns, "edges": es, "scope": scope}
+    allp = rows(c.execute("SELECT nid, kind, name, title, scope FROM pm_gnodes WHERE project_id=?", (pid,)))
+    orgs = {n["nid"]: n["name"] for n in allp if n["kind"] == "org" and not n["scope"]}
+    if not scope:
+        cnt = {}
+        for n in allp:
+            if n["kind"] == "person" and n["scope"]:
+                cnt[n["scope"]] = cnt.get(n["scope"], 0) + 1
+        out["people"] = cnt
+        return out
+    if scope not in orgs:
+        raise ApiError("找不到這個組織（可能已從分包組織圖移除）", 404)
+    out["org"] = next(dict(n, id=n["id"]) for n in pm_graph_rows(c, pid, "")[0] if n["id"] == scope)
+    mine = {n["id"] for n in ns}
+    info = {n["nid"]: n for n in allp}
+    who = lambda k: info.get(k) or {}
+    cross = []
+    for e in rows(c.execute("""SELECT eid AS id, src AS s, dst AS t, rtype AS type, bidir AS dir, label FROM pm_gedges
+                               WHERE project_id=? AND scope=? ORDER BY id""", (pid, PM_G_CROSS))):
+        if e["s"] in mine or e["t"] in mine:
+            cross.append(e)
+        elif scope in (e["s"], e["t"]):
+            cross.append(dict(e, ro=True))              # 對方以「本組織」為對象建立的窗口：只顯示，由對方維護
+    out["cross"] = cross
+    # 其他組織的人員與組織（對外窗口可連的對象）
+    out["others"] = [{"id": n["nid"], "kind": n["kind"], "name": n["name"], "title": n["title"],
+                      "org_id": n["scope"] if n["kind"] == "person" else n["nid"],
+                      "org": orgs.get(n["scope"] if n["kind"] == "person" else n["nid"], "未指定組織")}
+                     for n in allp if n["nid"] not in mine and n["nid"] != scope and (n["kind"] == "org" or n["scope"])]
+    return out
 
 
 # v0.82：方框與連線的外觀（編輯器工具列設定）；只接受白名單內的鍵與合理範圍，其餘忽略
@@ -3713,7 +3784,7 @@ def pm_graph_style(v, nums, cols, bools=(), enums=None):
     return json.dumps(out, sort_keys=True) if out else None
 
 
-def pm_graph_clean(c, d):
+def pm_graph_clean(c, d, scope="", pid=None):
     roles, rels = opt_list(c, "pm_org_role"), opt_list(c, "pm_rel")
     nodes = [x for x in (d.get("nodes") or []) if isinstance(x, dict)] if isinstance(d.get("nodes"), list) else []
     edges = [x for x in (d.get("edges") or []) if isinstance(x, dict)] if isinstance(d.get("edges"), list) else []
@@ -3741,6 +3812,8 @@ def pm_graph_clean(c, d):
         kind = n.get("kind")
         if kind not in PM_G_KINDS:
             raise ApiError("第 %d 個節點的類型不正確" % i)
+        if scope and kind != "person":
+            raise ApiError("人員組織圖只能放人員方框")
         name = cut(n.get("name"), 80, "第 %d 個節點" % i, "名稱")
         if not name:
             raise ApiError("第 %d 個%s節點沒有名稱" % (i, PM_G_KINDS[kind]))
@@ -3794,27 +3867,100 @@ def pm_graph_clean(c, d):
                       "bend": num(e.get("bend")) if e.get("bend") not in (None, "") else None,
                       "style": pm_graph_style(e.get("style"), PM_G_ESTYLE, ("c",), (), {"d": PM_G_DASH}),
                       "label": cut(e.get("label"), 60, "「%s」與「%s」的連線" % (names[s], names[t]), "說明")})
+    if pid is not None:
+        # 節點編號在整個專案內不可重複（其他圖已用過的編號不可再用）
+        used = {r["nid"] for r in c.execute("SELECT nid FROM pm_gnodes WHERE project_id=? AND COALESCE(scope,'')<>?", (pid, scope))}
+        if scope:
+            used.add(scope)
+        for o in out_n:
+            if o["nid"] in used:
+                raise ApiError("「%s」的節點編號與其他圖重複，請重新整理後再試" % o["name"])
     return out_n, out_e
 
 
-def pm_graph_save(c, pid, ns, es):
-    c.execute("DELETE FROM pm_gnodes WHERE project_id=?", (pid,))
-    c.execute("DELETE FROM pm_gedges WHERE project_id=?", (pid,))
-    nc = ("project_id", "nid", "kind", "name", "role", "tax_id", "title", "phone", "email", "note", "x", "y", "talign", "style")
+def pm_graph_cross_clean(c, pid, scope, d, mine):
+    """人員組織圖的對外窗口：一端是本組織的人員，另一端是其他組織的人員或組織"""
+    rels = opt_list(c, "pm_rel")
+    items = d.get("cross") if isinstance(d.get("cross"), list) else []
+    other = {r["nid"]: dict(r) for r in c.execute(
+        "SELECT nid, kind, name, scope FROM pm_gnodes WHERE project_id=? AND COALESCE(scope,'')<>?", (pid, scope))}
+    other = {k: v for k, v in other.items() if k != scope and (v["kind"] == "org" or v["scope"])}
+    out, seen, eids = [], set(), set()
+    for i, e in enumerate(items, 1):
+        if not isinstance(e, dict):
+            continue
+        s, t = txt(e.get("s")), txt(e.get("t"))
+        if s not in mine and t in mine:
+            s, t = t, s
+        if s not in mine or t not in other:
+            raise ApiError("第 %d 個對外窗口的人員不存在（可能已被移除），請重新整理後再試" % i)
+        typ = txt(e.get("type"))
+        if typ not in rels:
+            raise ApiError("對外窗口「%s」的關係類型不在選單中" % mine[s])
+        try:
+            dr = int(e.get("dir") or 0)
+        except (TypeError, ValueError):
+            dr = -1
+        if dr not in PM_G_DIRS:
+            raise ApiError("第 %d 個對外窗口的方向不正確" % i)
+        key = (typ, s, t)
+        if key in seen:
+            raise ApiError("「%s」與「%s」已有「%s」對外窗口" % (mine[s], other[t]["name"], typ))
+        seen.add(key)
+        eid = txt(e.get("id"))
+        if not eid or not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", eid) or eid in eids:
+            raise ApiError("第 %d 個對外窗口的編號不正確" % i)
+        eids.add(eid)
+        lb = txt(e.get("label"))
+        if lb and len(lb) > 60:
+            raise ApiError("對外窗口的說明太長（最多 60 字）")
+        out.append({"eid": eid, "src": s, "dst": t, "rtype": typ, "bidir": dr, "label": lb, "sport": None, "tport": None, "bend": None, "style": None})
+    return out
+
+
+PM_G_NC = ("project_id", "scope", "nid", "kind", "name", "role", "tax_id", "title", "phone", "email", "note", "x", "y", "talign", "style")
+PM_G_EC = ("project_id", "scope", "eid", "src", "dst", "rtype", "bidir", "label", "sport", "tport", "bend", "style")
+
+
+def pm_graph_insert(c, pid, scope, ns, es):
     for r in ns:
-        r = dict(r, project_id=pid)
-        c.execute("INSERT INTO pm_gnodes(%s) VALUES(%s)" % (",".join(nc), ",".join("?" * len(nc))), [r.get(k) for k in nc])
-    ec = ("project_id", "eid", "src", "dst", "rtype", "bidir", "label", "sport", "tport", "bend", "style")
+        r = dict(r, project_id=pid, scope=scope)
+        c.execute("INSERT INTO pm_gnodes(%s) VALUES(%s)" % (",".join(PM_G_NC), ",".join("?" * len(PM_G_NC))), [r.get(k) for k in PM_G_NC])
     for r in es:
-        r = dict(r, project_id=pid)
-        c.execute("INSERT INTO pm_gedges(%s) VALUES(%s)" % (",".join(ec), ",".join("?" * len(ec))), [r.get(k) for k in ec])
+        r = dict(r, project_id=pid, scope=r.get("scope", scope))
+        c.execute("INSERT INTO pm_gedges(%s) VALUES(%s)" % (",".join(PM_G_EC), ",".join("?" * len(PM_G_EC))), [r.get(k) for k in PM_G_EC])
 
 
-def pm_graph_diff(old, ns, es):
-    """回傳 (內容是否有變, 變更清單)；只移動位置不算內容變更"""
+def pm_graph_save(c, pid, ns, es, scope="", cross=None):
+    """只取代這一張圖；分包組織圖移除的組織連同其人員組織圖一併刪除；移除的人員連同對外窗口刪除"""
+    old_ids = [r["nid"] for r in c.execute("SELECT nid FROM pm_gnodes WHERE project_id=? AND COALESCE(scope,'')=?", (pid, scope))]
+    keep = {n["nid"] for n in ns}
+    gone = [x for x in old_ids if x not in keep]
+    dropped = 0
+    if not scope:
+        for oid in gone:
+            dropped += c.execute("SELECT COUNT(*) AS n FROM pm_gnodes WHERE project_id=? AND scope=?", (pid, oid)).fetchone()["n"]
+            gone += [r["nid"] for r in c.execute("SELECT nid FROM pm_gnodes WHERE project_id=? AND scope=?", (pid, oid))]
+            c.execute("DELETE FROM pm_gnodes WHERE project_id=? AND scope=?", (pid, oid))
+            c.execute("DELETE FROM pm_gedges WHERE project_id=? AND scope=?", (pid, oid))
+    for x in gone:
+        c.execute("DELETE FROM pm_gedges WHERE project_id=? AND scope=? AND (src=? OR dst=?)", (pid, PM_G_CROSS, x, x))
+    c.execute("DELETE FROM pm_gnodes WHERE project_id=? AND COALESCE(scope,'')=?", (pid, scope))
+    c.execute("DELETE FROM pm_gedges WHERE project_id=? AND COALESCE(scope,'')=?", (pid, scope))
+    if cross is not None:
+        for x in keep:
+            c.execute("DELETE FROM pm_gedges WHERE project_id=? AND scope=? AND (src=? OR dst=?)", (pid, PM_G_CROSS, x, x))
+        es = es + [dict(e, scope=PM_G_CROSS) for e in cross]
+    pm_graph_insert(c, pid, scope, ns, es)
+    return dropped
+
+
+def pm_graph_diff(old, ns, es, names=None):
+    """回傳 (內容是否有變, 變更清單)；只移動位置不算內容變更；names：其他圖節點的名稱（對外窗口用）"""
     on = {n["id"]: n for n in old["nodes"]}
     nn = {n["nid"]: n for n in ns}
-    nm = lambda d, k: (d.get(k) or {}).get("name") or "?"
+    names = names or {}
+    nm = lambda d, k: (d.get(k) or {}).get("name") or names.get(k) or "?"
     ek = lambda s, t, typ, dr: "%s %s %s（%s）" % (s, {0: "→", 1: "↔", 2: "—"}.get(dr, "→"), t, typ)
     flds = ("kind", "name", "role", "tax_id", "title", "phone", "email", "note")
     add = [n["name"] for k, n in nn.items() if k not in on]
@@ -4334,20 +4480,35 @@ class Handler(BaseHTTPRequestHandler):
             if pid and sub == "graph" and method in ("GET", "PUT"):
                 p = get_project(pid)
                 ok = pm_can_edit(c, user, scope, p) or pm_is_lead(c, user, p, mine)
+                gs = txt(self.query.get("scope")) or ""
+                if gs and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", gs):
+                    raise ApiError("圖的編號不正確")
                 if method == "GET":
-                    return self.send_json(dict(pm_graph_get(c, pid), can_edit=ok))
+                    return self.send_json(dict(pm_graph_get(c, pid, gs), can_edit=ok))
                 if not ok:
                     raise ApiError("只有專案經理（PJM 主責）或有專案編輯權限者可以編輯關係圖", 403)
-                old = pm_graph_get(c, pid)
-                ns, es = pm_graph_clean(c, self.jbody())
-                pm_graph_save(c, pid, ns, es)
-                changed, ch = pm_graph_diff(old, ns, es)
+                old = pm_graph_get(c, pid, gs)
+                d = self.jbody()
+                ns, es = pm_graph_clean(c, d, gs, pid)
+                cross = None
+                allnm = {r["nid"]: r["name"] for r in c.execute("SELECT nid, name FROM pm_gnodes WHERE project_id=?", (pid,))}
+                if gs:
+                    cross = pm_graph_cross_clean(c, pid, gs, d, {n["nid"]: n["name"] for n in ns})
+                    old = dict(old, edges=old["edges"] + [e for e in old.get("cross", []) if not e.get("ro")])
+                dropped = pm_graph_save(c, pid, ns, es, gs, cross)
+                changed, ch = pm_graph_diff(old, ns, es + (cross or []), allnm)
+                title = ("人員組織圖（%s）" % old["org"]["name"]) if gs else "分包組織圖"
+                if dropped:
+                    ch.append({"label": "移除人員組織圖", "old": "%d 位人員" % dropped, "new": ""})
+                    changed = True
                 if changed:
-                    audit(c, user, "修改專案關係圖", pm_label(p), pm_graph_text(ns, es) + "；" + "；".join(
+                    for x in ch if gs else []:
+                        x["label"] = "%s｜%s" % (title, x["label"])
+                    audit(c, user, "修改專案關係圖", pm_label(p), title + "：" + pm_graph_text(ns, es) + "；" + "；".join(
                         "%s：%s" % (x["label"], x["new"] or x["old"]) for x in ch), rec=("pm_projects", pid), changes=ch)
                 else:
-                    audit(c, user, "調整專案關係圖版面", pm_label(p), pm_graph_text(ns, es))
-                return self.send_json(dict(pm_graph_get(c, pid), can_edit=ok))
+                    audit(c, user, "調整專案關係圖版面", pm_label(p), title + "：" + pm_graph_text(ns, es))
+                return self.send_json(dict(pm_graph_get(c, pid, gs), can_edit=ok))
             if method == "POST" and pid and sub == "award":
                 p = get_project(pid, "edit")
                 if p["status"] != PM_ST_OPEN:
@@ -4856,6 +5017,9 @@ class Handler(BaseHTTPRequestHandler):
             for t2 in ("phases", "checks", "members", "files", "parties", "gnodes", "gedges"):
                 for x in data.get(t2) or []:
                     row_insert(c, "pm_" + t2, x)
+            if c.execute("SELECT 1 FROM pm_gnodes WHERE project_id=? AND scope IS NULL", (row["id"],)).fetchone():
+                pm_graph_migrate(c, row["id"])                 # v0.87 之前刪除的專案：還原時一併拆分關係圖
+            c.execute("UPDATE pm_gedges SET scope='' WHERE project_id=? AND scope IS NULL", (row["id"],))
             audit(c, user, "還原專案", pm_label(row), "自回收桶還原", rec=("pm_projects", row["id"]))
         else:
             if not c.execute("SELECT 1 FROM opportunities WHERE id=?", (row["opp_id"],)).fetchone():

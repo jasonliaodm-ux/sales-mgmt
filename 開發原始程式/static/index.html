@@ -157,6 +157,11 @@ tr.child td:nth-child(2){padding-left:30px}
 .pmg-wrap.ed .pmg-p{opacity:.35;cursor:crosshair;transition:opacity .1s}.pmg-wrap.ed .pmg-n:hover .pmg-p,.pmg-wrap.linking .pmg-p,.pmg-wrap .pmg-p.on{opacity:1}
 .pmg-wrap .pmg-p:hover{fill:#2b6cb0}.pmg-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.pmg-al select{width:auto;min-width:96px}
 .pmg-lists{margin-top:12px}
+.pmg-legacy{margin:6px 0}.pmg-badge{pointer-events:none}
+.gx-vhead{padding:10px 14px;gap:10px}.gx-vhead button{height:30px}
+.gx-cross{flex:none;max-height:190px;overflow:auto;background:#fff;border-top:1px solid var(--line);padding:6px 14px 8px}
+.gx-crossh{display:flex;align-items:center;gap:8px;margin-bottom:4px}.gx-crossh .cnt{font-style:normal;color:var(--muted);font-size:12px}.gx-crossh .muted{font-size:12px}
+.gx-cross table{width:100%}.gx-cross td,.gx-cross th{padding:4px 8px;font-size:13px}
 .idle-mask{position:fixed;inset:0;z-index:10000;background:rgba(20,30,50,.45);display:none;align-items:center;justify-content:center}.idle-mask.on{display:flex}
 .idle-box{background:#fff;border-radius:12px;padding:22px 24px 18px;width:min(380px,92vw);box-shadow:0 10px 40px rgba(0,0,0,.25)}
 .idle-t{font-size:17px;font-weight:700;margin-bottom:8px}.idle-m{line-height:1.7}.idle-m b{color:#c0392b}.idle-b{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
@@ -1794,7 +1799,8 @@ async function boot(){
   if(S.me.must_change_pw){ $('auth').classList.add('hidden'); $('app').classList.remove('hidden'); $('nav').innerHTML=''; $('me-name').textContent=S.me.name||S.me.email; return forcePwChange(); }
   if(S.me.expires_at){ const days = Math.round((new Date(S.me.expires_at) - new Date(today()))/864e5);
     if(days <= 14) setTimeout(()=>toast(`提醒：您的帳號將於 ${S.me.expires_at} 到期（剩 ${days} 天），如需延長請洽系統管理者`), 800); }
-  if(/^#pmg_edit\/\d+$/.test(location.hash)){ $('auth').classList.add('hidden'); return gxBoot(+location.hash.split('/')[1]); }   // 關係圖編輯器（獨立視窗）
+  const gxm = location.hash.match(/^#pmg_(edit|view)\/(\d+)(?:\/([A-Za-z0-9_-]{1,24}))?$/);   // 關係圖編輯器／人員組織圖（獨立視窗）
+  if(gxm){ $('auth').classList.add('hidden'); return gxBoot(+gxm[2], gxm[3] || '', gxm[1]==='edit'); }
   $('auth').classList.add('hidden'); $('app').classList.remove('hidden');
   $('me-name').textContent = (S.me.name||S.me.email) + (S.me.role_name ? '・' + S.me.role_name : '');
   document.querySelectorAll('[data-perm]').forEach(el=>{ const [p,a]=el.dataset.perm.split('.'); el.classList.toggle('hidden', !can(p,a)); });
@@ -1863,6 +1869,7 @@ function render(){
     pm_dash:renderPmDash, pm_projects:renderPmProjects, pm_gantt:renderPmGantt, pm_plan:renderPmPlan, pm_load:renderPmLoad, pm_templates:renderPmTemplates}[p])();
 }
 window.addEventListener('hashchange', ()=>{
+  if(S.gx) return;                                       // 關係圖獨立視窗不切換頁面
   if(S.me && S.me.must_change_pw) return;
   // 目標編輯中且尚未儲存，離開頁面前確認
   if(S.dtEdit && S.dtb && S.dtb.dirty && page()!=='settings'){
@@ -4314,7 +4321,7 @@ const pmgSty = t => PMG_STY[pmgRelI(t) % PMG_STY.length];
 const pmgRoleC = r => PMG_ROLE_C[r] || '#5b6475';
 const pmgRel = (...names) => names.find(n=>(S.options.pm_rel||[]).includes(n)) || (S.options.pm_rel||[])[0] || '';
 const pmgId = p => p + Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2,6);
-const pmgN = id => S.pmg.g.nodes.find(n=>n.id===id);
+const pmgN = id => S.pmg.g.nodes.find(n=>n.id===id) || (S.pmg.scope && S.pmg.org && S.pmg.org.id===id ? S.pmg.org : null);
 const pmgSz = n => { const d = PMG_SZ[n.kind] || PMG_SZ.org, s = n.style || {}; return [+s.w || d[0], +s.h || d[1]]; };
 const PMG_DASH = {solid:'', dash:'8 5', dot:'2 4', dashdot:'10 4 2 4'};
 // 連線外觀：個別設定（style）優先，否則依關係類型
@@ -4331,7 +4338,7 @@ const pmgRefresh = () => S.gx ? pmgDraw() : pmgRender();
 function pmgCommit(){ const G = S.pmg; if(!G || !G.edit) return; (G.hist ||= []).push(JSON.stringify(G.g)); if(G.hist.length > 100) G.hist.shift(); G.fut = []; }
 const pmgDirty = () => S.pmg && S.pmg.edit && JSON.stringify(S.pmg.g) !== S.pmg.orig;
 const pmgCut = (s, n) => { s = String(s||''); let w = 0, o = ''; for(const ch of s){ w += /[\x00-\xff]/.test(ch) ? 1 : 2; if(w > n){ return o + '…'; } o += ch; } return o; };
-const pmgOrgOf = pid => { const rel = pmgRel('隸屬'); const e = S.pmg.g.edges.find(e=>e.type===rel && (e.s===pid || e.t===pid) && pmgN(e.s===pid?e.t:e.s)?.kind==='org'); return e ? (e.s===pid?e.t:e.s) : ''; };
+const pmgOrgOf = pid => { if(S.pmg.scope) return S.pmg.scope; const rel = pmgRel('隸屬'); const e = S.pmg.g.edges.find(e=>e.type===rel && (e.s===pid || e.t===pid) && pmgN(e.s===pid?e.t:e.s)?.kind==='org'); return e ? (e.s===pid?e.t:e.s) : ''; };
 function pmgLeaveOk(){ if(!pmgDirty()) return true; if(!confirm('關係圖尚未儲存，確定離開並放棄修改？')) return false; S.pmg.edit = false; return true; }
 function pmTabGo(t, id){ if(t!=='graph' && S.pmTab==='graph' && !pmgLeaveOk()) return; S.pmTab = t; pmDetail(id); }
 window.addEventListener('beforeunload', e=>{ if(pmgDirty()){ e.preventDefault(); e.returnValue=''; } });
@@ -4342,7 +4349,7 @@ async function pmTabGraph(){
   box.innerHTML = '<div class="muted" style="padding:14px">載入關係圖…</div>';
   let g; try{ g = await api(`/api/pm/projects/${p.id}/graph`); }catch(e){ box.innerHTML = `<div class="card">${esc(e.message)}</div>`; return; }
   if(S.pmCur!==p.id || S.pmTab!=='graph') return;
-  S.pmg = {pid:p.id, g:{nodes:g.nodes, edges:g.edges}, can:g.can_edit, edit:false, sel:null, view:null};
+  S.pmg = {pid:p.id, scope:'', g:{nodes:g.nodes, edges:g.edges}, people:g.people||{}, can:g.can_edit, edit:false, sel:null, view:null};
   S.pmg.orig = JSON.stringify(S.pmg.g);
   if(g.nodes.length && g.nodes.every(n=>!n.x && !n.y)) pmgLayout();
   pmgRender();
@@ -4359,19 +4366,20 @@ function pmgRender(){
     <span class="sp"></span>
     <span class="seg sm pmg-zoom"><button onclick="pmgZoom(1/1.25)" title="縮小">－</button><button onclick="pmgFit()" title="符合畫面">⤢</button><button onclick="pmgZoom(1.25)" title="放大">＋</button></span>
     <button onclick="pmgPng()" title="下載關係圖圖片（PNG）">⬇ 圖片</button>
-    ${G.can && !mob ? `<button class="pri" onclick="pmgOpenEditor(${G.pid})" title="在新視窗開啟關係圖編輯器">✎ 編輯關係圖</button>` : ''}
+    ${G.can && !mob ? `<button class="pri" onclick="pmgOpenEditor(${G.pid})" title="在新視窗開啟分包組織圖編輯器">✎ 編輯分包組織圖</button>` : ''}
   </div>
   <div class="muted pmg-tip">${ed ? '拖曳方框調整位置；建立連線：點方框上下左右任一個 ○ 為起點，再點另一個方框的 ○ 為終點（也可直接拖過去）；選取連線後拖曳中段可調整轉折位置；點兩下方框或連線可編輯（文字對齊、連接點）；選取後按 Delete 刪除；Esc 取消；拖曳空白處移動畫面，Ctrl＋滾輪縮放。'
-      : '點節點看相關連線，點兩下看聯絡資料；拖曳空白處移動畫面，Ctrl＋滾輪（手機兩指）縮放。' + (G.can && mob ? '編輯請使用電腦。' : '')}</div>
+      : '分包組織圖：點方框看相關連線；<b>點兩下組織方框開啟該組織的人員組織圖</b>（👥 為人數）；拖曳空白處移動畫面，Ctrl＋滾輪（手機兩指）縮放。' + (G.can && mob ? '編輯請使用電腦。' : '')}</div>
+  ${G.g.nodes.some(n=>n.kind==='person') ? `<div class="note pmg-legacy">分包組織圖上有 ${G.g.nodes.filter(n=>n.kind==='person').length} 位人員沒有所屬組織（舊資料）。建議在編輯器刪除後，到該組織的人員組織圖重新建立。</div>` : ''}
   <div class="pmg-wrap${ed?' ed':''}" id="pmg-wrap">
     <svg id="pmg-svg" xmlns="http://www.w3.org/2000/svg" font-family="${PMG_FONT}"><defs id="pmg-defs"></defs>
       <g id="pmg-vp"><g id="pmg-el"></g><g id="pmg-nl"></g><g id="pmg-ll"></g><line id="pmg-tmp" pointer-events="none" stroke="#2b6cb0" stroke-width="2" stroke-dasharray="5 4" visibility="hidden"/></g></svg>
-    ${empty ? `<div class="pmg-empty">尚未建立關係圖。${G.can ? (mob ? '' : '按「✎ 編輯關係圖」開啟編輯器建立。') : ''}</div>` : ''}
+    ${empty ? `<div class="pmg-empty">尚未建立分包組織圖。${G.can ? (mob ? '' : '按「✎ 編輯關係圖」開啟編輯器建立。') : ''}</div>` : ''}
   </div>
   <div class="pmg-leg">${rels.map(t=>{ const s = pmgSty(t); return `<span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="${s.c}" stroke-width="${s.w}" stroke-dasharray="${s.d}"/></svg>${esc(t)}</span>`; }).join('')}
     <span class="pmg-legsep"></span>${(S.options.pm_org_role||[]).map(r=>`<span><i style="background:${pmgRoleC(r)}"></i>${esc(r)}</span>`).join('')}</div>
   <div class="grid2 pmg-lists">
-    <div class="card"><h3 class="h3x">組織與人員 <em class="cnt">${G.g.nodes.length}</em><button class="cexp" onclick="exportDom('pmg-nt','${esc(S.pmD.project.case_id)}_關係圖_組織與人員')">匯出 ▾</button></h3><div class="tw"><table id="pmg-nt"></table></div></div>
+    <div class="card"><h3 class="h3x">組織 <em class="cnt">${G.g.nodes.length}</em><button class="cexp" onclick="exportDom('pmg-nt','${esc(S.pmD.project.case_id)}_關係圖_組織與人員')">匯出 ▾</button></h3><div class="tw"><table id="pmg-nt"></table></div></div>
     <div class="card"><h3 class="h3x">關係清單 <em class="cnt">${G.g.edges.length}</em><button class="cexp" onclick="exportDom('pmg-et','${esc(S.pmD.project.case_id)}_關係圖_關係清單')">匯出 ▾</button></h3><div class="tw"><table id="pmg-et"></table></div></div>
   </div>`;
   pmgDraw(); pmgBind(); pmgTables();
@@ -4472,6 +4480,7 @@ function pmgNodeSvg(n){
     <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="${rx}" fill="${s.fill}" stroke="${s.sw>0?s.stroke:'none'}" stroke-width="${s.sw}"/>
     ${s.bar ? `<rect x="${-w/2}" y="${-h/2}" width="6" height="${h}" rx="3" fill="${s.bar}"/>` : ''}
     ${pmgText(n, w, h, l1, l2)}
+    ${org && !G.scope && G.people && G.people[n.id] ? `<g class="pmg-badge"><rect x="${w/2-38}" y="${h/2-9}" width="34" height="16" rx="8" fill="#eef2f8" stroke="#c9d3e3"/><text x="${w/2-21}" y="${h/2+3}" text-anchor="middle" font-size="10.5" fill="#3d5a85">👥${G.people[n.id]}</text></g>` : ''}
     ${on ? `<rect class="pmg-selbox" x="${-w/2-5}" y="${-h/2-5}" width="${w+10}" height="${h+10}" rx="${rx+4}" fill="none" stroke="#2b6cb0" stroke-width="1.8" stroke-dasharray="5 3" pointer-events="none"/>` : ''}${ports}</g>`;
 }
 function pmgDrawEdges(){
@@ -4487,10 +4496,11 @@ function pmgTables(){
   const {nodes, edges} = S.pmg.g, nm = id => (pmgN(id)||{}).name || '';
   const dirTxt = d => ({0:'→',1:'↔',2:'—'})[+d||0];
   const ns = nodes.slice().sort((a,b)=>(a.kind===b.kind?0:a.kind==='org'?-1:1) || ((PMG_ROLE_ROW[a.role]??9)-(PMG_ROLE_ROW[b.role]??9)) || a.name.localeCompare(b.name));
-  $('pmg-nt').innerHTML = `<thead><tr><th>類型</th><th>名稱</th><th>角色／職稱</th><th>所屬組織</th><th>統一編號</th><th>電話</th><th>Email</th><th>備註</th></tr></thead><tbody>${
+  const pc = S.pmg.people || {};
+  $('pmg-nt').innerHTML = `<thead><tr><th>類型</th><th>名稱</th><th>角色／職稱</th><th>統一編號</th><th>人員組織圖</th><th>備註</th></tr></thead><tbody>${
     ns.length ? ns.map(n=>`<tr class="click" onclick="pmgFocus('${n.id}')"><td>${n.kind==='org'?'組織':'人員'}</td><td>${esc(n.name)}</td><td>${esc(n.kind==='org'?n.role||'':n.title||'')}</td>
-      <td>${esc(n.kind==='person'?nm(pmgOrgOf(n.id)):'')}</td><td>${esc(n.tax_id||'')}</td><td>${esc(n.phone||'')}</td><td>${esc(n.email||'')}</td><td>${esc(n.note||'')}</td></tr>`).join('')
-    : '<tr><td colspan="8" class="muted">尚無資料</td></tr>'}</tbody>`;
+      <td>${esc(n.tax_id||'')}</td><td>${n.kind==='org' ? `<a href="javascript:void 0" onclick="event.stopPropagation();pmgOpenPeople(${S.pmg.pid},'${n.id}')">👥 ${pc[n.id]||0} 人 ↗</a>` : ''}</td><td>${esc(n.note||'')}</td></tr>`).join('')
+    : '<tr><td colspan="6" class="muted">尚無資料</td></tr>'}</tbody>`;
   $('pmg-et').innerHTML = `<thead><tr><th>起點</th><th>方向</th><th>終點</th><th>關係類型</th><th>說明</th></tr></thead><tbody>${
     edges.length ? edges.slice().sort((a,b)=>pmgRelI(a.type)-pmgRelI(b.type) || nm(a.s).localeCompare(nm(b.s))).map(e=>`<tr class="click" onclick="pmgSelect('e','${e.id}')">
       <td>${esc(nm(e.s))}</td><td style="text-align:center">${dirTxt(e.dir)}</td><td>${esc(nm(e.t))}</td><td><span style="color:${pmgSty(e.type).c}">●</span> ${esc(e.type)}</td><td>${esc(e.label||'')}</td></tr>`).join('')
@@ -4610,7 +4620,7 @@ function pmgBind(){
       // 點兩下（450ms 內點同一個節點／連線）：編輯模式開啟編輯，檢視模式開啟聯絡資料；重繪會換掉元素，所以不用 dblclick 事件
       const k = a.t==='node' || a.node ? 'n' : a.edge ? 'e' : '', id = a.t==='node' ? a.id : a.node || a.edge, t = Date.now();
       const dbl = k && last.k===k && last.id===id && t - last.t < 450; last = dbl ? {} : {k, id, t};
-      if(dbl){ if(k==='n') G.edit ? pmgEditNode(id) : pmgInfo(id); else if(G.edit) pmgEditEdge(id); }
+      if(dbl){ if(k==='n') G.edit ? pmgEditNode(id) : (!G.scope && pmgN(id)?.kind==='org' ? pmgOpenPeople(G.pid, id) : pmgInfo(id)); else if(G.edit) pmgEditEdge(id); }
       else if(k==='n' && a.t==='node'){ G.ms = [id]; G.sel = {k:'n', id}; pmgDraw(); }
       else if(k) pmgSelect(k, id); else if(G.sel || (G.ms||[]).length) pmgSelect(null);
     }
@@ -4652,7 +4662,7 @@ function pmgEditNode(id, kind){
     ? fld('組織名稱', `<input name="name" value="${esc(n.name)}" list="pmg-cos" maxlength="80" autocomplete="off"><datalist id="pmg-cos">${(S.pmCos||[]).map(x=>`<option value="${esc(x.name)}">${esc(x.tax_id||'')}</option>`).join('')}</datalist>`, 1, 1) +
       fld('組織角色', sel('role', S.options.pm_org_role, n.role)) + fld('統一編號（選填）', inp('tax_id', n.tax_id, 'text', 'maxlength="8" inputmode="numeric"')) + pmgAlignFld(n) + fld('備註', `<textarea name="note" rows="2">${esc(n.note||'')}</textarea>`, 1)
     : fld('姓名', `<input name="name" value="${esc(n.name)}" list="pmg-staff" maxlength="80" autocomplete="off"><datalist id="pmg-staff">${(S.staff||[]).filter(p=>p.status!=='left').map(p=>`<option value="${esc(p.name_zh)}">${esc([p.dept,p.title].filter(Boolean).join(' '))}</option>`).join('')}</datalist>`, 0, 1) +
-      fld('所屬組織', `<select name="_org"><option value="">— 不指定 —</option>${orgs.map(o=>`<option value="${o.id}" ${o.id===(id?pmgOrgOf(id):'')?'selected':''}>${esc(o.name)}${o.role?'（'+esc(o.role)+'）':''}</option>`).join('')}</select>`) +
+      (G.scope ? '' : fld('所屬組織', `<select name="_org"><option value="">— 不指定 —</option>${orgs.map(o=>`<option value="${o.id}" ${o.id===(id?pmgOrgOf(id):'')?'selected':''}>${esc(o.name)}${o.role?'（'+esc(o.role)+'）':''}</option>`).join('')}</select>`)) +
       fld('職稱／專案職務', inp('title', n.title, 'text', 'maxlength="60"')) + fld('電話', inp('phone', n.phone, 'tel', 'maxlength="40"')) + fld('Email', inp('email', n.email, 'email', 'maxlength="120"')) +
       pmgAlignFld(n) + fld('備註', `<textarea name="note" rows="2">${esc(n.note||'')}</textarea>`, 1);
   openModal((id?'編輯':'新增') + (n.kind==='org'?'組織':'人員'), body,
@@ -4691,7 +4701,7 @@ function pmgSaveNode(id, kind){
   else {
     ['title','phone','email'].forEach(k=>n[k] = (d[k]||'').trim());
     const rel = pmgRel('隸屬'), cur = pmgOrgOf(n.id);
-    if(cur !== d._org){
+    if(!G.scope && cur !== (d._org||'')){
       G.g.edges = G.g.edges.filter(e=>!(e.type===rel && ((e.s===n.id && e.t===cur) || (e.t===n.id && e.s===cur))));
       if(d._org){ const o = pmgN(d._org); n.x = o.x; n.y = o.y + 80 + 56 * G.g.edges.filter(e=>e.type===rel && (e.t===o.id || e.s===o.id)).length;
         G.g.edges.push({id:pmgId('e'), s:n.id, t:d._org, type:rel, dir:0, label:''}); }
@@ -4702,13 +4712,16 @@ function pmgSaveNode(id, kind){
 function pmgDelNode(id){
   const G = S.pmg, n = pmgN(id); if(!n) return;
   const m = G.g.edges.filter(e=>e.s===id || e.t===id).length;
-  if(!confirm(`刪除「${n.name}」${m?`及其 ${m} 條連線`:''}？（按「儲存」後才會寫入）`)) return;
-  pmgCommit(); G.g.nodes = G.g.nodes.filter(x=>x.id!==id); G.g.edges = G.g.edges.filter(e=>e.s!==id && e.t!==id); G.sel = null; G.ms = []; closeModal(); pmgRefresh();
+  const pp = !G.scope && n.kind==='org' ? (G.people||{})[id] || 0 : 0;
+  if(!confirm(`刪除「${n.name}」${m?`及其 ${m} 條連線`:''}${pp?`，並刪除它的人員組織圖（${pp} 位人員）`:''}？（按「儲存」後才會寫入）`)) return;
+  pmgCommit(); G.g.nodes = G.g.nodes.filter(x=>x.id!==id); G.g.edges = G.g.edges.filter(e=>e.s!==id && e.t!==id);
+  if(G.g.cross) G.g.cross = G.g.cross.filter(e=>e.s!==id && e.t!==id);
+  G.sel = null; G.ms = []; closeModal(); pmgRefresh(); if(S.gx) gxCross();
 }
 function pmgNewEdge(a, b, sp, tp){
   const G = S.pmg, rels = S.options.pm_rel||[];
   if(!rels.length) return toast('請先到「管理後台 → 選單管理 → 關係類型」建立關係類型', 1);
-  const type = a.kind!==b.kind ? pmgRel('隸屬') : a.kind==='org' ? pmgRel('承攬／合約') : (G.lastType && rels.includes(G.lastType) ? G.lastType : pmgRel('協作','平行協作','窗口對接'));
+  const type = G.scope ? (G.lastType && rels.includes(G.lastType) ? G.lastType : pmgRel('指揮督導','隸屬')) : a.kind!==b.kind ? pmgRel('隸屬') : a.kind==='org' ? pmgRel('承攬／合約') : (G.lastType && rels.includes(G.lastType) ? G.lastType : pmgRel('協作','平行協作','窗口對接'));
   const e = {id:pmgId('e'), s:a.id, t:b.id, type, dir:type==='平行協作' ? 1 : 0, label:'', sport:sp||null, tport:tp||null, bend:null};
   pmgCommit(); G.g.edges.push(e); G.sel = {k:'e', id:e.id}; G.ms = []; pmgDraw(); pmgTables(); pmgEditEdge(e.id, true);
 }
@@ -4746,8 +4759,8 @@ function pmgDelEdge(id, fromDlg, silent){
   G.sel = null; if(fromDlg) closeModal(); pmgDraw(); pmgTables();
 }
 function pmgInfo(id){
-  const n = pmgN(id); if(!n) return; const nm = x => (pmgN(x)||{}).name || '';
-  const rels = S.pmg.g.edges.filter(e=>e.s===id || e.t===id).map(e=>`<li><span style="color:${pmgSty(e.type).c}">●</span> ${esc(e.type)}：${esc(nm(e.s))} ${({0:'→',1:'↔',2:'—'})[+e.dir||0]} ${esc(nm(e.t))}${e.label?'（'+esc(e.label)+'）':''}</li>`).join('');
+  const n = pmgN(id); if(!n) return; const nm = x => (pmgN(x)||{}).name || pmgOther(x).label;
+  const rels = S.pmg.g.edges.concat(S.pmg.g.cross||[]).filter(e=>e.s===id || e.t===id).map(e=>`<li><span style="color:${pmgSty(e.type).c}">●</span> ${esc(e.type)}：${esc(nm(e.s))} ${({0:'→',1:'↔',2:'—'})[+e.dir||0]} ${esc(nm(e.t))}${e.label?'（'+esc(e.label)+'）':''}</li>`).join('');
   const row = (k, v) => v ? `<tr><th>${k}</th><td>${v}</td></tr>` : '';
   openModal(n.name, `<table class="kv">${n.kind==='org'
       ? row('類型','組織') + row('組織角色', esc(n.role||'')) + row('統一編號', esc(n.tax_id||''))
@@ -4757,7 +4770,22 @@ function pmgInfo(id){
 }
 
 // ---------- 自動排版：組織依角色分層，人員排在所屬組織下方
+// 人員組織圖：依單向連線（起點＝上層）由上而下排成樹狀，沒有上層的人員為第一層
+function pmgLayoutPeople(){
+  const {nodes, edges} = S.pmg.g, ids = new Set(nodes.map(n=>n.id)), kids = {}, par = {};
+  edges.filter(e=>(+e.dir||0)===0 && ids.has(e.s) && ids.has(e.t)).forEach(e=>{ if(par[e.t] || e.s===e.t) return; par[e.t] = e.s; (kids[e.s] ||= []).push(e.t); });
+  const by = id => nodes.find(n=>n.id===id), seen = new Set(), W = 176, H = 96;
+  const width = id => { if(seen.has(id)) return 0; seen.add(id); const ks = (kids[id]||[]).filter(k=>!seen.has(k)); kids[id] = ks; return Math.max(1, ks.reduce((s,k)=>s+width(k), 0)); };
+  const roots = nodes.filter(n=>!par[n.id] || par[n.id]===n.id).sort((a,b)=>a.name.localeCompare(b.name)).map(n=>n.id);
+  const ws = {}; roots.forEach(r=>{ ws[r] = width(r); });
+  nodes.filter(n=>!seen.has(n.id)).forEach(n=>{ roots.push(n.id); ws[n.id] = width(n.id); });   // 環狀連線時補上未排到的人員
+  const place = (id, x0, depth) => { const n = by(id), w = (kids[id]||[]).reduce((s,k)=>s+cw(k), 0) || 1;
+    n.x = Math.round((x0 + w * W / 2)); n.y = depth * H; let x = x0; (kids[id]||[]).forEach(k=>{ place(k, x, depth+1); x += cw(k) * W; }); };
+  const cw = id => Math.max(1, (kids[id]||[]).reduce((s,k)=>s+cw(k), 0));
+  let x = -roots.reduce((s,r)=>s+cw(r), 0) * W / 2; roots.forEach(r=>{ place(r, x, 0); x += cw(r) * W; });
+}
 function pmgLayout(only){
+  if(S.pmg.scope) return pmgLayoutPeople();
   const {nodes} = S.pmg.g, roles = S.options.pm_org_role||[];
   const rowOf = n => n.role in PMG_ROLE_ROW ? PMG_ROLE_ROW[n.role] : 4 + Math.max(0, roles.indexOf(n.role)) / 100;
   const mem = {}, loose = [];
@@ -4784,7 +4812,7 @@ function pmgLayout(only){
   });
 }
 function pmgAutoLayout(){
-  if(S.pmg.g.nodes.some(n=>n.x||n.y) && !confirm('依組織角色重新排列所有節點？（目前的位置會被取代，按「取消」可放棄修改）')) return;
+  if(S.pmg.g.nodes.some(n=>n.x||n.y) && !confirm(S.pmg.scope ? '依上下層關係（單向連線的起點為上層）重新排列所有人員？（目前的位置會被取代，按「取消」可放棄修改）' : '依組織角色重新排列所有節點？（目前的位置會被取代，按「取消」可放棄修改）')) return;
   pmgCommit(); pmgLayout(); S.pmg.g.edges.forEach(e=>{ e.bend = null; }); pmgDraw(); pmgFit();
 }
 
@@ -4851,27 +4879,97 @@ function pmgOpenEditor(pid){
   const w = window.open(url, 'pmg_edit_' + pid, `width=${Math.min(screen.availWidth - 40, 1680)},height=${Math.min(screen.availHeight - 40, 1020)},left=20,top=20`);
   if(w) w.focus(); else location.hash = 'pmg_edit/' + pid;   // 瀏覽器擋快顯視窗時，在同一頁開啟
 }
+function pmgOpenPeople(pid, org, edit){
+  const h = `pmg_${edit?'edit':'view'}/${pid}/${org}`, url = location.pathname + location.search + '#' + h;
+  const w = window.open(url, 'pmg_' + (edit?'e':'v') + pid + '_' + org, `width=${Math.min(screen.availWidth - 40, edit ? 1680 : 1280)},height=${Math.min(screen.availHeight - 40, edit ? 1020 : 860)},left=40,top=30`);
+  if(w) w.focus(); else { location.hash = h; location.reload(); }
+}
 const PMG_BC = (()=>{ try{ return new BroadcastChannel('pmg'); }catch(_){ return null; } })();
-if(PMG_BC) PMG_BC.onmessage = ev=>{ if(ev.data && ev.data.t==='pmg-saved') pmgReloadTab(ev.data.pid); };
-window.addEventListener('message', ev=>{ if(ev.origin===location.origin && ev.data && ev.data.t==='pmg-saved') pmgReloadTab(ev.data.pid); });
-function pmgReloadTab(pid){ if(S.gx || !S.me) return; if(S.pmCur===pid && S.pmTab==='graph' && page()==='pm_projects'){ S.pmg = null; pmTabGraph(); toast('關係圖已更新'); } }
+if(PMG_BC) PMG_BC.onmessage = ev=>{ if(ev.data && ev.data.t==='pmg-saved') pmgReloadTab(ev.data.pid, ev.data.scope); };
+window.addEventListener('message', ev=>{ if(ev.origin===location.origin && ev.data && ev.data.t==='pmg-saved') pmgReloadTab(ev.data.pid, ev.data.scope); });
+function pmgReloadTab(pid, scope){
+  if(S.gx){ if(!S.pmg || S.pmg.edit || S.gx.pid!==pid) return;            // 唯讀的人員組織圖視窗：同一張圖儲存後重新載入；組織被移除時也會提示
+    if(scope===S.gx.scope || !scope){ gxReload(); } return; }
+  if(!S.me) return; if(S.pmCur===pid && S.pmTab==='graph' && page()==='pm_projects'){ S.pmg = null; pmTabGraph(); toast('關係圖已更新'); } }
 
-async function gxBoot(pid){
-  S.gx = {pid}; document.body.classList.add('gx-mode'); $('app').classList.add('hidden');
-  const box = document.createElement('div'); box.id = 'gx'; box.innerHTML = '<div class="gx-msg">載入關係圖編輯器…</div>'; document.body.appendChild(box);
+// scope＝''：分包組織圖（只在編輯模式開視窗）；scope＝組織節點編號：該組織的人員組織圖（edit＝false 為唯讀檢視）
+async function gxBoot(pid, scope='', edit=true){
+  S.gx = {pid, scope, edit}; document.body.classList.add('gx-mode'); $('app').classList.add('hidden');
+  let box = $('gx'); if(!box){ box = document.createElement('div'); box.id = 'gx'; document.body.appendChild(box); }
+  box.innerHTML = `<div class="gx-msg">載入${scope ? '人員組織圖' : '分包組織圖編輯器'}…</div>`;
   try{
-    const [o, st, meta, p, g] = await Promise.all([api('/api/options'), api('/api/staff'), api('/api/pm/meta'), api('/api/pm/projects/' + pid), api(`/api/pm/projects/${pid}/graph`)]);
+    const [o, st, meta, p, g] = await Promise.all([api('/api/options'), api('/api/staff'), api('/api/pm/meta'), api('/api/pm/projects/' + pid), api(`/api/pm/projects/${pid}/graph?scope=${encodeURIComponent(scope)}`)]);
     S.options = o; S.staff = st; S.pmMeta = meta; S.pmD = p; S.pmCur = pid;
-    if(!g.can_edit){ box.innerHTML = '<div class="gx-msg">只有專案經理（PJM 主責）或有專案編輯權限者可以編輯關係圖。<br><button onclick="window.close()">關閉視窗</button></div>'; return; }
-    S.pmg = {pid, g:{nodes:g.nodes, edges:g.edges}, can:true, edit:true, sel:null, ms:[], view:null, hist:[], fut:[], snap:true};
+    if(edit && !g.can_edit){ box.innerHTML = '<div class="gx-msg">只有專案經理（PJM 主責）或有專案編輯權限者可以編輯關係圖。<br><button onclick="window.close()">關閉視窗</button></div>'; return; }
+    S.pmg = {pid, scope, g:{nodes:g.nodes, edges:g.edges}, org:g.org || null, others:g.others || [], people:g.people || {}, can:g.can_edit, edit, sel:null, ms:[], view:null, hist:[], fut:[], snap:true};
+    if(scope) S.pmg.g.cross = g.cross || [];
     S.pmg.orig = JSON.stringify(S.pmg.g);
     if(g.nodes.length && g.nodes.every(n=>!n.x && !n.y)) pmgLayout();
-    document.title = `${p.project.case_id} 專案關係圖編輯`;
-    window.addEventListener('beforeunload', ev=>{ if(S.pmg && S.pmg.edit && pmgDirty()){ ev.preventDefault(); ev.returnValue = ''; } });   // 未儲存時離開先提醒
-    track('開啟', '專案關係圖編輯器', p.project.case_id);
-    gxRender();
+    const what = scope ? `${g.org.name} 人員組織圖` : '分包組織圖';
+    document.title = `${p.project.case_id} ${what}${edit ? '編輯' : ''}`;
+    if(!S.gx.bu){ S.gx.bu = 1; window.addEventListener('beforeunload', ev=>{ if(S.pmg && S.pmg.edit && pmgDirty()){ ev.preventDefault(); ev.returnValue = ''; } }); }   // 未儲存時離開先提醒
+    track('開啟', edit ? '專案關係圖編輯器' : '專案人員組織圖', p.project.case_id + '｜' + what);
+    edit ? gxRender() : gxRenderView();
   }catch(e){ box.innerHTML = `<div class="gx-msg">${esc(e.message)}<br><button onclick="window.close()">關閉視窗</button></div>`; }
 }
+async function gxReload(){ const v = S.pmg && S.pmg.view; await gxBoot(S.gx.pid, S.gx.scope, S.gx.edit); if(v && S.pmg){ S.pmg.view = v; pmgApplyView(); } }
+function gxToEdit(){ const {pid, scope} = S.gx; location.replace(location.pathname + location.search + `#pmg_edit/${pid}/${scope}`); gxBoot(pid, scope, true); }
+// 人員組織圖唯讀視窗
+function gxRenderView(){
+  const G = S.pmg, P = S.pmD.project, rels = S.options.pm_rel||[];
+  $('gx').innerHTML = `<div class="gx-top"><div class="gx-head gx-vhead"><b>${esc(P.case_id)}　${esc(P.name)}</b><span class="gx-sub">${esc(G.org.name)}${G.org.role?'（'+esc(G.org.role)+'）':''} 人員組織圖</span><span class="sp"></span>
+      <span class="seg sm"><button onclick="pmgZoom(1/1.25)" title="縮小">－</button><button onclick="pmgFit()" title="符合畫面">⤢</button><button onclick="pmgZoom(1.25)" title="放大">＋</button></span>
+      <button onclick="pmgPng()" title="下載人員組織圖圖片（PNG）">⬇ 圖片</button>
+      ${G.can ? `<button class="pri" onclick="gxToEdit()" title="編輯這個組織的人員組織圖">✎ 編輯</button>` : ''}<button onclick="window.close()">關閉</button></div></div>
+    <div class="gx-body"><div class="pmg-wrap" id="pmg-wrap">
+      <svg id="pmg-svg" xmlns="http://www.w3.org/2000/svg" font-family="${PMG_FONT}"><defs id="pmg-defs"></defs>
+        <g id="pmg-vp"><g id="pmg-el"></g><g id="pmg-nl"></g><g id="pmg-ll"></g><line id="pmg-tmp" pointer-events="none" visibility="hidden"/></g></svg>
+      ${G.g.nodes.length ? '' : `<div class="pmg-empty">「${esc(G.org.name)}」尚未建立人員組織圖。${G.can ? '按右上角「✎ 編輯」新增人員。' : ''}</div>`}</div></div>
+    <div class="gx-foot"><div class="pmg-leg">${rels.map(t=>{ const s = pmgSty(t); return `<span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="${s.c}" stroke-width="${s.w}" stroke-dasharray="${s.d}"/></svg>${esc(t)}</span>`; }).join('')}</div>
+      <div class="gx-help">點人員看相關連線，點兩下看聯絡資料；拖曳空白處移動畫面，Ctrl＋滾輪縮放</div></div>
+    <div class="gx-cross" id="gx-cross"></div>`;
+  pmgDraw(); pmgBind(); pmgFit(); gxCross();
+}
+// 對外窗口：本組織人員與其他組織（人員或組織）之間的關係，列在人員組織圖下方
+function pmgOther(id){ const o = (S.pmg.others||[]).find(x=>x.id===id); return o ? {label: o.kind==='org' ? `${o.name}（組織）` : `${o.name}${o.title?'（'+o.title+'）':''}`, org:o.org, o} : {label:'（已移除）', org:'', o:null}; }
+function gxCross(){
+  const G = S.pmg, box = $('gx-cross'); if(!box || !G.scope) return;
+  const cr = G.g.cross || [], nm = id => (G.g.nodes.find(n=>n.id===id)||{}).name;
+  const rows = cr.map((e, i)=>{ const mine = nm(e.s) ? e.s : nm(e.t) ? e.t : G.scope, oth = mine===e.s ? e.t : e.s, o = pmgOther(oth), arrow = (+e.dir||0)===1 ? '↔' : (+e.dir||0)===2 ? '—' : (mine===e.s ? '→' : '←');
+    return `<tr><td>${esc(nm(mine) || G.org.name + '（組織）')}</td><td style="text-align:center">${arrow}</td><td>${esc(o.org)}</td><td>${esc(o.label)}</td><td><span style="color:${pmgSty(e.type).c}">●</span> ${esc(e.type)}</td><td>${esc(e.label||'')}</td>
+      ${G.edit ? `<td class="nw">${e.ro ? '<span class="muted" title="對方以「組織」為對象建立，請到對方組織的人員組織圖修改">對方建立</span>' : `<button class="sm" onclick="gxCrossEdit(${i})">編輯</button> <button class="sm danger" onclick="gxCrossDel(${i})">刪除</button>`}</td>` : ''}</tr>`; }).join('');
+  box.innerHTML = `<div class="gx-crossh"><b>對外窗口</b><em class="cnt">${cr.length}</em><span class="muted">本組織人員與其他組織之間的聯繫（不畫在圖上）</span><span class="sp"></span>
+      ${G.edit ? `<button class="sm" onclick="gxCrossEdit(-1)">＋ 對外窗口</button>` : ''}</div>
+    ${cr.length ? `<div class="tw"><table><thead><tr><th>本組織人員</th><th>方向</th><th>對方組織</th><th>對方</th><th>關係類型</th><th>說明</th>${G.edit?'<th></th>':''}</tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<div class="muted" style="padding:4px 2px">尚無對外窗口。${G.edit ? '按「＋ 對外窗口」建立，例如業主承辦與我方專案經理的聯繫。' : ''}</div>`}`;
+}
+function gxCrossEdit(i){
+  const G = S.pmg, e = i>=0 ? G.g.cross[i] : {s:'', t:'', type:pmgRel('窗口對接','平行協作'), dir:1, label:''};
+  if(!G.g.nodes.length) return toast('請先在人員組織圖新增本組織的人員', 1);
+  const mineIds = new Set(G.g.nodes.map(n=>n.id)), mine = mineIds.has(e.s) ? e.s : mineIds.has(e.t) ? e.t : '', oth = mine && mine===e.s ? e.t : mine ? e.s : '';
+  const groups = {}; (G.others||[]).forEach(o=>{ (groups[o.org] ||= []).push(o); });
+  const otherSel = `<select name="t"><option value="">— 請選擇 —</option>${Object.keys(groups).sort().map(g=>`<optgroup label="${esc(g)}">${groups[g].sort((a,b)=>(a.kind==='org'?-1:0)-(b.kind==='org'?-1:0) || a.name.localeCompare(b.name)).map(o=>`<option value="${o.id}" ${o.id===oth?'selected':''}>${o.kind==='org' ? '【組織】'+esc(o.name) : esc(o.name)+(o.title?'（'+esc(o.title)+'）':'')}</option>`).join('')}</optgroup>`).join('')}</select>`;
+  const dirs = [['0','單向（本組織 → 對方）'],['1','雙向（↔）'],['2','無方向（—）']];
+  openModal(i>=0 ? '編輯對外窗口' : '新增對外窗口',
+    fld(`本組織人員（${esc(G.org.name)}）`, `<select name="s">${G.g.nodes.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(n=>`<option value="${n.id}" ${n.id===mine?'selected':''}>${esc(n.name)}${n.title?'（'+esc(n.title)+'）':''}</option>`).join('')}</select>`, 0, 1) +
+    fld('對方（其他組織的人員或組織）', otherSel, 0, 1) +
+    fld('關係類型', sel('type', S.options.pm_rel, e.type, '— 請選擇 —'), 0, 1) +
+    fld('方向', `<select name="dir">${dirs.map(([v,t])=>`<option value="${v}" ${String(e.dir||0)===v?'selected':''}>${t}</option>`).join('')}</select>`) +
+    fld('說明（選填）', inp('label', e.label, 'text', 'maxlength="60" placeholder="例：主要窗口、技術窗口"'), 1) +
+    ((G.others||[]).some(o=>o.kind==='person') ? '' : '<div class="f full note">其他組織還沒有人員；可先選對方組織，或到該組織的人員組織圖新增人員。</div>'),
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="gxCrossSave(${i})">確定</button>`);
+}
+function gxCrossSave(i){
+  const G = S.pmg, d = formData();
+  if(!d.s || !d.t) return toast('請選擇本組織人員與對方', 1);
+  if(!d.type) return toast('請選擇關係類型', 1);
+  if(G.g.cross.some((x, j)=>j!==i && x.type===d.type && ((x.s===d.s && x.t===d.t) || (x.s===d.t && x.t===d.s)))) return toast('這兩方已有相同類型的對外窗口', 1);
+  pmgCommit();
+  const e = {id: i>=0 ? G.g.cross[i].id : pmgId('x'), s:d.s, t:d.t, type:d.type, dir:+d.dir||0, label:(d.label||'').trim()};
+  if(i>=0) G.g.cross[i] = e; else G.g.cross.push(e);
+  closeModal(); gxCross(); gxSync();
+}
+function gxCrossDel(i){ const G = S.pmg; if(!confirm('刪除這個對外窗口？（按「儲存」後才會寫入）')) return; pmgCommit(); G.g.cross.splice(i, 1); gxCross(); gxSync(); }
 const GXI = p => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const GX_IC = {
   save:'<path d="M3 2h8l2 2v10H3z"/><path d="M5.5 2v3.5h5V2M5 14v-4h6v4"/>', close:'<path d="M4 4l8 8M12 4l-8 8"/>',
@@ -4892,7 +4990,8 @@ const GX_IC = {
   zin:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4M7 5v4"/>', zout:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4"/>',
   fit:'<path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>', snap:'<path d="M2 5h12M2 11h12M5 2v12M11 2v12"/>',
   fill:'<path d="M3 8.5L8 3.5l4.5 4.5L7.5 13z"/><path d="M13 10.5s1.2 1.4 1.2 2.2a1.2 1.2 0 01-2.4 0c0-.8 1.2-2.2 1.2-2.2z"/>', stroke:'<rect x="2.5" y="3.5" width="11" height="9" rx="1.5"/>',
-  tcol:'<path d="M4.5 12L8 3l3.5 9M5.8 8.8h4.4"/>', lcol:'<path d="M2 13L13 3"/>'
+  tcol:'<path d="M4.5 12L8 3l3.5 9M5.8 8.8h4.4"/>', lcol:'<path d="M2 13L13 3"/>',
+  people:'<circle cx="5.5" cy="5" r="2.2"/><path d="M1.5 13c0-2.4 1.8-4 4-4s4 1.6 4 4"/><circle cx="11.5" cy="5.5" r="1.8"/><path d="M10.5 9.2c2.2-.3 4 1.1 4 3.3"/>'
 };
 function gxToolbar(){
   const B = (a, ic, tip) => `<button type="button" class="gx-b" data-a="${a}" data-tip="${tip}">${GXI(GX_IC[ic])}</button>`;
@@ -4903,8 +5002,9 @@ function gxToolbar(){
   const N_ = (id, tip, mn, mx) => `<input type="number" class="gx-n" id="${id}" data-tip="${tip}" min="${mn}" max="${mx}" step="10">`;
   const fs = [9,10,11,11.5,12,13,13.5,14,15,16,18,20,22,24,28,32].map(v=>`<option value="${v}">${v}</option>`).join('');
   return G_('檔案', `<button type="button" class="gx-b gx-save" data-a="save" data-tip="儲存關係圖（Ctrl＋S）">${GXI(GX_IC.save)}<span>儲存</span></button>${B('close','close','關閉編輯視窗（未儲存會先提醒）')}${B('undo','undo','復原上一個動作（Ctrl＋Z）')}${B('redo','redo','取消復原（Ctrl＋Y）')}`)
-    + G_('插入', `${B('org','org','新增組織方框')}${B('person','person','新增人員方框')}${B('seed','seed','由承攬關係帶入：依專案客戶、承攬關係與我方公司建立組織與承攬連線')}${B('layout','layout','自動排版：依組織角色由上而下排列（會重設位置）')}`)
-    + G_('編輯', `${B('edit','edit','編輯選取的方框或連線內容（也可點兩下）')}${B('dup','dup','複製選取的方框（Ctrl＋D）')}${B('del','del','刪除選取的方框或連線（Delete）')}${B('all','all','全選方框（Ctrl＋A）')}`)
+    + G_('插入', S.pmg.scope ? `${B('person','person','新增人員方框')}${B('layout','layout','自動排版：依上下層關係排成樹狀（單向連線的起點為上層，會重設位置）')}`
+        : `${B('org','org','新增組織方框')}${B('seed','seed','由承攬關係帶入：依專案客戶、承攬關係與我方公司建立組織與承攬連線')}${B('layout','layout','自動排版：依組織角色由上而下排列（會重設位置）')}`)
+    + G_('編輯', `${B('edit','edit','編輯選取的方框或連線內容（也可點兩下）')}${B('dup','dup','複製選取的方框（Ctrl＋D）')}${B('del','del','刪除選取的方框或連線（Delete）')}${B('all','all','全選方框（Ctrl＋A）')}${S.pmg.scope ? '' : B('people','people','開啟選取組織的人員組織圖（新視窗）')}`)
     + G_('文字', `${S_('gx-fs1', fs, '第 1 行字級（組織＝角色、人員＝姓名）', 58)}${S_('gx-fs2', fs, '第 2 行字級（組織＝名稱、人員＝職稱）', 58)}${B('bold','bold','第 1 行粗體')}${C_('gx-c1','tcol','第 1 行文字顏色')}${C_('gx-c2','tcol','第 2 行文字顏色')}
       <span class="gx-sep"></span>${B('thl','thl','文字靠左')}${B('thc','thc','文字水平置中')}${B('thr','thr','文字靠右')}${B('tvt','tvt','文字靠上')}${B('tvm','tvm','文字垂直置中')}${B('tvb','tvb','文字靠下')}`)
     + G_('方框', `${C_('gx-fill','fill','方框填滿色彩')}${C_('gx-stroke','stroke','方框框線色彩')}${S_('gx-sw', [0,1,1.3,1.6,2,3,4,6].map(v=>`<option value="${v}">${v?v+' px':'無框線'}</option>`).join(''), '框線粗細', 74)}
@@ -4919,17 +5019,19 @@ function gxToolbar(){
 function gxRender(){
   const P = S.pmD.project, rels = S.options.pm_rel||[];
   $('gx').innerHTML = `<div class="gx-top">
-      <div class="gx-head"><b>${esc(P.case_id)}　${esc(P.name)}</b><span class="gx-sub">專案關係圖編輯</span><span id="gx-dirty" class="gx-dirty"></span><span class="sp"></span><span id="gx-sel" class="gx-selinfo"></span></div>
+      <div class="gx-head"><b>${esc(P.case_id)}　${esc(P.name)}</b><span class="gx-sub">${S.pmg.scope ? esc(S.pmg.org.name) + ' 人員組織圖編輯' : '分包組織圖編輯'}</span><span id="gx-dirty" class="gx-dirty"></span><span class="sp"></span><span id="gx-sel" class="gx-selinfo"></span></div>
       <div class="gx-tb" id="gx-tb">${gxToolbar()}</div></div>
     <div class="gx-body"><div class="pmg-wrap ed" id="pmg-wrap">
       <svg id="pmg-svg" xmlns="http://www.w3.org/2000/svg" font-family="${PMG_FONT}"><defs id="pmg-defs"></defs>
         <g id="pmg-vp"><g id="pmg-el"></g><g id="pmg-nl"></g><g id="pmg-ll"></g><line id="pmg-tmp" pointer-events="none" stroke="#2b6cb0" stroke-width="2" stroke-dasharray="5 4" visibility="hidden"/>
         <rect id="pmg-mq" visibility="hidden" fill="rgba(43,108,176,.08)" stroke="#2b6cb0" stroke-width="1" stroke-dasharray="4 3" pointer-events="none"/></g></svg>
-      <div class="pmg-empty" id="gx-empty">尚未建立關係圖。可按功能列的「由承攬關係帶入」自動建立業主、上包與我方，或新增組織、人員方框。</div></div></div>
+      <div class="pmg-empty" id="gx-empty">${S.pmg.scope ? `尚未建立「${esc(S.pmg.org.name)}」的人員組織圖。按功能列的「新增人員方框」開始，用單向連線（起點為上層）表示上下層。`
+        : '尚未建立分包組織圖。可按功能列的「由承攬關係帶入」自動建立業主、上包與我方，或新增組織方框；選取組織後按「人員組織圖」編輯該組織的人員。'}</div></div></div>
     <div class="gx-foot"><div class="pmg-leg">${rels.map(t=>{ const s = pmgSty(t); return `<span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="${s.c}" stroke-width="${s.w}" stroke-dasharray="${s.d}"/></svg>${esc(t)}</span>`; }).join('')}</div>
       <div class="gx-help">建立連線：點方框的 ○ 為起點，再點另一方框的 ○；多選：按住 Shift 拖曳框選（可從方框上開始）、Shift＋點選加選，或拖曳空白處框選；移動畫面：滾輪或按住空白鍵拖曳；縮放：Ctrl＋滾輪</div></div>
+    ${S.pmg.scope ? '<div class="gx-cross" id="gx-cross"></div>' : ''}
     <div id="gx-tip" class="gx-tip"></div>`;
-  gxTipBind(); gxBindTb(); pmgDraw(); pmgBind(); pmgFit(); gxSync();
+  gxTipBind(); gxBindTb(); pmgDraw(); pmgBind(); pmgFit(); gxSync(); gxCross();
 }
 // 說明文字：滑鼠移到圖示上顯示，移開就消失
 function gxTipBind(){
@@ -4979,7 +5081,10 @@ function gxAct(a){
   ({save:gxSave, close:gxClose, undo:gxUndo, redo:gxRedo,
     org:()=>pmgEditNode(null, 'org'), person:()=>pmgEditNode(null, 'person'), seed:pmgSeed, layout:pmgAutoLayout,
     edit:()=>{ const e = gxEdge(), ns = gxNodes(); if(e) pmgEditEdge(e.id); else if(ns.length) pmgEditNode(ns[0].id); else toast('請先選取方框或連線', 1); },
-    dup:gxDup, del:gxDelete, all:()=>{ G.ms = G.g.nodes.map(n=>n.id); G.sel = G.ms.length ? {k:'n', id:G.ms[0]} : null; pmgDraw(); },
+    dup:gxDup, del:gxDelete,
+    people:()=>{ const o = gxNodes().find(n=>n.kind==='org'); if(!o) return toast('請先選取一個組織方框', 1);
+      if(pmgDirty() || !JSON.parse(G.orig).nodes.some(n=>n.id===o.id)) return toast('請先儲存分包組織圖，再開啟這個組織的人員組織圖', 1);
+      pmgOpenPeople(G.pid, o.id, true); }, all:()=>{ G.ms = G.g.nodes.map(n=>n.id); G.sel = G.ms.length ? {k:'n', id:G.ms[0]} : null; pmgDraw(); },
     bold:()=>{ const ns = gxNeed(1); if(!ns) return; const v = !pmgNS(ns[0]).b1; pmgCommit(); ns.forEach(n=>{ n.style = Object.assign({}, n.style, {b1: v}); }); pmgDraw(); },
     thl:()=>talign('l'), thc:()=>talign('c'), thr:()=>talign('r'), tvt:()=>talign('', 't'), tvm:()=>talign('', 'm'), tvb:()=>talign('', 'b'),
     sameW:()=>same(0), sameH:()=>same(1),
@@ -5012,9 +5117,9 @@ function gxSync(){
   else { if(G.lastType) $('gx-etype').value = G.lastType; }
 }
 function gxUndo(){ const G = S.pmg; if(!(G.hist||[]).length) return toast('沒有可復原的動作');
-  (G.fut ||= []).push(JSON.stringify(G.g)); G.g = JSON.parse(G.hist.pop()); G.sel = null; G.ms = []; pmgDraw(); }
+  (G.fut ||= []).push(JSON.stringify(G.g)); G.g = JSON.parse(G.hist.pop()); G.sel = null; G.ms = []; pmgDraw(); gxCross(); }
 function gxRedo(){ const G = S.pmg; if(!(G.fut||[]).length) return toast('沒有可取消復原的動作');
-  (G.hist ||= []).push(JSON.stringify(G.g)); G.g = JSON.parse(G.fut.pop()); G.sel = null; G.ms = []; pmgDraw(); }
+  (G.hist ||= []).push(JSON.stringify(G.g)); G.g = JSON.parse(G.fut.pop()); G.sel = null; G.ms = []; pmgDraw(); gxCross(); }
 function gxDup(){
   const G = S.pmg, ns = gxNeed(1); if(!ns) return; pmgCommit(); const map = {};
   const out = ns.map(n=>{ const c = JSON.parse(JSON.stringify(n)); c.id = pmgId('n'); c.x += 30; c.y += 30;
@@ -5028,15 +5133,19 @@ function gxDelete(){
   const G = S.pmg, e = gxEdge(); if(e) return pmgDelEdge(e.id);
   const ns = gxNodes(); if(!ns.length) return toast('請先選取方框或連線', 1);
   const ids = new Set(ns.map(n=>n.id)), m = G.g.edges.filter(x=>ids.has(x.s) || ids.has(x.t)).length;
-  if(!confirm(`刪除 ${ns.length===1 ? '「' + ns[0].name + '」' : ns.length + ' 個方框'}${m ? `及相關的 ${m} 條連線` : ''}？（按「儲存」後才會寫入，可按復原）`)) return;
+  const pp = G.scope ? 0 : ns.reduce((s,n)=>s + ((G.people||{})[n.id]||0), 0);
+  if(!confirm(`刪除 ${ns.length===1 ? '「' + ns[0].name + '」' : ns.length + ' 個方框'}${m ? `及相關的 ${m} 條連線` : ''}${pp ? `，並刪除其人員組織圖（共 ${pp} 位人員）` : ''}？（按「儲存」後才會寫入，可按復原）`)) return;
+  if(G.scope && G.g.cross) G.g.cross = G.g.cross.filter(x=>!ids.has(x.s) && !ids.has(x.t));
   pmgCommit(); G.g.nodes = G.g.nodes.filter(n=>!ids.has(n.id)); G.g.edges = G.g.edges.filter(x=>!ids.has(x.s) && !ids.has(x.t)); G.sel = null; G.ms = []; pmgDraw();
 }
 async function gxSave(){
   const G = S.pmg;
   try{
-    const r = await send(`/api/pm/projects/${G.pid}/graph`, 'PUT', G.g);
-    G.g = {nodes:r.nodes, edges:r.edges}; G.orig = JSON.stringify(G.g); pmgDraw(); toast('關係圖已儲存');
-    const msg = {t:'pmg-saved', pid:G.pid};
+    const body = G.scope ? Object.assign({}, G.g, {cross:(G.g.cross||[]).filter(e=>!e.ro)}) : G.g;   // 對方以本組織為對象建立的窗口只讀
+    const r = await send(`/api/pm/projects/${G.pid}/graph?scope=${encodeURIComponent(G.scope||'')}`, 'PUT', body);
+    G.g = {nodes:r.nodes, edges:r.edges}; if(G.scope){ G.g.cross = r.cross || []; G.others = r.others || G.others; } else G.people = r.people || {};
+    G.orig = JSON.stringify(G.g); pmgDraw(); gxCross(); toast(G.scope ? '人員組織圖已儲存' : '分包組織圖已儲存');
+    const msg = {t:'pmg-saved', pid:G.pid, scope:G.scope||''};
     if(PMG_BC) PMG_BC.postMessage(msg); else try{ window.opener && window.opener.postMessage(msg, location.origin); }catch(_){}   // 通知原頁面更新
   }catch(e){ toast(e.message, 1); }
 }
