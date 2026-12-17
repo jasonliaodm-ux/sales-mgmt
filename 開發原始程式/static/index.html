@@ -957,7 +957,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 <section class="page" id="p-admin">
   <div class="bar"><h2>管理後台</h2></div>
   <div class="tabs" id="adm-tabs">
-    <button data-t="users" class="on">帳號管理</button><button data-t="roles">角色管理</button><button data-t="staff">人員管理</button><button data-t="options">選單管理</button><button data-t="prob">成案機率等級</button><button data-t="config">寄信與申請設定</button><button data-t="backup">資料備份</button>
+    <button data-t="users" class="on">帳號管理</button><button data-t="roles">角色管理</button><button data-t="staff">人員管理</button><button data-t="options">選單管理</button><button data-t="prob">成案機率等級</button><button data-t="config">系統設定</button><button data-t="backup">資料備份</button>
   </div>
   <div id="adm-users">
     <div class="bar">
@@ -981,7 +981,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
     </div>
     <div class="tw"><table id="rl-table"></table></div>
     <div class="note">帳號一律透過「角色」取得權限，同一角色的帳號權限相同；修改角色權限會立即套用到該角色的所有帳號。應用領域範圍與有效期限設定在個別帳號。
-      「系統管理者」角色固定擁有全部權限，不能修改或刪除；還有帳號使用的角色不能刪除。管理後台各頁（帳號、角色、人員、選單、成案機率等級、寄信與申請設定）也依角色逐項授權；
+      「系統管理者」角色固定擁有全部權限，不能修改或刪除；還有帳號使用的角色不能刪除。管理後台各頁（帳號、角色、人員、選單、成案機率等級、系統設定）也依角色逐項授權；
       非系統管理者不能指派「系統管理者」角色，也不能建立或指派權限超過自己的角色。</div>
   </div>
   <div id="adm-staff" class="hidden">
@@ -1133,7 +1133,7 @@ const nowStr = () => { const d=new Date(); return new Date(d-d.getTimezoneOffset
 const can = (p,a='view') => !!(S.me && S.me.perms && S.me.perms[p] && S.me.perms[p][a]);
 const isAdmin = () => !!(S.me && S.me.role==='admin');
 // 管理後台各頁籤與對應權限
-const ADM_TABS = [['users','adm_users','帳號管理'], ['roles','adm_roles','角色管理'], ['staff','adm_staff','人員管理'], ['options','adm_options','選單管理'], ['prob','adm_prob','成案機率等級'], ['config','adm_config','寄信與申請設定'], ['backup','__sysadmin','資料備份']];
+const ADM_TABS = [['users','adm_users','帳號管理'], ['roles','adm_roles','角色管理'], ['staff','adm_staff','人員管理'], ['options','adm_options','選單管理'], ['prob','adm_prob','成案機率等級'], ['config','adm_config','系統設定'], ['backup','__sysadmin','資料備份']];
 const admOK = () => ADM_TABS.some(([, p])=>can(p));
 
 // 管理後台會改到既有訂單／案源的設定異動：先試跑取得影響清單，請使用者批次或逐條確認後才正式執行
@@ -6120,7 +6120,7 @@ async function doDelOpt(cat, i){
 const STATUS = {unverified:['待 Email 驗證','gray'], pending:['待授權','warn'], active:['啟用','ok'], disabled:['停用','bad'], rejected:['已駁回','bad']};
 const PAGE_NAME = {dashboard:'簽約達成率看板', revenue:'營收達成率看板', orders:'已簽約訂單', payments:'收款明細', opps:'機會案源', convert:'資料轉換', settings:'目標與設定',
   pm_dash:'專案總覽', pm_projects:'專案', pm_gantt:'專案期程／甘特圖', pm_load:'人員投入', pm_templates:'生命週期範本', logs:'使用紀錄', trash:'回收桶',
-  adm_users:'帳號管理', adm_roles:'角色管理', adm_staff:'人員管理', adm_options:'選單管理', adm_prob:'成案機率等級', adm_config:'寄信與申請設定'};
+  adm_users:'帳號管理', adm_roles:'角色管理', adm_staff:'人員管理', adm_options:'選單管理', adm_prob:'成案機率等級', adm_config:'系統設定'};
 const ACT_NAME = {view:'檢視', create:'新增', edit:'編輯', delete:'刪除', export:'匯出'};
 let admTab = 'users';
 document.querySelectorAll('#adm-tabs button').forEach(b=>b.onclick=()=>{ if(admTab!==b.dataset.t) S.optEdit = false; admTab=b.dataset.t; renderAdmin(); });

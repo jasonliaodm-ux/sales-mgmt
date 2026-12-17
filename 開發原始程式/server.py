@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.84"
+APP_VERSION = "v0.85"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -113,7 +113,7 @@ PAGE_NAMES = {"dashboard": "簽約達成率看板", "revenue": "營收達成率�
               "opps": "機會案源", "settings": "目標與設定", "logs": "使用紀錄", "convert": "資料轉換", "admin": "管理後台",
               "pm_dash": "專案總覽", "pm_projects": "專案", "pm_gantt": "專案期程／甘特圖", "pm_load": "人員投入", "pm_templates": "生命週期範本",
               "trash": "回收桶", "adm_users": "帳號管理", "adm_roles": "角色管理", "adm_staff": "人員管理",
-              "adm_options": "選單管理", "adm_prob": "成案機率等級", "adm_config": "寄信與申請設定"}
+              "adm_options": "選單管理", "adm_prob": "成案機率等級", "adm_config": "系統設定"}
 ACT_NAMES = {"view": "檢視", "create": "新增", "edit": "編輯", "delete": "刪除", "export": "匯出"}
 
 ORDER_FIELDS = ["order_type", "domain", "sub_domain", "open_date", "project_no", "customer", "project_name",
