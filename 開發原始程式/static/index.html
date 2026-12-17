@@ -157,6 +157,7 @@ tr.child td:nth-child(2){padding-left:30px}
 .pmg-wrap.ed .pmg-p{opacity:.35;cursor:crosshair;transition:opacity .1s}.pmg-wrap.ed .pmg-n:hover .pmg-p,.pmg-wrap.linking .pmg-p,.pmg-wrap .pmg-p.on{opacity:1}
 .pmg-wrap .pmg-p:hover{fill:#2b6cb0}.pmg-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.pmg-al select{width:auto;min-width:96px}
 .pmg-lists{margin-top:12px}
+.hist-who{cursor:pointer;user-select:none;white-space:nowrap}.hist-who:hover{color:#1f5fa8}.hist-sw{margin-left:4px;color:#8a92a3;font-weight:400}
 body.gx-mode{overflow:hidden;background:#f3f5f9}
 #gx{position:fixed;inset:0;display:flex;flex-direction:column;background:#f3f5f9}
 .gx-msg{margin:80px auto;max-width:520px;text-align:center;line-height:2;background:#fff;border:1px solid var(--line);border-radius:12px;padding:24px}
@@ -2766,13 +2767,25 @@ async function loadHist(el){
     const r = await api(`/api/history/${el.dataset.kind}/${el.dataset.id}`);
     if(!r.rows.length){ box.innerHTML = '尚無紀錄（v0.57 之前的異動不在此顯示，可到「使用紀錄」查詢）'; return; }
     box.classList.remove('muted');
-    box.innerHTML = `<table><thead><tr><th style="width:130px">時間</th><th style="width:110px">人員</th><th style="width:110px">動作</th><th>內容（修改前 → 修改後）</th></tr></thead><tbody>` +
-      r.rows.map(x=>`<tr><td>${esc(x.at.slice(0,16).replace(/-/g,'/'))}</td><td>${esc(x.user_name||x.user_email)}</td><td>${esc(x.action)}</td><td class="wrap">${
+    box._rows = r.rows; histDraw(box);
+  }catch(e){ box.textContent = e.message; }
+}
+// 人員欄：點表頭切換顯示帳號（Email）或姓名，記在瀏覽器（v0.83）
+const histWho = () => { try{ return localStorage.getItem('histWho') || 'name'; }catch(_){ return 'name'; } };
+function histWhoToggle(){
+  const v = histWho()==='name' ? 'email' : 'name'; try{ localStorage.setItem('histWho', v); }catch(_){}
+  document.querySelectorAll('.hist-body').forEach(b=>{ if(b._rows) histDraw(b); });
+}
+function histDraw(box){
+  const r = {rows: box._rows}, nm = histWho()==='name';
+  {
+    box.innerHTML = `<table><thead><tr><th style="width:130px">時間</th><th style="width:${nm?110:200}px" class="hist-who" onclick="histWhoToggle()" title="點擊切換顯示${nm?'帳號':'姓名'}">人員（${nm?'姓名':'帳號'}）<span class="hist-sw">⇄</span></th><th style="width:110px">動作</th><th>內容（修改前 → 修改後）</th></tr></thead><tbody>` +
+      r.rows.map(x=>`<tr><td>${esc(x.at.slice(0,16).replace(/-/g,'/'))}</td><td title="${esc(nm ? x.user_email : (x.user_name||''))}">${esc(nm ? (x.user_name||x.user_email) : (x.user_email||x.user_name))}</td><td>${esc(x.action)}</td><td class="wrap">${
         x.changes.length ? x.changes.map(ch=>`<div><b>${esc(ch.label)}</b>：${ch.old===''?'':`<span class="old">${esc(ch.old)}</span> → `}${esc(ch.new)}</div>`).join('')
                          : esc([x.target, x.detail].filter(Boolean).join('｜'))}</td></tr>`).join('') + '</tbody></table>' +
       (r.rows.length>=500 ? '<div class="muted">只顯示最近 500 筆</div>' : '') +
       '<div class="muted" style="margin-top:4px">v0.57 之前的異動不在此顯示，可到「使用紀錄」查詢。</div>';
-  }catch(e){ box.textContent = e.message; }
+  }
 }
 function lockForm(ro, viewOnly){ if(!ro) return; $('m-body').querySelectorAll('input,select,textarea').forEach(e=>e.disabled=true);
   $('m-body').insertAdjacentHTML('afterbegin', viewOnly ? '<div class="f full ro" style="background:#f4f7fb;color:#4a5568">檢視模式：要修改請按下方「✎ 進入編輯模式」，或在清單上方按「✎ 編輯模式」。</div>'

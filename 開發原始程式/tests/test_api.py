@@ -1067,6 +1067,15 @@ def run_v079(log):
     check("關係圖：節點須有名稱", bad(nodes=G["nodes"] + [{"id": "n4", "kind": "person", "name": " "}]) == 400)
     h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]
     check("關係圖：更新歷程記錄新增節點與連線", any(c["label"] == "新增連線" and "主標" in c["new"] for x in h for c in x["changes"]), h[:1])
+    check("更新歷程：每筆都有帳號與姓名欄位（v0.83）", h and all("user_email" in x and "user_name" in x for x in h), h[:1])
+    # v0.83：帳號沒有姓名時，以 Email 對應人員管理的中文姓名
+    import importlib.util, sqlite3 as _sq
+    spec = importlib.util.spec_from_file_location("_srv", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server.py"))
+    srv = importlib.util.module_from_spec(spec); spec.loader.exec_module(srv)
+    mc = _sq.connect(":memory:"); mc.row_factory = _sq.Row
+    mc.execute("CREATE TABLE staff(name_zh TEXT, email TEXT)"); mc.execute("INSERT INTO staff VALUES('廖測試','Tester@X.com')")
+    hn = srv.hist_names(mc, [{"user_email": "tester@x.com", "user_name": None}, {"user_email": "a@b.c", "user_name": "帳號姓名"}, {"user_email": "none@x.com", "user_name": ""}])
+    check("更新歷程：帳號無姓名時帶人員管理姓名", [x["user_name"] for x in hn] == ["廖測試", "帳號姓名", ""], hn)
     # v0.80：文字對齊、連接點、轉折位置
     G4 = {"nodes": [dict(G["nodes"][0], talign="cb"), dict(G["nodes"][1], talign="zz"), G["nodes"][2]],
           "edges": [dict(G["edges"][0], sport="b", tport="t", bend=-35.26), dict(G["edges"][1], sport="x", tport="", bend="")]}

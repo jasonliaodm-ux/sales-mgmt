@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.82"
+APP_VERSION = "v0.83"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -3657,6 +3657,20 @@ PM_G_ESTYLE = {"w": (0.5, 10)}
 PM_G_DASH = ("solid", "dash", "dot", "dashdot")
 
 
+def hist_names(c, out):
+    """更新歷程的人員姓名：帳號姓名優先，沒有時以 Email 對應人員管理的中文姓名（v0.83）"""
+    ems = {(x.get("user_email") or "").lower() for x in out if not x.get("user_name") and x.get("user_email")}
+    st = {}
+    if ems:
+        for r in c.execute("SELECT name_zh, email FROM staff WHERE email IS NOT NULL AND email<>''"):
+            e = (r["email"] or "").strip().lower()
+            if e in ems and e not in st:
+                st[e] = r["name_zh"]
+    for x in out:
+        x["user_name"] = x.get("user_name") or st.get((x.get("user_email") or "").lower()) or ""
+    return out
+
+
 def pm_graph_style(v, nums, cols, bools=(), enums=None):
     if isinstance(v, str):
         try:
@@ -6117,7 +6131,7 @@ class Handler(BaseHTTPRequestHandler):
                                     ORDER BY a.id DESC LIMIT 500""", (hid, hid)))
             for x in out:
                 x["changes"] = json.loads(x["changes"]) if x["changes"] else []
-            return self.send_json({"rows": out})
+            return self.send_json({"rows": hist_names(c, out)})
         if res == "history" and method == "GET" and len(parts) > 2 and parts[1] in ("orders", "payments", "opportunities"):
             kind, hid = parts[1], int(parts[2]) if parts[2].isdigit() else 0
             if kind == "orders":
@@ -6140,7 +6154,7 @@ class Handler(BaseHTTPRequestHandler):
                                     FROM audit a LEFT JOIN users u ON u.email=a.user_email WHERE %s ORDER BY a.id DESC LIMIT 500""" % cond, args))
             for x in out:
                 x["changes"] = json.loads(x["changes"]) if x["changes"] else []
-            return self.send_json({"rows": out})
+            return self.send_json({"rows": hist_names(c, out)})
 
         if res == "logs" and method == "GET":
             need("logs")
