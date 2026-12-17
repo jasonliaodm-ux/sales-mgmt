@@ -1075,7 +1075,16 @@ def run_v079(log):
     check("關係圖：文字對齊儲存、不正確的值忽略", nn["n1"]["talign"] == "cb" and nn["n2"]["talign"] is None, nn)
     check("關係圖：連接點與轉折位置儲存、不正確的值忽略", ee["e1"]["sport"] == "b" and ee["e1"]["tport"] == "t" and ee["e1"]["bend"] == -35.3
           and ee["e2"]["sport"] is None and ee["e2"]["bend"] is None, ee)
+    # v0.82：方框與連線外觀（白名單、範圍）
+    G5 = {"nodes": [dict(G["nodes"][0], style={"w": 240, "h": 70, "fill": "#FFEEDD", "fs1": 18, "b1": False, "bad": 1, "sw": 99}), G["nodes"][1], dict(G["nodes"][2], style="x")],
+          "edges": [dict(G["edges"][0], style={"c": "#112233", "w": 3, "d": "dot"}), dict(G["edges"][1], style={"c": "red", "d": "wave"})]}
+    r = call(A, "PUT", "/api/pm/projects/%d/graph" % pid, G5)[1]
+    nn = {n["id"]: n for n in r["nodes"]}; ee = {e["id"]: e for e in r["edges"]}
+    check("關係圖：方框外觀儲存、不正確的值忽略", nn["n1"]["style"] == {"w": 240.0, "h": 70.0, "fill": "#ffeedd", "fs1": 18.0, "b1": False} and nn["n3"]["style"] is None, nn["n1"])
+    check("關係圖：連線外觀儲存、不正確的值忽略", ee["e1"]["style"] == {"c": "#112233", "w": 3.0, "d": "dot"} and ee["e2"]["style"] is None, ee)
+    n0 = len(call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"])
     call(A, "PUT", "/api/pm/projects/%d/graph" % pid, G)
+    check("關係圖：只改外觀不寫入更新歷程", len(call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]) == n0)
     # 選單改名同步
     s, r = call(A, "PUT", "/api/admin/options/pm_rel", {"old": "指揮督導", "value": "指揮監督", "cascade": True})
     check("關係類型：可改名（非固定項目）", s == 200, r)

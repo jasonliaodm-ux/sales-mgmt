@@ -156,7 +156,31 @@ tr.child td:nth-child(2){padding-left:30px}
 .pmg-leg span{display:inline-flex;align-items:center;gap:5px}.pmg-leg i{width:10px;height:10px;border-radius:3px;display:inline-block}.pmg-legsep{width:1px;height:14px;background:var(--line)}
 .pmg-wrap.ed .pmg-p{opacity:.35;cursor:crosshair;transition:opacity .1s}.pmg-wrap.ed .pmg-n:hover .pmg-p,.pmg-wrap.linking .pmg-p,.pmg-wrap .pmg-p.on{opacity:1}
 .pmg-wrap .pmg-p:hover{fill:#2b6cb0}.pmg-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.pmg-al select{width:auto;min-width:96px}
-.pmg-lists{margin-top:12px}.pmg-lists h3 .cnt{font-style:normal;font-weight:400;color:var(--muted);font-size:13px}.pmg-rels{margin:0;padding-left:18px;line-height:1.8}
+.pmg-lists{margin-top:12px}
+body.gx-mode{overflow:hidden;background:#f3f5f9}
+#gx{position:fixed;inset:0;display:flex;flex-direction:column;background:#f3f5f9}
+.gx-msg{margin:80px auto;max-width:520px;text-align:center;line-height:2;background:#fff;border:1px solid var(--line);border-radius:12px;padding:24px}
+.gx-top{background:#fff;border-bottom:1px solid var(--line);box-shadow:0 1px 3px rgba(20,35,61,.06);flex:none}
+.gx-head{display:flex;align-items:center;gap:12px;padding:8px 14px 2px;font-size:14px}.gx-sub{color:var(--muted)}
+.gx-dirty{font-size:12.5px;color:#1d7a46}.gx-dirty.on{color:#c26a12;font-weight:600}.gx-selinfo{font-size:12.5px;color:var(--muted)}
+.gx-tb{display:flex;flex-wrap:wrap;align-items:stretch;padding:4px 8px 6px;gap:2px}
+.gx-g{display:flex;flex-direction:column;align-items:center;padding:0 8px;border-right:1px solid #e4e8ef}.gx-g:last-child{border-right:0}
+.gx-gb{display:flex;align-items:center;gap:2px;flex-wrap:nowrap;min-height:34px}.gx-gl{font-size:11px;color:#8a92a3;margin-top:1px}
+.gx-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:30px;height:30px;padding:0 6px;border:1px solid transparent;border-radius:6px;background:none;color:#2c3445;cursor:pointer;font-size:13px}
+.gx-b:hover{background:#eef2f8;border-color:#d7deea}.gx-b.on{background:#dfe9f7;border-color:#9fbbe3;color:#1f5fa8}.gx-b.dim{opacity:.35}
+.gx-b.gx-save{background:#1f5fa8;color:#fff;padding:0 10px}.gx-b.gx-save:hover{background:#184d8a}.gx-bt{font-size:12.5px}
+.gx-s{height:28px;padding:0 4px;font-size:12.5px;border:1px solid #d7deea;border-radius:6px;background:#fff;margin:0 2px}
+.gx-n{width:58px;height:28px;padding:0 4px;font-size:12.5px;border:1px solid #d7deea;border-radius:6px}.gx-x{color:#8a92a3;font-size:12px}
+.gx-c{position:relative;display:inline-flex;flex-direction:column;align-items:center;justify-content:center;width:30px;height:30px;border-radius:6px;cursor:pointer;color:#2c3445}
+.gx-c:hover{background:#eef2f8}.gx-c i{display:block;width:16px;height:3px;border-radius:2px;margin-top:1px;background:#000;border:1px solid rgba(0,0,0,.15)}
+.gx-c input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;border:0;padding:0}
+.gx-sep{width:1px;height:22px;background:#e4e8ef;margin:0 4px}
+.gx-tb.no-node .gx-g:nth-child(4) .gx-gb,.gx-tb.no-node .gx-g:nth-child(5) .gx-gb{opacity:.55}.gx-tb.no-edge .gx-g:nth-child(6) .gx-gb>:not(#gx-etype){opacity:.55}
+.gx-body{flex:1;min-height:0;padding:10px 12px 0}.gx-body .pmg-wrap{height:100%}.gx-body .pmg-wrap svg{height:100%;max-height:none;min-height:0;cursor:default}
+.gx-body .pmg-wrap.panning svg{cursor:grab}
+.gx-foot{flex:none;display:flex;align-items:center;gap:16px;padding:4px 14px 8px;flex-wrap:wrap}.gx-foot .pmg-leg{margin:0}.gx-help{font-size:12px;color:#8a92a3;margin-left:auto}
+.gx-tip{position:fixed;z-index:9999;max-width:320px;padding:6px 10px;border-radius:6px;background:#1d2433;color:#fff;font-size:12.5px;line-height:1.5;pointer-events:none;opacity:0;transition:opacity .12s;box-shadow:0 4px 12px rgba(0,0,0,.18)}
+.gx-tip.on{opacity:1}.pmg-lists h3 .cnt{font-style:normal;font-weight:400;color:var(--muted);font-size:13px}.pmg-rels{margin:0;padding-left:18px;line-height:1.8}
 main .tw{max-height:none}
 main .tw>table{border-collapse:separate;border-spacing:0}
 .hsb{position:sticky;bottom:0;z-index:8;overflow-x:auto;overflow-y:hidden;display:none;height:14px;background:#eef1f6;border-radius:0 0 8px 8px;scrollbar-width:auto;scrollbar-color:#a9b3c4 #eef1f6}
@@ -1709,6 +1733,7 @@ async function boot(){
   if(S.me.must_change_pw){ $('auth').classList.add('hidden'); $('app').classList.remove('hidden'); $('nav').innerHTML=''; $('me-name').textContent=S.me.name||S.me.email; return forcePwChange(); }
   if(S.me.expires_at){ const days = Math.round((new Date(S.me.expires_at) - new Date(today()))/864e5);
     if(days <= 14) setTimeout(()=>toast(`提醒：您的帳號將於 ${S.me.expires_at} 到期（剩 ${days} 天），如需延長請洽系統管理者`), 800); }
+  if(/^#pmg_edit\/\d+$/.test(location.hash)){ $('auth').classList.add('hidden'); return gxBoot(+location.hash.split('/')[1]); }   // 關係圖編輯器（獨立視窗）
   $('auth').classList.add('hidden'); $('app').classList.remove('hidden');
   $('me-name').textContent = (S.me.name||S.me.email) + (S.me.role_name ? '・' + S.me.role_name : '');
   document.querySelectorAll('[data-perm]').forEach(el=>{ const [p,a]=el.dataset.perm.split('.'); el.classList.toggle('hidden', !can(p,a)); });
@@ -4217,7 +4242,20 @@ const pmgRoleC = r => PMG_ROLE_C[r] || '#5b6475';
 const pmgRel = (...names) => names.find(n=>(S.options.pm_rel||[]).includes(n)) || (S.options.pm_rel||[])[0] || '';
 const pmgId = p => p + Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2,6);
 const pmgN = id => S.pmg.g.nodes.find(n=>n.id===id);
-const pmgSz = n => PMG_SZ[n.kind] || PMG_SZ.org;
+const pmgSz = n => { const d = PMG_SZ[n.kind] || PMG_SZ.org, s = n.style || {}; return [+s.w || d[0], +s.h || d[1]]; };
+const PMG_DASH = {solid:'', dash:'8 5', dot:'2 4', dashdot:'10 4 2 4'};
+// 連線外觀：個別設定（style）優先，否則依關係類型
+const pmgES = e => { const s = pmgSty(e.type), st = e.style || {}; return {c: st.c || s.c, w: +st.w || s.w, d: st.d ? PMG_DASH[st.d] : s.d}; };
+// 方框外觀：個別設定（style）優先，否則依類型與組織角色
+function pmgNS(n){
+  const st = n.style || {}, org = n.kind==='org', c = org ? pmgRoleC(n.role) : '#9aa3b2';
+  return {fill: st.fill || (org && n.role==='我方' ? '#eef8f1' : '#ffffff'), stroke: st.stroke || c, sw: st.sw ?? (org ? 1.6 : 1.3), bar: org ? (st.stroke || c) : '',
+    fs1: +st.fs1 || (org ? 13.5 : 13), fs2: +st.fs2 || (org ? 11.5 : 11), b1: st.b1 ?? true, b2: st.b2 ?? false,
+    c1: st.c1 || (org ? c : '#1d2433'), c2: st.c2 || (org ? '#1d2433' : '#6b7385')};
+}
+const pmgRefresh = () => S.gx ? pmgDraw() : pmgRender();
+// 復原：每次變更前記下整張圖（最多 100 步）
+function pmgCommit(){ const G = S.pmg; if(!G || !G.edit) return; (G.hist ||= []).push(JSON.stringify(G.g)); if(G.hist.length > 100) G.hist.shift(); G.fut = []; }
 const pmgDirty = () => S.pmg && S.pmg.edit && JSON.stringify(S.pmg.g) !== S.pmg.orig;
 const pmgCut = (s, n) => { s = String(s||''); let w = 0, o = ''; for(const ch of s){ w += /[\x00-\xff]/.test(ch) ? 1 : 2; if(w > n){ return o + '…'; } o += ch; } return o; };
 const pmgOrgOf = pid => { const rel = pmgRel('隸屬'); const e = S.pmg.g.edges.find(e=>e.type===rel && (e.s===pid || e.t===pid) && pmgN(e.s===pid?e.t:e.s)?.kind==='org'); return e ? (e.s===pid?e.t:e.s) : ''; };
@@ -4248,15 +4286,14 @@ function pmgRender(){
     <span class="sp"></span>
     <span class="seg sm pmg-zoom"><button onclick="pmgZoom(1/1.25)" title="縮小">－</button><button onclick="pmgFit()" title="符合畫面">⤢</button><button onclick="pmgZoom(1.25)" title="放大">＋</button></span>
     <button onclick="pmgPng()" title="下載關係圖圖片（PNG）">⬇ 圖片</button>
-    ${G.can ? (mob ? '' : ed ? `<button onclick="pmgCancel()">取消</button><button class="pri" onclick="pmgSave()">✓ 儲存</button>` : `<button class="pri" onclick="pmgSetEdit(true)">✎ 編輯關係圖</button>`) : ''}
+    ${G.can && !mob ? `<button class="pri" onclick="pmgOpenEditor(${G.pid})" title="在新視窗開啟關係圖編輯器">✎ 編輯關係圖</button>` : ''}
   </div>
   <div class="muted pmg-tip">${ed ? '拖曳方框調整位置；建立連線：點方框上下左右任一個 ○ 為起點，再點另一個方框的 ○ 為終點（也可直接拖過去）；選取連線後拖曳中段可調整轉折位置；點兩下方框或連線可編輯（文字對齊、連接點）；選取後按 Delete 刪除；Esc 取消；拖曳空白處移動畫面，Ctrl＋滾輪縮放。'
       : '點節點看相關連線，點兩下看聯絡資料；拖曳空白處移動畫面，Ctrl＋滾輪（手機兩指）縮放。' + (G.can && mob ? '編輯請使用電腦。' : '')}</div>
   <div class="pmg-wrap${ed?' ed':''}" id="pmg-wrap">
-    <svg id="pmg-svg" xmlns="http://www.w3.org/2000/svg" font-family="${PMG_FONT}"><defs>${PMG_STY.map((s,i)=>
-      `<marker id="pmg-a${i}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${s.c}"/></marker>`).join('')}</defs>
+    <svg id="pmg-svg" xmlns="http://www.w3.org/2000/svg" font-family="${PMG_FONT}"><defs id="pmg-defs"></defs>
       <g id="pmg-vp"><g id="pmg-el"></g><g id="pmg-nl"></g><g id="pmg-ll"></g><line id="pmg-tmp" pointer-events="none" stroke="#2b6cb0" stroke-width="2" stroke-dasharray="5 4" visibility="hidden"/></g></svg>
-    ${empty ? `<div class="pmg-empty">尚未建立關係圖。${ed ? '可按「由承攬關係帶入」自動建立業主、上包與我方，或按「＋ 組織」「＋ 人員」新增。' : G.can ? (mob ? '' : '按「✎ 編輯關係圖」開始建立。') : ''}</div>` : ''}
+    ${empty ? `<div class="pmg-empty">尚未建立關係圖。${G.can ? (mob ? '' : '按「✎ 編輯關係圖」開啟編輯器建立。') : ''}</div>` : ''}
   </div>
   <div class="pmg-leg">${rels.map(t=>{ const s = pmgSty(t); return `<span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="${s.c}" stroke-width="${s.w}" stroke-dasharray="${s.d}"/></svg>${esc(t)}</span>`; }).join('')}
     <span class="pmg-legsep"></span>${(S.options.pm_org_role||[]).map(r=>`<span><i style="background:${pmgRoleC(r)}"></i>${esc(r)}</span>`).join('')}</div>
@@ -4328,9 +4365,9 @@ function pmgRoute(e){
 }
 function pmgEdgeSvg(e){
   const R = pmgRoute(e); if(!R) return '';
-  const s = pmgSty(e.type), d = 'M' + R.pts.map(p=>p.map(v=>Math.round(v*10)/10).join(',')).join(' L');
-  const sel = S.pmg.sel, on = sel && sel.k==='e' && sel.id===e.id, dim = sel && sel.k==='n' && e.s!==sel.id && e.t!==sel.id;
-  const mk = `url(#pmg-a${pmgRelI(e.type) % PMG_STY.length})`, txt = e.label || '';   // 關係類型以顏色與線型表示（見圖例），連線上只顯示說明文字
+  const s = pmgES(e), d = 'M' + R.pts.map(p=>p.map(v=>Math.round(v*10)/10).join(',')).join(' L');
+  const sel = S.pmg.sel, on = sel && sel.k==='e' && sel.id===e.id, dim = !S.pmg.edit && sel && sel.k==='n' && e.s!==sel.id && e.t!==sel.id;
+  const mk = `url(#pmg-m${s.c.slice(1)})`, txt = e.label || '';   // 關係類型以顏色與線型表示（見圖例），連線上只顯示說明文字
   const [lx, ly] = R.mid;
   return `<g class="pmg-e${on?' on':''}" data-e="${e.id}" opacity="${dim?0.18:1}">
     <path d="${d}" fill="none" stroke="transparent" stroke-width="14"/>
@@ -4344,33 +4381,36 @@ function pmgText(n, w, h, l1, l2){   // l1、l2：[文字, 字級, 粗細, 顏�
   const [ha, va] = pmgTA(n), x0 = n.kind==='org' ? -w/2+16 : -w/2+16, x1 = w/2-14;
   const x = ha==='l' ? x0 : ha==='r' ? x1 : n.kind==='org' ? (x0+x1)/2 : 0, an = ha==='l' ? 'start' : ha==='r' ? 'end' : 'middle';
   const bh = l2 ? l1[1] + l2[1] + 6 : l1[1] + 3, top = va==='t' ? -h/2+7 : va==='b' ? h/2-7-bh : -bh/2;
-  const t = (l, y) => `<text x="${x}" y="${y}" text-anchor="${an}" font-size="${l[1]}" font-weight="${l[2]}" fill="${l[3]}">${l[0]}</text>`;
+  const t = (l, y) => `<text x="${x}" y="${y}" text-anchor="${an}" font-size="${l[1]}" font-weight="${l[2]===true||l[2]>=600?700:400}" fill="${l[3]}">${l[0]}</text>`;
   return l2 ? t(l1, top + l1[1] - 1) + t(l2, top + l1[1] + 5 + l2[1] - 1) : t(l1, top + l1[1]);
 }
 function pmgNodeSvg(n){
-  const [w,h] = pmgSz(n), sel = S.pmg.sel, on = sel && sel.k==='n' && sel.id===n.id;
-  const nb = sel && sel.k==='n' && sel.id!==n.id && !S.pmg.g.edges.some(e=>(e.s===sel.id&&e.t===n.id)||(e.t===sel.id&&e.s===n.id));
-  const lk = S.pmg.link, ports = S.pmg.edit ? ['t','b','l','r'].map(sd=>{ const [px,py] = pmgPort({x:0,y:0,kind:n.kind}, sd), act = lk && lk.id===n.id && lk.side===sd;
+  const G = S.pmg, [w,h] = pmgSz(n), sel = G.sel, s = pmgNS(n), org = n.kind==='org';
+  const on = (sel && sel.k==='n' && sel.id===n.id) || (G.edit && (G.ms||[]).includes(n.id));
+  const nb = !G.edit && sel && sel.k==='n' && sel.id!==n.id && !G.g.edges.some(e=>(e.s===sel.id&&e.t===n.id)||(e.t===sel.id&&e.s===n.id));
+  const lk = G.link, ports = G.edit ? ['t','b','l','r'].map(sd=>{ const [px,py] = pmgPort({...n, x:0, y:0}, sd), act = lk && lk.id===n.id && lk.side===sd;
     return `<circle class="pmg-p${act?' on':''}" data-p="${n.id}:${sd}" cx="${px}" cy="${py}" r="${act?7:5.5}" fill="${act?'#2b6cb0':'#fff'}" stroke="#2b6cb0" stroke-width="2"/>`; }).join('') : '';
-  if(n.kind==='org'){
-    const c = pmgRoleC(n.role), me = n.role==='我方';
-    const role = esc(n.role||'未設定角色') + (n.tax_id ? `<tspan fill="#8a92a3" font-size="10.5" font-weight="400">　${esc(n.tax_id)}</tspan>` : '');
-    return `<g class="pmg-n" data-n="${n.id}" transform="translate(${n.x},${n.y})" opacity="${nb?0.25:1}">
-      <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="8" fill="${me?'#eef8f1':'#fff'}" stroke="${on?'#2b6cb0':c}" stroke-width="${on?3:1.6}"/>
-      <rect x="${-w/2}" y="${-h/2}" width="6" height="${h}" rx="3" fill="${c}"/>
-      ${pmgText(n, w, h, [role, 13.5, 700, c], [esc(pmgCut(n.name, 22)), 11.5, 400, '#1d2433'])}${ports}</g>`;
-  }
+  const fit = (t, fs) => esc(pmgCut(t, Math.max(4, Math.floor((w - (org ? 30 : 26)) / (fs * 0.56)))));   // 依方框寬度與字級截斷
+  const rx = org ? 8 : Math.min(h/2, 24);
+  const l1 = org ? [esc(n.role||'未設定角色') + (n.tax_id ? `<tspan fill="#8a92a3" font-size="${Math.max(8, s.fs1-3)}" font-weight="400">　${esc(n.tax_id)}</tspan>` : ''), s.fs1, s.b1, s.c1]
+                 : [fit(n.name, s.fs1), s.fs1, s.b1, s.c1];
+  const l2 = org ? [fit(n.name, s.fs2), s.fs2, s.b2, s.c2] : (n.title ? [fit(n.title, s.fs2), s.fs2, s.b2, s.c2] : null);
   return `<g class="pmg-n" data-n="${n.id}" transform="translate(${n.x},${n.y})" opacity="${nb?0.25:1}">
-    <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="${h/2}" fill="#fff" stroke="${on?'#2b6cb0':'#9aa3b2'}" stroke-width="${on?3:1.3}"/>
-    ${pmgText(n, w, h, [esc(pmgCut(n.name, 16)), 13, 700, '#1d2433'], n.title ? [esc(pmgCut(n.title, 20)), 11, 400, '#6b7385'] : null)}${ports}</g>`;
+    <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="${rx}" fill="${s.fill}" stroke="${s.sw>0?s.stroke:'none'}" stroke-width="${s.sw}"/>
+    ${s.bar ? `<rect x="${-w/2}" y="${-h/2}" width="6" height="${h}" rx="3" fill="${s.bar}"/>` : ''}
+    ${pmgText(n, w, h, l1, l2)}
+    ${on ? `<rect class="pmg-selbox" x="${-w/2-5}" y="${-h/2-5}" width="${w+10}" height="${h+10}" rx="${rx+4}" fill="none" stroke="#2b6cb0" stroke-width="1.8" stroke-dasharray="5 3" pointer-events="none"/>` : ''}${ports}</g>`;
 }
 function pmgDrawEdges(){
+  const df = $('pmg-defs'), cols = [...new Set(S.pmg.g.edges.map(e=>pmgES(e).c))];   // 箭頭顏色跟著線條
+  if(df) df.innerHTML = cols.map(c=>`<marker id="pmg-m${c.slice(1)}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`).join('');
   const parts = S.pmg.g.edges.map(e=>pmgEdgeSvg(e).split('\u0000'));
   $('pmg-el').innerHTML = parts.map(x=>x[0]).join(''); $('pmg-ll').innerHTML = parts.map(x=>x[1]||'').join('');   // 說明文字畫在節點上層
 }
 function pmgDraw(){ if(!$('pmg-el')) return; pmgDrawEdges(); $('pmg-nl').innerHTML = S.pmg.g.nodes.map(pmgNodeSvg).join('');
-  $('pmg-wrap').classList.toggle('linking', !!S.pmg.link); }
+  $('pmg-wrap').classList.toggle('linking', !!S.pmg.link); if(S.gx) gxSync(); }
 function pmgTables(){
+  if(!$('pmg-nt')) return;
   const {nodes, edges} = S.pmg.g, nm = id => (pmgN(id)||{}).name || '';
   const dirTxt = d => ({0:'→',1:'↔',2:'—'})[+d||0];
   const ns = nodes.slice().sort((a,b)=>(a.kind===b.kind?0:a.kind==='org'?-1:1) || ((PMG_ROLE_ROW[a.role]??9)-(PMG_ROLE_ROW[b.role]??9)) || a.name.localeCompare(b.name));
@@ -4409,7 +4449,7 @@ function pmgFocus(id){
   v.x = svg.clientWidth/2 - n.x*v.k; v.y = svg.clientHeight/2 - n.y*v.k; pmgApplyView(); pmgDraw();
   $('pmg-wrap').scrollIntoView({block:'nearest', behavior:'smooth'});
 }
-function pmgSelect(k, id){ S.pmg.sel = id ? {k, id} : null; pmgDraw(); }
+function pmgSelect(k, id){ S.pmg.sel = id ? {k, id} : null; S.pmg.ms = k==='n' && id ? [id] : []; pmgDraw(); }
 
 // ---------- 操作：拖曳節點、拉連線、平移、縮放、選取
 function pmgBind(){
@@ -4432,7 +4472,16 @@ function pmgBind(){
     else if(G.edit && e && (bh || (G.sel && G.sel.k==='e' && G.sel.id===e.dataset.e))){
       const ed = G.g.edges.find(x=>x.id===e.dataset.e), R = pmgRoute(ed), [wx,wy] = world(ev);
       act = {t:'bend', e:ed, axis:R && R.axis, w0:R && R.axis==='x' ? wx : wy, b0:+ed.bend||0, moved:false, x0:ev.clientX, y0:ev.clientY}; }
-    else if(n && G.edit){ const nd = pmgN(n.dataset.n), [wx,wy] = world(ev); act = {t:'node', n:nd, dx:wx-nd.x, dy:wy-nd.y, moved:false, x0:ev.clientX, y0:ev.clientY}; }
+    else if(n && G.edit){
+      const id = n.dataset.n;
+      if(ev.shiftKey || ev.ctrlKey || ev.metaKey) act = {t:'toggle', id};            // Shift／Ctrl＋點選：加選或取消
+      else {
+        if(!(G.ms||[]).includes(id)){ G.ms = [id]; G.sel = {k:'n', id}; pmgDraw(); }
+        const [wx,wy] = world(ev);
+        act = {t:'node', id, ids:[...G.ms], wx, wy, orig:Object.fromEntries(G.ms.map(i=>{ const q = pmgN(i); return [i, [q.x, q.y]]; })), moved:false, x0:ev.clientX, y0:ev.clientY};
+      }
+    }
+    else if(G.edit && S.gx && !e && !G.space && ev.button===0){ const [wx,wy] = world(ev); act = {t:'box', wx, wy, moved:false, x0:ev.clientX, y0:ev.clientY, add:ev.shiftKey||ev.ctrlKey||ev.metaKey}; }   // 編輯器：拖曳空白處框選
     else act = {t:'pan', x0:ev.clientX, y0:ev.clientY, vx:G.view.x, vy:G.view.y, moved:false, node:n && n.dataset.n, edge:e && e.dataset.e};
     svg.setPointerCapture(ev.pointerId);
   });
@@ -4445,11 +4494,19 @@ function pmgBind(){
       const d = Math.hypot(a[0]-b[0], a[1]-b[1]); pmgZoom(act.k*d/act.d/G.view.k, (a[0]+b[0])/2-r.left, (a[1]+b[1])/2-r.top); return; }
     if(act.t==='pan'){ if(far) act.moved = true; G.view.x = act.vx + ev.clientX - act.x0; G.view.y = act.vy + ev.clientY - act.y0; pmgApplyView(); }
     else if(act.t==='port' && far && !act.moved){ act.moved = true; G.link = {id:act.id, side:act.side}; }
-    else if(act.t==='bend' && act.axis){ if(!act.moved && !far) return; act.moved = true;
+    else if(act.t==='box'){ if(!act.moved && !far) return; act.moved = true;
+      const [wx,wy] = world(ev), b = $('pmg-box'), x = Math.min(wx, act.wx), y = Math.min(wy, act.wy);
+      b.setAttribute('x', x); b.setAttribute('y', y); b.setAttribute('width', Math.abs(wx-act.wx)); b.setAttribute('height', Math.abs(wy-act.wy)); b.setAttribute('visibility', 'visible');
+      act.r = [x, y, x + Math.abs(wx-act.wx), y + Math.abs(wy-act.wy)]; }
+    else if(act.t==='bend' && act.axis){ if(!act.moved && !far) return; if(!act.moved) pmgCommit(); act.moved = true;
       const [wx,wy] = world(ev); act.e.bend = Math.round(act.b0 + (act.axis==='x' ? wx : wy) - act.w0); pmgDrawEdges(); }
     else if(act.t==='node' && G.edit){ if(!act.moved && !far) return;
-      act.moved = true; const [wx,wy] = world(ev); act.n.x = Math.round(wx-act.dx); act.n.y = Math.round(wy-act.dy);
-      const g = $('pmg-nl').querySelector(`[data-n="${act.n.id}"]`); if(g) g.setAttribute('transform', `translate(${act.n.x},${act.n.y})`); pmgDrawEdges(); }
+      if(!act.moved) pmgCommit(); act.moved = true;
+      const [wx,wy] = world(ev), sn = v => G.snap ? Math.round(v/10)*10 : Math.round(v);   // 格線吸附（10）
+      const lead = act.orig[act.id], dx = sn(lead[0] + wx - act.wx) - lead[0], dy = sn(lead[1] + wy - act.wy) - lead[1];
+      act.ids.forEach(i=>{ const q = pmgN(i); if(!q) return; q.x = act.orig[i][0] + dx; q.y = act.orig[i][1] + dy;
+        const g = $('pmg-nl').querySelector(`[data-n="${i}"]`); if(g) g.setAttribute('transform', `translate(${q.x},${q.y})`); });
+      pmgDrawEdges(); }
   });
   const up = ev=>{
     pts.delete(ev.pointerId);
@@ -4462,27 +4519,49 @@ function pmgBind(){
     }
     if(a.t==='linkn') return finish({id:a.id, side:''});
     if(a.t==='bend'){ if(a.moved){ pmgDraw(); return; } a.t = 'pan'; a.edge = a.e.id; }
-    if(a.t==='node' && a.moved) return pmgTables();
+    if(a.t==='node' && a.moved){ pmgTables(); if(S.gx) gxSync(); return; }
+    if(a.t==='toggle'){ const ms = G.ms || [], i = ms.indexOf(a.id); if(i>=0) ms.splice(i, 1); else ms.push(a.id);
+      G.ms = ms; G.sel = ms.length ? {k:'n', id:ms[ms.length-1]} : null; pmgDraw(); return; }
+    if(a.t==='box'){ $('pmg-box').setAttribute('visibility', 'hidden');
+      if(!a.moved){ if(G.link){ G.link = null; tmp(false); } G.ms = []; G.sel = null; pmgDraw(); return; }
+      const [x0,y0,x1,y1] = a.r, hit = G.g.nodes.filter(n=>{ const b = pmgBox(n); return b.x < x1 && b.x+b.w > x0 && b.y < y1 && b.y+b.h > y0; }).map(n=>n.id);
+      G.ms = a.add ? [...new Set([...(G.ms||[]), ...hit])] : hit; G.sel = G.ms.length ? {k:'n', id:G.ms[0]} : null; pmgDraw(); return; }
     if(a.t==='node' || (a.t==='pan' && !a.moved)){
-      if(G.link && !a.node && !a.n){ G.link = null; tmp(false); pmgDraw(); return; }   // 連線中點空白處＝取消
+      if(G.link && !a.node && a.t!=='node'){ G.link = null; tmp(false); pmgDraw(); return; }   // 連線中點空白處＝取消
       // 點兩下（450ms 內點同一個節點／連線）：編輯模式開啟編輯，檢視模式開啟聯絡資料；重繪會換掉元素，所以不用 dblclick 事件
-      const k = a.n ? 'n' : a.node ? 'n' : a.edge ? 'e' : '', id = a.n ? a.n.id : a.node || a.edge, t = Date.now();
+      const k = a.t==='node' || a.node ? 'n' : a.edge ? 'e' : '', id = a.t==='node' ? a.id : a.node || a.edge, t = Date.now();
       const dbl = k && last.k===k && last.id===id && t - last.t < 450; last = dbl ? {} : {k, id, t};
       if(dbl){ if(k==='n') G.edit ? pmgEditNode(id) : pmgInfo(id); else if(G.edit) pmgEditEdge(id); }
-      else if(k) pmgSelect(k, id); else if(G.sel) pmgSelect(null);
+      else if(k==='n' && a.t==='node'){ G.ms = [id]; G.sel = {k:'n', id}; pmgDraw(); }
+      else if(k) pmgSelect(k, id); else if(G.sel || (G.ms||[]).length) pmgSelect(null);
     }
   };
   svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
-  svg.addEventListener('wheel', ev=>{ if(!ev.ctrlKey && !ev.metaKey) return; ev.preventDefault();
+  svg.addEventListener('wheel', ev=>{
+    if(S.gx && !ev.ctrlKey && !ev.metaKey){ ev.preventDefault(); G.view.x -= ev.shiftKey ? ev.deltaY : ev.deltaX; G.view.y -= ev.shiftKey ? 0 : ev.deltaY; pmgApplyView(); return; }   // 編輯器：滾輪平移
+    if(!ev.ctrlKey && !ev.metaKey) return; ev.preventDefault();
     const r = svg.getBoundingClientRect(); pmgZoom(ev.deltaY < 0 ? 1.12 : 1/1.12, ev.clientX-r.left, ev.clientY-r.top); }, {passive:false});
 }
 document.addEventListener('keydown', ev=>{
   const G = S.pmg; if(!G || !G.edit || !$('pmg-svg') || document.querySelector('#mask.on')) return;
+  const mod = ev.ctrlKey || ev.metaKey, k = ev.key.toLowerCase();
+  if(S.gx && mod && k==='s'){ ev.preventDefault(); return gxSave(); }
   if(/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||'')) return;
-  if(ev.key==='Escape'){ if(G.link){ G.link = null; $('pmg-tmp').setAttribute('visibility','hidden'); pmgDraw(); } else if(G.sel) pmgSelect(null); return; }
-  if(!G.sel) return;
-  if(ev.key==='Delete' || ev.key==='Backspace'){ ev.preventDefault(); G.sel.k==='n' ? pmgDelNode(G.sel.id) : pmgDelEdge(G.sel.id); }
+  if(S.gx && mod){
+    if(k==='z' && !ev.shiftKey){ ev.preventDefault(); return gxUndo(); }
+    if(k==='y' || (k==='z' && ev.shiftKey)){ ev.preventDefault(); return gxRedo(); }
+    if(k==='d'){ ev.preventDefault(); return gxDup(); }
+    if(k==='a'){ ev.preventDefault(); G.ms = G.g.nodes.map(n=>n.id); G.sel = G.ms.length ? {k:'n', id:G.ms[0]} : null; return pmgDraw(); }
+  }
+  if(S.gx && ev.key===' '){ G.space = true; $('pmg-wrap').classList.add('panning'); return; }
+  if(ev.key==='Escape'){ if(G.link){ G.link = null; $('pmg-tmp').setAttribute('visibility','hidden'); pmgDraw(); } else if(G.sel || (G.ms||[]).length) pmgSelect(null); return; }
+  if(S.gx && /^Arrow/.test(ev.key) && gxNodes().length){   // 方向鍵微調位置（Shift＝10）
+    ev.preventDefault(); const d = ev.shiftKey ? 10 : 1, dx = ev.key==='ArrowLeft' ? -d : ev.key==='ArrowRight' ? d : 0, dy = ev.key==='ArrowUp' ? -d : ev.key==='ArrowDown' ? d : 0;
+    pmgCommit(); gxNodes().forEach(n=>{ n.x += dx; n.y += dy; }); return pmgDraw(); }
+  if(ev.key==='Delete' || ev.key==='Backspace'){ if(S.gx){ ev.preventDefault(); return gxDelete(); }
+    if(!G.sel) return; ev.preventDefault(); G.sel.k==='n' ? pmgDelNode(G.sel.id) : pmgDelEdge(G.sel.id); }
 });
+document.addEventListener('keyup', ev=>{ if(ev.key===' ' && S.pmg && S.pmg.space){ S.pmg.space = false; $('pmg-wrap')?.classList.remove('panning'); } });
 // ---------- 節點、連線編輯
 function pmgEditNode(id, kind){
   const G = S.pmg, n = id ? pmgN(id) : {kind, name:'', role:kind==='org'?'':undefined};
@@ -4520,6 +4599,7 @@ function pmgSaveNode(id, kind){
     const dup = G.g.nodes.find(x=>x.kind==='org' && x.id!==id && (k(x.name)===k(name) || (tax && x.tax_id===tax)));
     if(dup) return toast(`已有組織「${dup.name}」（名稱或統一編號相同）`, 1);
   } else if(d.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email.trim())) return toast('Email 格式不正確', 1);
+  pmgCommit();
   let n = id ? pmgN(id) : null;
   if(!n){ const v = G.view, svg = $('pmg-svg'), c = v && svg ? [(svg.clientWidth/2-v.x)/v.k, (svg.clientHeight/2-v.y)/v.k] : [0,0];
     n = {id:pmgId('n'), kind, x:Math.round(c[0] + (Math.random()-.5)*60), y:Math.round(c[1] + (Math.random()-.5)*40)}; G.g.nodes.push(n); }
@@ -4536,23 +4616,23 @@ function pmgSaveNode(id, kind){
         G.g.edges.push({id:pmgId('e'), s:n.id, t:d._org, type:rel, dir:0, label:''}); }
     }
   }
-  closeModal(); S.pmg.sel = {k:'n', id:n.id}; pmgRender();
+  closeModal(); S.pmg.sel = {k:'n', id:n.id}; S.pmg.ms = [n.id]; pmgRefresh();
 }
 function pmgDelNode(id){
   const G = S.pmg, n = pmgN(id); if(!n) return;
   const m = G.g.edges.filter(e=>e.s===id || e.t===id).length;
-  if(!confirm(`刪除「${n.name}」${m?`及其 ${m} 條連線`:''}？（按「✓ 儲存」後才會寫入）`)) return;
-  G.g.nodes = G.g.nodes.filter(x=>x.id!==id); G.g.edges = G.g.edges.filter(e=>e.s!==id && e.t!==id); G.sel = null; closeModal(); pmgRender();
+  if(!confirm(`刪除「${n.name}」${m?`及其 ${m} 條連線`:''}？（按「儲存」後才會寫入）`)) return;
+  pmgCommit(); G.g.nodes = G.g.nodes.filter(x=>x.id!==id); G.g.edges = G.g.edges.filter(e=>e.s!==id && e.t!==id); G.sel = null; G.ms = []; closeModal(); pmgRefresh();
 }
 function pmgNewEdge(a, b, sp, tp){
   const G = S.pmg, rels = S.options.pm_rel||[];
   if(!rels.length) return toast('請先到「管理後台 → 選單管理 → 關係類型」建立關係類型', 1);
   const type = a.kind!==b.kind ? pmgRel('隸屬') : a.kind==='org' ? pmgRel('承攬／合約') : (G.lastType && rels.includes(G.lastType) ? G.lastType : pmgRel('協作','平行協作','窗口對接'));
   const e = {id:pmgId('e'), s:a.id, t:b.id, type, dir:type==='平行協作' ? 1 : 0, label:'', sport:sp||null, tport:tp||null, bend:null};
-  G.g.edges.push(e); G.sel = {k:'e', id:e.id}; pmgDraw(); pmgTables(); pmgEditEdge(e.id, true);
+  pmgCommit(); G.g.edges.push(e); G.sel = {k:'e', id:e.id}; G.ms = []; pmgDraw(); pmgTables(); pmgEditEdge(e.id, true);
 }
 function pmgEditEdge(id, fresh){
-  const G = S.pmg, e = G.g.edges.find(x=>x.id===id); if(!e) return;
+  const G = S.pmg, e = G.g.edges.find(x=>x.id===id); if(!e) return; G.fresh = !!fresh;
   const ns = G.g.nodes.slice().sort((a,b)=>a.kind===b.kind ? a.name.localeCompare(b.name) : a.kind==='org'?-1:1);
   const nsel = (nm, v) => `<select name="${nm}">${ns.map(n=>`<option value="${n.id}" ${n.id===v?'selected':''}>${esc(n.name)}${n.kind==='org'&&n.role?'（'+esc(n.role)+'）':''}</option>`).join('')}</select>`;
   openModal(fresh ? '新增連線' : '編輯連線',
@@ -4573,13 +4653,16 @@ function pmgSaveEdge(id){
   if(d.s===d.t) return toast('起點與終點不能相同', 1);
   const dir = +d.dir||0, key = (s,t,dr) => dr===0 ? s+'>'+t : [s,t].sort().join('~');
   if(G.g.edges.some(x=>x.id!==id && x.type===d.type && key(x.s,x.t,+x.dir||0)===key(d.s,d.t,dir))) return toast('這兩個節點之間已有相同類型的連線', 1);
+  if(!G.fresh) pmgCommit(); G.fresh = false;
   Object.assign(e, {s:d.s, t:d.t, type:d.type, dir, label:(d.label||'').trim(), sport:d.sport||null, tport:d.tport||null}); G.lastType = d.type;
   if($('m-body').querySelector('[name=_rb]')?.checked) e.bend = null;
   closeModal(); pmgDraw(); pmgTables();
 }
 function pmgDelEdge(id, fromDlg, silent){
-  const G = S.pmg; if(!silent && !confirm('刪除這條連線？（按「✓ 儲存」後才會寫入）')) return;
-  G.g.edges = G.g.edges.filter(x=>x.id!==id); G.sel = null; if(fromDlg) closeModal(); pmgDraw(); pmgTables();
+  const G = S.pmg; G.fresh = false;
+  if(silent){ if(G.hist && G.hist.length) G.g = JSON.parse(G.hist.pop()); else G.g.edges = G.g.edges.filter(x=>x.id!==id); }   // 取消新連線：回到建立前
+  else { if(!confirm('刪除這條連線？（按「儲存」後才會寫入）')) return; pmgCommit(); G.g.edges = G.g.edges.filter(x=>x.id!==id); }
+  G.sel = null; if(fromDlg) closeModal(); pmgDraw(); pmgTables();
 }
 function pmgInfo(id){
   const n = pmgN(id); if(!n) return; const nm = x => (pmgN(x)||{}).name || '';
@@ -4621,7 +4704,7 @@ function pmgLayout(only){
 }
 function pmgAutoLayout(){
   if(S.pmg.g.nodes.some(n=>n.x||n.y) && !confirm('依組織角色重新排列所有節點？（目前的位置會被取代，按「取消」可放棄修改）')) return;
-  pmgLayout(); S.pmg.g.edges.forEach(e=>{ e.bend = null; }); pmgDraw(); pmgFit();
+  pmgCommit(); pmgLayout(); S.pmg.g.edges.forEach(e=>{ e.bend = null; }); pmgDraw(); pmgFit();
 }
 
 // ---------- 由承攬關係帶入：業主（專案客戶）、我方、共同投標成員或分包路徑，並建立承攬／合約連線
@@ -4640,6 +4723,7 @@ function pmgSeed(){
     if(G.g.edges.some(e=>e.type===type && ((e.s===a.id && e.t===b.id) || (e.s===b.id && e.t===a.id)))) return;
     G.g.edges.push({id:pmgId('e'), s:a.id, t:b.id, type, dir, label}); nE++;
   };
+  pmgCommit();
   const C = pmgRel('承攬／合約'), PAR = pmgRel('平行協作', '承攬／合約');
   const owner = p.customer ? add(p.customer, '業主機關') : null, me = add(my.name, '我方', my.tax_id);
   const ps = p.parties || [], jv = ps.filter(x=>x.kind==='jv'), sub = ps.filter(x=>x.kind==='sub').sort((a,b)=>a.seq-b.seq);
@@ -4653,10 +4737,10 @@ function pmgSeed(){
     sub.forEach((x, i)=>{ const n = add(x.name, '上包', x.tax_id); link(prev, n, C, 0, x.is_prime ? '主標商' : ''); prev = n; });
     link(prev, me, C, 0, '直接上包');
   } else link(owner, me, C, 0, p.crole==='主標商' ? '主標商' : '');
-  if(!nN && !nE) return toast('沒有可帶入的新資料（組織與承攬連線都已存在）');
+  if(!nN && !nE){ G.hist?.pop(); return toast('沒有可帶入的新資料（組織與承攬連線都已存在）'); }
   if(!had || G.g.nodes.every(n=>!n.x && !n.y)) pmgLayout();
   else { const b = pmgBBox(); let x = b.x; G.g.nodes.filter(n=>!n.x && !n.y).forEach(n=>{ n.x = Math.round(x + 92); n.y = Math.round(b.y + b.h + 90); x += 200; }); }
-  pmgRender(); pmgFit(); toast(`已帶入組織 ${nN} 個、連線 ${nE} 條；確認後請按「✓ 儲存」`);
+  pmgRefresh(); pmgFit(); toast(`已帶入組織 ${nN} 個、連線 ${nE} 條；確認後請按「儲存」`);
 }
 
 // ---------- 匯出圖片（PNG）
@@ -4666,7 +4750,7 @@ function pmgPng(){
   const sel = G.sel; G.sel = null; const ed = G.edit; G.edit = false; pmgDraw();
   const cl = svg.cloneNode(true); G.sel = sel; G.edit = ed; pmgDraw();
   cl.querySelector('#pmg-vp').setAttribute('transform', `translate(${pad - b.x},${pad + 28 - b.y})`);
-  cl.querySelector('#pmg-tmp')?.remove();
+  cl.querySelector('#pmg-tmp')?.remove(); cl.querySelector('#pmg-box')?.remove();
   cl.setAttribute('width', W*sc); cl.setAttribute('height', H*sc); cl.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const t = document.createElementNS('http://www.w3.org/2000/svg', 'text'); t.setAttribute('x', pad); t.setAttribute('y', 22); t.setAttribute('font-size', 15); t.setAttribute('font-weight', 700); t.setAttribute('fill', '#1d2433');
   t.textContent = `${S.pmD.project.case_id}　${S.pmD.project.name}　專案關係圖（${today()}）`; cl.insertBefore(t, cl.querySelector('#pmg-vp'));
@@ -4676,6 +4760,209 @@ function pmgPng(){
     cv.toBlob(bl=>{ saveBlob(bl, `${S.pmD.project.case_id}_專案關係圖_${today().replace(/-/g,'')}.png`); toast('已下載關係圖圖片'); track('匯出', '專案關係圖', S.pmD.project.case_id); }, 'image/png'); };
   img.onerror = () => { URL.revokeObjectURL(url); toast('圖片產生失敗', 1); };
   img.src = url;
+}
+
+// ======================================================= 關係圖編輯器（v0.82）：獨立視窗＋功能列
+// 專案明細「✎ 編輯關係圖」以新視窗開啟 #pmg_edit/<專案id>；只載入選單、人員、專案與關係圖，不載入其他頁面資料。
+// 功能列每個圖示都有說明文字（滑鼠移上顯示、移開消失）；外觀設定存在節點／連線的 style（伺服器白名單驗證）。
+function pmgOpenEditor(pid){
+  const url = location.pathname + location.search + '#pmg_edit/' + pid;
+  const w = window.open(url, 'pmg_edit_' + pid, `width=${Math.min(screen.availWidth - 40, 1680)},height=${Math.min(screen.availHeight - 40, 1020)},left=20,top=20`);
+  if(w) w.focus(); else location.hash = 'pmg_edit/' + pid;   // 瀏覽器擋快顯視窗時，在同一頁開啟
+}
+const PMG_BC = (()=>{ try{ return new BroadcastChannel('pmg'); }catch(_){ return null; } })();
+if(PMG_BC) PMG_BC.onmessage = ev=>{ if(ev.data && ev.data.t==='pmg-saved') pmgReloadTab(ev.data.pid); };
+window.addEventListener('message', ev=>{ if(ev.origin===location.origin && ev.data && ev.data.t==='pmg-saved') pmgReloadTab(ev.data.pid); });
+function pmgReloadTab(pid){ if(S.gx || !S.me) return; if(S.pmCur===pid && S.pmTab==='graph' && page()==='pm_projects'){ S.pmg = null; pmTabGraph(); toast('關係圖已更新'); } }
+
+async function gxBoot(pid){
+  S.gx = {pid}; document.body.classList.add('gx-mode'); $('app').classList.add('hidden');
+  const box = document.createElement('div'); box.id = 'gx'; box.innerHTML = '<div class="gx-msg">載入關係圖編輯器…</div>'; document.body.appendChild(box);
+  try{
+    const [o, st, meta, p, g] = await Promise.all([api('/api/options'), api('/api/staff'), api('/api/pm/meta'), api('/api/pm/projects/' + pid), api(`/api/pm/projects/${pid}/graph`)]);
+    S.options = o; S.staff = st; S.pmMeta = meta; S.pmD = p; S.pmCur = pid;
+    if(!g.can_edit){ box.innerHTML = '<div class="gx-msg">只有專案經理（PJM 主責）或有專案編輯權限者可以編輯關係圖。<br><button onclick="window.close()">關閉視窗</button></div>'; return; }
+    S.pmg = {pid, g:{nodes:g.nodes, edges:g.edges}, can:true, edit:true, sel:null, ms:[], view:null, hist:[], fut:[], snap:true};
+    S.pmg.orig = JSON.stringify(S.pmg.g);
+    if(g.nodes.length && g.nodes.every(n=>!n.x && !n.y)) pmgLayout();
+    document.title = `${p.project.case_id} 專案關係圖編輯`;
+    window.addEventListener('beforeunload', ev=>{ if(S.pmg && S.pmg.edit && pmgDirty()){ ev.preventDefault(); ev.returnValue = ''; } });   // 未儲存時離開先提醒
+    track('開啟', '專案關係圖編輯器', p.project.case_id);
+    gxRender();
+  }catch(e){ box.innerHTML = `<div class="gx-msg">${esc(e.message)}<br><button onclick="window.close()">關閉視窗</button></div>`; }
+}
+const GXI = p => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const GX_IC = {
+  save:'<path d="M3 2h8l2 2v10H3z"/><path d="M5.5 2v3.5h5V2M5 14v-4h6v4"/>', close:'<path d="M4 4l8 8M12 4l-8 8"/>',
+  undo:'<path d="M5.5 3L2.5 6l3 3"/><path d="M2.5 6H10a3.5 3.5 0 010 7H6.5"/>', redo:'<path d="M10.5 3l3 3-3 3"/><path d="M13.5 6H6a3.5 3.5 0 000 7h3.5"/>',
+  org:'<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 4v8"/>', person:'<rect x="1.5" y="5" width="13" height="6" rx="3"/>',
+  seed:'<path d="M8 2v8M5 7l3 3 3-3M3 13.5h10"/>', layout:'<rect x="6" y="1.5" width="4" height="3"/><rect x="1.5" y="11.5" width="4" height="3"/><rect x="10.5" y="11.5" width="4" height="3"/><path d="M8 4.5V8M3.5 11.5V8h9v3.5"/>',
+  edit:'<path d="M10.5 2.5l3 3L6 13H3v-3z"/>', dup:'<rect x="5" y="5" width="9" height="9" rx="1"/><path d="M3 11V3a1 1 0 011-1h7"/>',
+  del:'<path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.7 9.5h5.6l.7-9.5"/>', all:'<rect x="2" y="2" width="12" height="12" rx="1" stroke-dasharray="2 2"/><path d="M5 8l2 2 4-4"/>',
+  bold:'<text x="8" y="12.5" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor" stroke="none" font-family="Arial">B</text>',
+  thl:'<path d="M2 3h12M2 6.5h8M2 10h12M2 13.5h8"/>', thc:'<path d="M2 3h12M4 6.5h8M2 10h12M4 13.5h8"/>', thr:'<path d="M2 3h12M6 6.5h8M2 10h12M6 13.5h8"/>',
+  tvt:'<path d="M2 2h12"/><path d="M5 5h6M5 8h6"/>', tvm:'<path d="M2 2h12M2 14h12"/><path d="M5 6.5h6M5 9.5h6"/>', tvb:'<path d="M2 14h12"/><path d="M5 8h6M5 11h6"/>',
+  sameW:'<path d="M2 5.5h12M2 10.5h12"/><path d="M2 3.5v4M14 3.5v4M2 8.5v4M14 8.5v4"/>', sameH:'<path d="M5.5 2v12M10.5 2v12"/><path d="M3.5 2h4M3.5 14h4M8.5 2h4M8.5 14h4"/>',
+  reset:'<path d="M3 8a5 5 0 105-5H5.5"/><path d="M7 1L5 3l2 2"/>', bend:'<path d="M2 12.5h5V3.5h7"/><path d="M5 9l2 2 2-2" />',
+  al:'<path d="M2 1.5v13"/><rect x="4" y="3.5" width="9" height="3"/><rect x="4" y="9.5" width="6" height="3"/>', ac:'<path d="M8 1.5v13"/><rect x="3" y="3.5" width="10" height="3"/><rect x="5" y="9.5" width="6" height="3"/>',
+  ar:'<path d="M14 1.5v13"/><rect x="3" y="3.5" width="9" height="3"/><rect x="6" y="9.5" width="6" height="3"/>', at:'<path d="M1.5 2h13"/><rect x="3.5" y="4" width="3" height="9"/><rect x="9.5" y="4" width="3" height="6"/>',
+  am:'<path d="M1.5 8h13"/><rect x="3.5" y="3" width="3" height="10"/><rect x="9.5" y="5" width="3" height="6"/>', ab:'<path d="M1.5 14h13"/><rect x="3.5" y="3" width="3" height="9"/><rect x="9.5" y="6" width="3" height="6"/>',
+  dh:'<path d="M1.5 2v12M14.5 2v12"/><rect x="6.5" y="4" width="3" height="8"/>', dv:'<path d="M2 1.5h12M2 14.5h12"/><rect x="4" y="6.5" width="8" height="3"/>',
+  zin:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4M7 5v4"/>', zout:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4"/>',
+  fit:'<path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>', snap:'<path d="M2 5h12M2 11h12M5 2v12M11 2v12"/>',
+  fill:'<path d="M3 8.5L8 3.5l4.5 4.5L7.5 13z"/><path d="M13 10.5s1.2 1.4 1.2 2.2a1.2 1.2 0 01-2.4 0c0-.8 1.2-2.2 1.2-2.2z"/>', stroke:'<rect x="2.5" y="3.5" width="11" height="9" rx="1.5"/>',
+  tcol:'<path d="M4.5 12L8 3l3.5 9M5.8 8.8h4.4"/>', lcol:'<path d="M2 13L13 3"/>'
+};
+function gxToolbar(){
+  const B = (a, ic, tip) => `<button type="button" class="gx-b" data-a="${a}" data-tip="${tip}">${GXI(GX_IC[ic])}</button>`;
+  const T = (a, txt, tip) => `<button type="button" class="gx-b gx-bt" data-a="${a}" data-tip="${tip}">${txt}</button>`;
+  const G_ = (lab, inner) => `<div class="gx-g"><div class="gx-gb">${inner}</div><div class="gx-gl">${lab}</div></div>`;
+  const S_ = (id, opts, tip, w) => `<select class="gx-s" id="${id}" data-tip="${tip}" ${w?`style="width:${w}px"`:''}>${id==='gx-etype' || id==='gx-ed' ? '' : '<option value="" hidden></option>'}${opts}</select>`;
+  const C_ = (id, ic, tip) => `<label class="gx-c" data-tip="${tip}">${GXI(GX_IC[ic])}<i id="${id}-sw"></i><input type="color" id="${id}"></label>`;
+  const N_ = (id, tip, mn, mx) => `<input type="number" class="gx-n" id="${id}" data-tip="${tip}" min="${mn}" max="${mx}" step="10">`;
+  const fs = [9,10,11,11.5,12,13,13.5,14,15,16,18,20,22,24,28,32].map(v=>`<option value="${v}">${v}</option>`).join('');
+  return G_('檔案', `<button type="button" class="gx-b gx-save" data-a="save" data-tip="儲存關係圖（Ctrl＋S）">${GXI(GX_IC.save)}<span>儲存</span></button>${B('close','close','關閉編輯視窗（未儲存會先提醒）')}${B('undo','undo','復原上一個動作（Ctrl＋Z）')}${B('redo','redo','取消復原（Ctrl＋Y）')}`)
+    + G_('插入', `${B('org','org','新增組織方框')}${B('person','person','新增人員方框')}${B('seed','seed','由承攬關係帶入：依專案客戶、承攬關係與我方公司建立組織與承攬連線')}${B('layout','layout','自動排版：依組織角色由上而下排列（會重設位置）')}`)
+    + G_('編輯', `${B('edit','edit','編輯選取的方框或連線內容（也可點兩下）')}${B('dup','dup','複製選取的方框（Ctrl＋D）')}${B('del','del','刪除選取的方框或連線（Delete）')}${B('all','all','全選方框（Ctrl＋A）')}`)
+    + G_('文字', `${S_('gx-fs1', fs, '第 1 行字級（組織＝角色、人員＝姓名）', 58)}${S_('gx-fs2', fs, '第 2 行字級（組織＝名稱、人員＝職稱）', 58)}${B('bold','bold','第 1 行粗體')}${C_('gx-c1','tcol','第 1 行文字顏色')}${C_('gx-c2','tcol','第 2 行文字顏色')}
+      <span class="gx-sep"></span>${B('thl','thl','文字靠左')}${B('thc','thc','文字水平置中')}${B('thr','thr','文字靠右')}${B('tvt','tvt','文字靠上')}${B('tvm','tvm','文字垂直置中')}${B('tvb','tvb','文字靠下')}`)
+    + G_('方框', `${C_('gx-fill','fill','方框填滿色彩')}${C_('gx-stroke','stroke','方框框線色彩')}${S_('gx-sw', [0,1,1.3,1.6,2,3,4,6].map(v=>`<option value="${v}">${v?v+' px':'無框線'}</option>`).join(''), '框線粗細', 74)}
+      ${N_('gx-w','方框寬度（px）',80,600)}<span class="gx-x">×</span>${N_('gx-h','方框高度（px）',30,400)}${B('sameW','sameW','同寬：與第一個選取的方框同寬')}${B('sameH','sameH','同高：與第一個選取的方框同高')}${B('reset','reset','重設外觀：恢復預設的大小、顏色、字級與對齊')}`)
+    + G_('連線', `${S_('gx-etype', (S.options.pm_rel||[]).map(v=>`<option>${esc(v)}</option>`).join(''), '關係類型：選取連線時修改該連線；未選取時為下一條新連線的類型', 96)}
+      ${C_('gx-ec','lcol','連線顏色')}${S_('gx-ew', [1,1.5,2,2.6,3,4,6].map(v=>`<option value="${v}">${v} px</option>`).join(''), '連線粗細', 66)}
+      ${S_('gx-ed', '<option value="">依類型</option><option value="solid">實線</option><option value="dash">虛線</option><option value="dot">點線</option><option value="dashdot">點虛線</option>', '線條樣式', 72)}
+      ${S_('gx-edir', '<option value="0">單向 →</option><option value="1">雙向 ↔</option><option value="2">無方向 —</option>', '箭頭方向', 82)}${B('bend','bend','重設轉折：連線轉折回到中間')}`)
+    + G_('排列', `${B('al','al','靠左對齊（選取 2 個以上）')}${B('ac','ac','水平置中（選取 2 個以上）')}${B('ar','ar','靠右對齊（選取 2 個以上）')}${B('at','at','靠上對齊（選取 2 個以上）')}${B('am','am','垂直置中（選取 2 個以上）')}${B('ab','ab','靠下對齊（選取 2 個以上）')}${B('dh','dh','水平均分（選取 3 個以上）')}${B('dv','dv','垂直均分（選取 3 個以上）')}`)
+    + G_('檢視', `${B('zout','zout','縮小（Ctrl＋滾輪）')}${B('fit','fit','符合畫面')}${B('zin','zin','放大（Ctrl＋滾輪）')}${B('snap','snap','格線吸附：拖曳時對齊 10 px 格線')}${T('png','⬇ 圖片','下載關係圖圖片（PNG）')}`);
+}
+function gxRender(){
+  const P = S.pmD.project, rels = S.options.pm_rel||[];
+  $('gx').innerHTML = `<div class="gx-top">
+      <div class="gx-head"><b>${esc(P.case_id)}　${esc(P.name)}</b><span class="gx-sub">專案關係圖編輯</span><span id="gx-dirty" class="gx-dirty"></span><span class="sp"></span><span id="gx-sel" class="gx-selinfo"></span></div>
+      <div class="gx-tb" id="gx-tb">${gxToolbar()}</div></div>
+    <div class="gx-body"><div class="pmg-wrap ed" id="pmg-wrap">
+      <svg id="pmg-svg" xmlns="http://www.w3.org/2000/svg" font-family="${PMG_FONT}"><defs id="pmg-defs"></defs>
+        <g id="pmg-vp"><g id="pmg-el"></g><g id="pmg-nl"></g><g id="pmg-ll"></g><line id="pmg-tmp" pointer-events="none" stroke="#2b6cb0" stroke-width="2" stroke-dasharray="5 4" visibility="hidden"/>
+        <rect id="pmg-box" visibility="hidden" fill="rgba(43,108,176,.08)" stroke="#2b6cb0" stroke-width="1" stroke-dasharray="4 3" pointer-events="none"/></g></svg>
+      <div class="pmg-empty" id="gx-empty">尚未建立關係圖。可按功能列的「由承攬關係帶入」自動建立業主、上包與我方，或新增組織、人員方框。</div></div></div>
+    <div class="gx-foot"><div class="pmg-leg">${rels.map(t=>{ const s = pmgSty(t); return `<span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="${s.c}" stroke-width="${s.w}" stroke-dasharray="${s.d}"/></svg>${esc(t)}</span>`; }).join('')}</div>
+      <div class="gx-help">建立連線：點方框的 ○ 為起點，再點另一方框的 ○；多選：Shift＋點選或拖曳空白處框選；移動畫面：滾輪或按住空白鍵拖曳；縮放：Ctrl＋滾輪</div></div>
+    <div id="gx-tip" class="gx-tip"></div>`;
+  gxTipBind(); gxBindTb(); pmgDraw(); pmgBind(); pmgFit(); gxSync();
+}
+// 說明文字：滑鼠移到圖示上顯示，移開就消失
+function gxTipBind(){
+  const tip = $('gx-tip'), top = $('gx-tb');
+  const hide = () => tip.classList.remove('on');
+  top.addEventListener('mouseover', ev=>{ const el = ev.target.closest('[data-tip]'); if(!el) return;
+    tip.textContent = el.dataset.tip; tip.classList.add('on'); const r = el.getBoundingClientRect(), tw = tip.offsetWidth;
+    tip.style.left = Math.max(6, Math.min(innerWidth - tw - 6, r.left + r.width/2 - tw/2)) + 'px'; tip.style.top = (r.bottom + 6) + 'px'; });
+  top.addEventListener('mouseout', ev=>{ const el = ev.target.closest('[data-tip]'); if(el && !el.contains(ev.relatedTarget)) hide(); });
+  top.addEventListener('mousedown', hide); window.addEventListener('blur', hide);
+}
+function gxBindTb(){
+  const tb = $('gx-tb');
+  tb.addEventListener('click', ev=>{ const b = ev.target.closest('[data-a]'); if(b) gxAct(b.dataset.a); });
+  const on = (id, fn) => $(id).addEventListener('change', ev=>fn(ev.target.value));
+  on('gx-fs1', v=>gxStyle('fs1', +v)); on('gx-fs2', v=>gxStyle('fs2', +v));
+  on('gx-c1', v=>gxStyle('c1', v)); on('gx-c2', v=>gxStyle('c2', v));
+  on('gx-fill', v=>gxStyle('fill', v)); on('gx-stroke', v=>gxStyle('stroke', v)); on('gx-sw', v=>gxStyle('sw', +v));
+  on('gx-w', v=>gxStyle('w', Math.max(80, Math.min(600, +v||0)))); on('gx-h', v=>gxStyle('h', Math.max(30, Math.min(400, +v||0))));
+  on('gx-etype', v=>{ S.pmg.lastType = v; const e = gxEdge(); if(e){ pmgCommit(); e.type = v; pmgDraw(); } });
+  on('gx-ec', v=>gxEStyle('c', v)); on('gx-ew', v=>gxEStyle('w', +v)); on('gx-ed', v=>gxEStyle('d', v || undefined));
+  on('gx-edir', v=>{ const e = gxEdge(); if(!e) return toast('請先選取連線', 1); pmgCommit(); e.dir = +v; pmgDraw(); });
+}
+const gxNodes = () => { const G = S.pmg, ids = (G.ms && G.ms.length) ? G.ms : (G.sel && G.sel.k==='n' ? [G.sel.id] : []); return ids.map(pmgN).filter(Boolean); };
+const gxEdge = () => { const G = S.pmg; return G.sel && G.sel.k==='e' ? G.g.edges.find(e=>e.id===G.sel.id) : null; };
+function gxNeed(k){ const ns = gxNodes(); if(ns.length >= k) return ns;
+  toast(k > 1 ? `請先選取至少 ${k} 個方框（Shift＋點選或拖曳空白處框選）` : '請先選取方框', 1); return null; }
+function gxStyle(k, v){ const ns = gxNeed(1); if(!ns) return gxSync(); pmgCommit();
+  ns.forEach(n=>{ n.style = Object.assign({}, n.style, {[k]: v}); }); pmgDraw(); }
+function gxEStyle(k, v){ const e = gxEdge(); if(!e){ toast('請先選取連線', 1); return gxSync(); } pmgCommit();
+  const st = Object.assign({}, e.style); if(v===undefined) delete st[k]; else st[k] = v; e.style = Object.keys(st).length ? st : null; pmgDraw(); }
+function gxAct(a){
+  const G = S.pmg;
+  const align = m => { const ns = gxNeed(2); if(!ns) return; pmgCommit(); const bx = ns.map(pmgBox);
+    const L = Math.min(...bx.map(b=>b.x)), R = Math.max(...bx.map(b=>b.x+b.w)), T = Math.min(...bx.map(b=>b.y)), Bt = Math.max(...bx.map(b=>b.y+b.h));
+    ns.forEach(n=>{ const [w,h] = pmgSz(n);
+      if(m==='l') n.x = L + w/2; if(m==='c') n.x = (L+R)/2; if(m==='r') n.x = R - w/2;
+      if(m==='t') n.y = T + h/2; if(m==='m') n.y = (T+Bt)/2; if(m==='b') n.y = Bt - h/2;
+      n.x = Math.round(n.x); n.y = Math.round(n.y); }); pmgDraw(); };
+  const dist = ax => { const ns = gxNeed(3); if(!ns) return; pmgCommit(); const k = ax==='h' ? 'x' : 'y', si = ax==='h' ? 0 : 1;
+    const arr = ns.slice().sort((p,q)=>p[k]-q[k]), sz = arr.map(n=>pmgSz(n)[si]);
+    const a0 = arr[0][k] - sz[0]/2, a1 = arr[arr.length-1][k] + sz[sz.length-1]/2, gap = (a1 - a0 - sz.reduce((x,y)=>x+y, 0)) / (arr.length-1);
+    let p = a0; arr.forEach((n,i)=>{ n[k] = Math.round(p + sz[i]/2); p += sz[i] + gap; }); pmgDraw(); };
+  const same = si => { const ns = gxNeed(2); if(!ns) return; const ref = pmgN(G.sel && G.sel.k==='n' ? G.sel.id : ns[0].id) || ns[0], v = pmgSz(ref)[si];
+    pmgCommit(); ns.forEach(n=>{ n.style = Object.assign({}, n.style, {[si ? 'h' : 'w']: v}); }); pmgDraw(); };
+  const talign = (h, v) => { const ns = gxNeed(1); if(!ns) return; pmgCommit(); ns.forEach(n=>{ const [ha, va] = pmgTA(n); n.talign = (h || ha) + (v || va); }); pmgDraw(); };
+  ({save:gxSave, close:gxClose, undo:gxUndo, redo:gxRedo,
+    org:()=>pmgEditNode(null, 'org'), person:()=>pmgEditNode(null, 'person'), seed:pmgSeed, layout:pmgAutoLayout,
+    edit:()=>{ const e = gxEdge(), ns = gxNodes(); if(e) pmgEditEdge(e.id); else if(ns.length) pmgEditNode(ns[0].id); else toast('請先選取方框或連線', 1); },
+    dup:gxDup, del:gxDelete, all:()=>{ G.ms = G.g.nodes.map(n=>n.id); G.sel = G.ms.length ? {k:'n', id:G.ms[0]} : null; pmgDraw(); },
+    bold:()=>{ const ns = gxNeed(1); if(!ns) return; const v = !pmgNS(ns[0]).b1; pmgCommit(); ns.forEach(n=>{ n.style = Object.assign({}, n.style, {b1: v}); }); pmgDraw(); },
+    thl:()=>talign('l'), thc:()=>talign('c'), thr:()=>talign('r'), tvt:()=>talign('', 't'), tvm:()=>talign('', 'm'), tvb:()=>talign('', 'b'),
+    sameW:()=>same(0), sameH:()=>same(1),
+    reset:()=>{ const e = gxEdge(), ns = gxNodes(); if(!e && !ns.length) return toast('請先選取方框或連線', 1); pmgCommit();
+      if(e){ e.style = null; e.bend = null; } ns.forEach(n=>{ n.style = null; n.talign = null; }); pmgDraw(); },
+    bend:()=>{ const e = gxEdge(); if(!e) return toast('請先選取連線', 1); pmgCommit(); e.bend = null; pmgDraw(); },
+    al:()=>align('l'), ac:()=>align('c'), ar:()=>align('r'), at:()=>align('t'), am:()=>align('m'), ab:()=>align('b'), dh:()=>dist('h'), dv:()=>dist('v'),
+    zin:()=>pmgZoom(1.25), zout:()=>pmgZoom(1/1.25), fit:pmgFit, snap:()=>{ G.snap = !G.snap; toast(G.snap ? '格線吸附：開' : '格線吸附：關'); gxSync(); }, png:pmgPng}[a] || (()=>{}))();
+}
+function gxSync(){
+  if(!S.gx || !$('gx-tb')) return;
+  const G = S.pmg, ns = gxNodes(), e = gxEdge(), n = ns[0], dirty = pmgDirty();
+  $('gx-dirty').textContent = dirty ? '● 尚未儲存' : '✓ 已儲存'; $('gx-dirty').classList.toggle('on', dirty);
+  $('gx-sel').textContent = ns.length ? `已選取 ${ns.length} 個方框` : e ? `已選取連線：${e.type}` : '未選取';
+  $('gx-empty').classList.toggle('hidden', G.g.nodes.length > 0);
+  const tb = $('gx-tb'), A = (a, on) => tb.querySelector(`[data-a="${a}"]`)?.classList.toggle('on', !!on);
+  tb.querySelector('[data-a="undo"]').classList.toggle('dim', !(G.hist||[]).length); tb.querySelector('[data-a="redo"]').classList.toggle('dim', !(G.fut||[]).length);
+  A('snap', G.snap);
+  const setSel = (id, v) => { const el = $(id); v = String(v); if(![...el.options].some(o=>o.value===v)) el.insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(v)}</option>`); el.value = v; };
+  const setCol = (id, v) => { $(id).value = v; $(id + '-sw').style.background = v; };
+  tb.classList.toggle('no-node', !n); tb.classList.toggle('no-edge', !e);
+  if(n){ const s = pmgNS(n), [w,h] = pmgSz(n), [ha, va] = pmgTA(n);
+    setSel('gx-fs1', s.fs1); setSel('gx-fs2', s.fs2); setCol('gx-c1', s.c1); setCol('gx-c2', s.c2); setCol('gx-fill', s.fill); setCol('gx-stroke', s.stroke); setSel('gx-sw', s.sw);
+    $('gx-w').value = w; $('gx-h').value = h; A('bold', s.b1);
+    ['l','c','r'].forEach(x=>A('th'+x, ha===x)); ['t','m','b'].forEach(x=>A('tv'+x, va===x)); }
+  else { ['bold','thl','thc','thr','tvt','tvm','tvb'].forEach(x=>A(x, false)); $('gx-w').value = ''; $('gx-h').value = '';
+    ['gx-fs1','gx-fs2','gx-sw'].forEach(i=>$(i).value = ''); ['gx-c1','gx-c2','gx-fill','gx-stroke'].forEach(i=>$(i + '-sw').style.background = '#c9cfda'); }   // 未選取：不顯示舊值
+  if(!e){ ['gx-ew','gx-edir'].forEach(i=>$(i).value = ''); $('gx-ed').value = ''; $('gx-ec-sw').style.background = '#c9cfda'; }
+  if(e){ const s = pmgES(e); $('gx-etype').value = e.type; setCol('gx-ec', s.c); setSel('gx-ew', s.w); $('gx-ed').value = (e.style||{}).d || ''; $('gx-edir').value = String(+e.dir||0); }
+  else { if(G.lastType) $('gx-etype').value = G.lastType; }
+}
+function gxUndo(){ const G = S.pmg; if(!(G.hist||[]).length) return toast('沒有可復原的動作');
+  (G.fut ||= []).push(JSON.stringify(G.g)); G.g = JSON.parse(G.hist.pop()); G.sel = null; G.ms = []; pmgDraw(); }
+function gxRedo(){ const G = S.pmg; if(!(G.fut||[]).length) return toast('沒有可取消復原的動作');
+  (G.hist ||= []).push(JSON.stringify(G.g)); G.g = JSON.parse(G.fut.pop()); G.sel = null; G.ms = []; pmgDraw(); }
+function gxDup(){
+  const G = S.pmg, ns = gxNeed(1); if(!ns) return; pmgCommit(); const map = {};
+  const out = ns.map(n=>{ const c = JSON.parse(JSON.stringify(n)); c.id = pmgId('n'); c.x += 30; c.y += 30;
+    if(c.kind==='org'){ let nm = n.name + '（複本）', i = 2; while(G.g.nodes.some(x=>x.kind==='org' && x.name===nm)) nm = `${n.name}（複本${i++}）`; c.name = nm; c.tax_id = ''; }
+    map[n.id] = c.id; return c; });
+  G.g.nodes.push(...out);
+  G.g.edges.filter(e=>map[e.s] && map[e.t]).forEach(e=>G.g.edges.push(Object.assign(JSON.parse(JSON.stringify(e)), {id:pmgId('e'), s:map[e.s], t:map[e.t]})));
+  G.ms = out.map(n=>n.id); G.sel = {k:'n', id:out[0].id}; pmgDraw();
+}
+function gxDelete(){
+  const G = S.pmg, e = gxEdge(); if(e) return pmgDelEdge(e.id);
+  const ns = gxNodes(); if(!ns.length) return toast('請先選取方框或連線', 1);
+  const ids = new Set(ns.map(n=>n.id)), m = G.g.edges.filter(x=>ids.has(x.s) || ids.has(x.t)).length;
+  if(!confirm(`刪除 ${ns.length===1 ? '「' + ns[0].name + '」' : ns.length + ' 個方框'}${m ? `及相關的 ${m} 條連線` : ''}？（按「儲存」後才會寫入，可按復原）`)) return;
+  pmgCommit(); G.g.nodes = G.g.nodes.filter(n=>!ids.has(n.id)); G.g.edges = G.g.edges.filter(x=>!ids.has(x.s) && !ids.has(x.t)); G.sel = null; G.ms = []; pmgDraw();
+}
+async function gxSave(){
+  const G = S.pmg;
+  try{
+    const r = await send(`/api/pm/projects/${G.pid}/graph`, 'PUT', G.g);
+    G.g = {nodes:r.nodes, edges:r.edges}; G.orig = JSON.stringify(G.g); pmgDraw(); toast('關係圖已儲存');
+    const msg = {t:'pmg-saved', pid:G.pid};
+    if(PMG_BC) PMG_BC.postMessage(msg); else try{ window.opener && window.opener.postMessage(msg, location.origin); }catch(_){}   // 通知原頁面更新
+  }catch(e){ toast(e.message, 1); }
+}
+function gxClose(){
+  if(pmgDirty() && !confirm('關係圖尚未儲存，確定關閉並放棄修改？')) return;
+  S.pmg.edit = false; window.close();
+  setTimeout(()=>{ if(!window.closed){ location.replace(location.pathname + location.search + '#pm_projects'); location.reload(); } }, 200);   // 同一頁開啟時回到專案
 }
 
 // ---------- 新增／編輯專案

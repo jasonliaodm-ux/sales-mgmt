@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.81"
+APP_VERSION = "v0.82"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -3142,7 +3142,7 @@ def pm_tables(c):
         if col not in have:
             c.execute("ALTER TABLE pm_projects ADD COLUMN %s %s" % (col, typ))
     # v0.80：關係圖文字對齊、連線連接點與轉折位置
-    for tbl, cols in (("pm_gnodes", (("talign", "TEXT"),)), ("pm_gedges", (("sport", "TEXT"), ("tport", "TEXT"), ("bend", "REAL")))):
+    for tbl, cols in (("pm_gnodes", (("talign", "TEXT"), ("style", "TEXT"))), ("pm_gedges", (("sport", "TEXT"), ("tport", "TEXT"), ("bend", "REAL"), ("style", "TEXT")))):
         have = [r["name"] for r in c.execute("PRAGMA table_info(%s)" % tbl)]
         for col, typ in cols:
             if col not in have:
@@ -3638,11 +3638,52 @@ PM_G_MAX = (300, 600)
 
 
 def pm_graph_get(c, pid):
-    ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, phone, email, note, x, y, talign
+    ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, phone, email, note, x, y, talign, style
                            FROM pm_gnodes WHERE project_id=? ORDER BY id""", (pid,)))
-    es = rows(c.execute("""SELECT eid AS id, src AS s, dst AS t, rtype AS type, bidir AS dir, label, sport, tport, bend
+    es = rows(c.execute("""SELECT eid AS id, src AS s, dst AS t, rtype AS type, bidir AS dir, label, sport, tport, bend, style
                            FROM pm_gedges WHERE project_id=? ORDER BY id""", (pid,)))
+    for r in ns + es:
+        try:
+            r["style"] = json.loads(r["style"]) if r.get("style") else None
+        except (TypeError, ValueError):
+            r["style"] = None
     return {"nodes": ns, "edges": es}
+
+
+# v0.82：方框與連線的外觀（編輯器工具列設定）；只接受白名單內的鍵與合理範圍，其餘忽略
+PM_G_NSTYLE = {"w": (80, 600), "h": (30, 400), "sw": (0, 8), "fs1": (8, 40), "fs2": (8, 40)}
+PM_G_NCOLOR = ("fill", "stroke", "c1", "c2")
+PM_G_ESTYLE = {"w": (0.5, 10)}
+PM_G_DASH = ("solid", "dash", "dot", "dashdot")
+
+
+def pm_graph_style(v, nums, cols, bools=(), enums=None):
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return None
+    if not isinstance(v, dict):
+        return None
+    out = {}
+    for k, (lo, hi) in nums.items():
+        try:
+            x = float(v.get(k))
+        except (TypeError, ValueError):
+            continue
+        if x == x and lo <= x <= hi:
+            out[k] = round(x, 1)
+    for k in cols:
+        x = v.get(k)
+        if isinstance(x, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", x):
+            out[k] = x.lower()
+    for k in bools:
+        if isinstance(v.get(k), bool):
+            out[k] = v[k]
+    for k, allow in (enums or {}).items():
+        if v.get(k) in allow:
+            out[k] = v[k]
+    return json.dumps(out, sort_keys=True) if out else None
 
 
 def pm_graph_clean(c, d):
@@ -3679,7 +3720,8 @@ def pm_graph_clean(c, d):
         who = "%s「%s」" % (PM_G_KINDS[kind], name)
         o = {"nid": nid, "kind": kind, "name": name, "role": None, "tax_id": None, "title": None, "phone": None, "email": None,
              "note": cut(n.get("note"), 500, who, "備註"), "x": num(n.get("x")), "y": num(n.get("y")),
-             "talign": txt(n.get("talign")) if re.fullmatch(r"[lcr][tmb]", txt(n.get("talign")) or "") else None}
+             "talign": txt(n.get("talign")) if re.fullmatch(r"[lcr][tmb]", txt(n.get("talign")) or "") else None,
+             "style": pm_graph_style(n.get("style"), PM_G_NSTYLE, PM_G_NCOLOR, ("b1", "b2"))}
         if kind == "org":
             o["role"] = txt(n.get("role"))
             if o["role"] and o["role"] not in roles:
@@ -3723,6 +3765,7 @@ def pm_graph_clean(c, d):
         port = lambda v: v if v in ("t", "b", "l", "r") else None
         out_e.append({"eid": eid, "src": s, "dst": t, "rtype": typ, "bidir": dr, "sport": port(e.get("sport")), "tport": port(e.get("tport")),
                       "bend": num(e.get("bend")) if e.get("bend") not in (None, "") else None,
+                      "style": pm_graph_style(e.get("style"), PM_G_ESTYLE, ("c",), (), {"d": PM_G_DASH}),
                       "label": cut(e.get("label"), 60, "「%s」與「%s」的連線" % (names[s], names[t]), "說明")})
     return out_n, out_e
 
@@ -3730,11 +3773,11 @@ def pm_graph_clean(c, d):
 def pm_graph_save(c, pid, ns, es):
     c.execute("DELETE FROM pm_gnodes WHERE project_id=?", (pid,))
     c.execute("DELETE FROM pm_gedges WHERE project_id=?", (pid,))
-    nc = ("project_id", "nid", "kind", "name", "role", "tax_id", "title", "phone", "email", "note", "x", "y", "talign")
+    nc = ("project_id", "nid", "kind", "name", "role", "tax_id", "title", "phone", "email", "note", "x", "y", "talign", "style")
     for r in ns:
         r = dict(r, project_id=pid)
         c.execute("INSERT INTO pm_gnodes(%s) VALUES(%s)" % (",".join(nc), ",".join("?" * len(nc))), [r.get(k) for k in nc])
-    ec = ("project_id", "eid", "src", "dst", "rtype", "bidir", "label", "sport", "tport", "bend")
+    ec = ("project_id", "eid", "src", "dst", "rtype", "bidir", "label", "sport", "tport", "bend", "style")
     for r in es:
         r = dict(r, project_id=pid)
         c.execute("INSERT INTO pm_gedges(%s) VALUES(%s)" % (",".join(ec), ",".join("?" * len(ec))), [r.get(k) for k in ec])
