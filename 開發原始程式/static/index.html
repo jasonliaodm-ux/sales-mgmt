@@ -181,7 +181,7 @@ body.gx-mode{overflow:hidden;background:#f3f5f9}
 .gx-sep{width:1px;height:22px;background:#e4e8ef;margin:0 4px}
 .gx-tb.no-node .gx-g:nth-child(4) .gx-gb,.gx-tb.no-node .gx-g:nth-child(5) .gx-gb{opacity:.55}.gx-tb.no-edge .gx-g:nth-child(6) .gx-gb>:not(#gx-etype){opacity:.55}
 .gx-body{flex:1;min-height:0;padding:10px 12px 0}.gx-body .pmg-wrap{height:100%}.gx-body .pmg-wrap svg{height:100%;max-height:none;min-height:0;cursor:default}
-.gx-body .pmg-wrap.panning svg{cursor:grab}
+.gx-body .pmg-wrap.panning svg{cursor:grab}.gx-body .pmg-wrap.boxsel svg,.gx-body .pmg-wrap.boxsel svg *{cursor:crosshair}
 .gx-foot{flex:none;display:flex;align-items:center;gap:16px;padding:4px 14px 8px;flex-wrap:wrap}.gx-foot .pmg-leg{margin:0}.gx-help{font-size:12px;color:#8a92a3;margin-left:auto}
 .gx-tip{position:fixed;z-index:9999;max-width:320px;padding:6px 10px;border-radius:6px;background:#1d2433;color:#fff;font-size:12.5px;line-height:1.5;pointer-events:none;opacity:0;transition:opacity .12s;box-shadow:0 4px 12px rgba(0,0,0,.18)}
 .gx-tip.on{opacity:1}.pmg-lists h3 .cnt{font-style:normal;font-weight:400;color:var(--muted);font-size:13px}.pmg-rels{margin:0;padding-left:18px;line-height:1.8}
@@ -4540,7 +4540,9 @@ function pmgBind(){
     pts.set(ev.pointerId, [ev.clientX, ev.clientY]);
     if(pts.size===2){ const [a,b] = [...pts.values()]; act = {t:'pinch', d:Math.hypot(a[0]-b[0], a[1]-b[1]), k:G.view.k}; return; }
     const p = ev.target.closest('[data-p]'), bh = ev.target.closest('.pmg-bh'), n = ev.target.closest('[data-n]'), e = ev.target.closest('[data-e]');
-    if(G.edit && p){ const [id, side] = p.dataset.p.split(':'); act = {t:'port', id, side, x0:ev.clientX, y0:ev.clientY, moved:false}; }
+    if(G.edit && S.gx && ev.shiftKey && !G.link && !G.space && ev.button===0){   // 編輯器：按住 Shift 從任何位置（含方框上）拖曳框選，加入目前的選取
+      const [wx,wy] = world(ev); act = {t:'box', wx, wy, moved:false, x0:ev.clientX, y0:ev.clientY, add:true, tap:n && n.dataset.n}; }
+    else if(G.edit && p){ const [id, side] = p.dataset.p.split(':'); act = {t:'port', id, side, x0:ev.clientX, y0:ev.clientY, moved:false}; }
     else if(G.edit && G.link && n){ act = {t:'linkn', id:n.dataset.n}; }
     else if(G.edit && e && (bh || (G.sel && G.sel.k==='e' && G.sel.id===e.dataset.e))){
       const ed = G.g.edges.find(x=>x.id===e.dataset.e), R = pmgRoute(ed), [wx,wy] = world(ev);
@@ -4568,7 +4570,7 @@ function pmgBind(){
     if(act.t==='pan'){ if(far) act.moved = true; G.view.x = act.vx + ev.clientX - act.x0; G.view.y = act.vy + ev.clientY - act.y0; pmgApplyView(); }
     else if(act.t==='port' && far && !act.moved){ act.moved = true; G.link = {id:act.id, side:act.side}; }
     else if(act.t==='box'){ if(!act.moved && !far) return; act.moved = true;
-      const [wx,wy] = world(ev), b = $('pmg-box'), x = Math.min(wx, act.wx), y = Math.min(wy, act.wy);
+      const [wx,wy] = world(ev), b = $('pmg-mq'), x = Math.min(wx, act.wx), y = Math.min(wy, act.wy);
       b.setAttribute('x', x); b.setAttribute('y', y); b.setAttribute('width', Math.abs(wx-act.wx)); b.setAttribute('height', Math.abs(wy-act.wy)); b.setAttribute('visibility', 'visible');
       act.r = [x, y, x + Math.abs(wx-act.wx), y + Math.abs(wy-act.wy)]; }
     else if(act.t==='bend' && act.axis){ if(!act.moved && !far) return; if(!act.moved) pmgCommit(); act.moved = true;
@@ -4595,8 +4597,12 @@ function pmgBind(){
     if(a.t==='node' && a.moved){ pmgTables(); if(S.gx) gxSync(); return; }
     if(a.t==='toggle'){ const ms = G.ms || [], i = ms.indexOf(a.id); if(i>=0) ms.splice(i, 1); else ms.push(a.id);
       G.ms = ms; G.sel = ms.length ? {k:'n', id:ms[ms.length-1]} : null; pmgDraw(); return; }
-    if(a.t==='box'){ $('pmg-box').setAttribute('visibility', 'hidden');
-      if(!a.moved){ if(G.link){ G.link = null; tmp(false); } G.ms = []; G.sel = null; pmgDraw(); return; }
+    if(a.t==='box'){ $('pmg-mq').setAttribute('visibility', 'hidden');
+      if(!a.moved){
+        if(a.tap){ const ms = G.ms || [], i = ms.indexOf(a.tap); if(i>=0) ms.splice(i, 1); else ms.push(a.tap);   // Shift＋點方框：加選或取消
+          G.ms = ms; G.sel = ms.length ? {k:'n', id:ms[ms.length-1]} : null; pmgDraw(); return; }
+        if(a.add) return;                                                               // Shift＋點空白：保留目前選取
+        if(G.link){ G.link = null; tmp(false); } G.ms = []; G.sel = null; pmgDraw(); return; }
       const [x0,y0,x1,y1] = a.r, hit = G.g.nodes.filter(n=>{ const b = pmgBox(n); return b.x < x1 && b.x+b.w > x0 && b.y < y1 && b.y+b.h > y0; }).map(n=>n.id);
       G.ms = a.add ? [...new Set([...(G.ms||[]), ...hit])] : hit; G.sel = G.ms.length ? {k:'n', id:G.ms[0]} : null; pmgDraw(); return; }
     if(a.t==='node' || (a.t==='pan' && !a.moved)){
@@ -4626,6 +4632,7 @@ document.addEventListener('keydown', ev=>{
     if(k==='d'){ ev.preventDefault(); return gxDup(); }
     if(k==='a'){ ev.preventDefault(); G.ms = G.g.nodes.map(n=>n.id); G.sel = G.ms.length ? {k:'n', id:G.ms[0]} : null; return pmgDraw(); }
   }
+  if(S.gx && ev.key==='Shift') $('pmg-wrap')?.classList.add('boxsel');
   if(S.gx && ev.key===' '){ G.space = true; $('pmg-wrap').classList.add('panning'); return; }
   if(ev.key==='Escape'){ if(G.link){ G.link = null; $('pmg-tmp').setAttribute('visibility','hidden'); pmgDraw(); } else if(G.sel || (G.ms||[]).length) pmgSelect(null); return; }
   if(S.gx && /^Arrow/.test(ev.key) && gxNodes().length){   // 方向鍵微調位置（Shift＝10）
@@ -4634,7 +4641,8 @@ document.addEventListener('keydown', ev=>{
   if(ev.key==='Delete' || ev.key==='Backspace'){ if(S.gx){ ev.preventDefault(); return gxDelete(); }
     if(!G.sel) return; ev.preventDefault(); G.sel.k==='n' ? pmgDelNode(G.sel.id) : pmgDelEdge(G.sel.id); }
 });
-document.addEventListener('keyup', ev=>{ if(ev.key===' ' && S.pmg && S.pmg.space){ S.pmg.space = false; $('pmg-wrap')?.classList.remove('panning'); } });
+document.addEventListener('keyup', ev=>{ if(ev.key==='Shift') $('pmg-wrap')?.classList.remove('boxsel');
+  if(ev.key===' ' && S.pmg && S.pmg.space){ S.pmg.space = false; $('pmg-wrap')?.classList.remove('panning'); } });
 // ---------- 節點、連線編輯
 function pmgEditNode(id, kind){
   const G = S.pmg, n = id ? pmgN(id) : {kind, name:'', role:kind==='org'?'':undefined};
@@ -4823,7 +4831,7 @@ function pmgPng(){
   const sel = G.sel; G.sel = null; const ed = G.edit; G.edit = false; pmgDraw();
   const cl = svg.cloneNode(true); G.sel = sel; G.edit = ed; pmgDraw();
   cl.querySelector('#pmg-vp').setAttribute('transform', `translate(${pad - b.x},${pad + 28 - b.y})`);
-  cl.querySelector('#pmg-tmp')?.remove(); cl.querySelector('#pmg-box')?.remove();
+  cl.querySelector('#pmg-tmp')?.remove(); cl.querySelector('#pmg-mq')?.remove();
   cl.setAttribute('width', W*sc); cl.setAttribute('height', H*sc); cl.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const t = document.createElementNS('http://www.w3.org/2000/svg', 'text'); t.setAttribute('x', pad); t.setAttribute('y', 22); t.setAttribute('font-size', 15); t.setAttribute('font-weight', 700); t.setAttribute('fill', '#1d2433');
   t.textContent = `${S.pmD.project.case_id}　${S.pmD.project.name}　專案關係圖（${today()}）`; cl.insertBefore(t, cl.querySelector('#pmg-vp'));
@@ -4916,10 +4924,10 @@ function gxRender(){
     <div class="gx-body"><div class="pmg-wrap ed" id="pmg-wrap">
       <svg id="pmg-svg" xmlns="http://www.w3.org/2000/svg" font-family="${PMG_FONT}"><defs id="pmg-defs"></defs>
         <g id="pmg-vp"><g id="pmg-el"></g><g id="pmg-nl"></g><g id="pmg-ll"></g><line id="pmg-tmp" pointer-events="none" stroke="#2b6cb0" stroke-width="2" stroke-dasharray="5 4" visibility="hidden"/>
-        <rect id="pmg-box" visibility="hidden" fill="rgba(43,108,176,.08)" stroke="#2b6cb0" stroke-width="1" stroke-dasharray="4 3" pointer-events="none"/></g></svg>
+        <rect id="pmg-mq" visibility="hidden" fill="rgba(43,108,176,.08)" stroke="#2b6cb0" stroke-width="1" stroke-dasharray="4 3" pointer-events="none"/></g></svg>
       <div class="pmg-empty" id="gx-empty">尚未建立關係圖。可按功能列的「由承攬關係帶入」自動建立業主、上包與我方，或新增組織、人員方框。</div></div></div>
     <div class="gx-foot"><div class="pmg-leg">${rels.map(t=>{ const s = pmgSty(t); return `<span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="${s.c}" stroke-width="${s.w}" stroke-dasharray="${s.d}"/></svg>${esc(t)}</span>`; }).join('')}</div>
-      <div class="gx-help">建立連線：點方框的 ○ 為起點，再點另一方框的 ○；多選：Shift＋點選或拖曳空白處框選；移動畫面：滾輪或按住空白鍵拖曳；縮放：Ctrl＋滾輪</div></div>
+      <div class="gx-help">建立連線：點方框的 ○ 為起點，再點另一方框的 ○；多選：按住 Shift 拖曳框選（可從方框上開始）、Shift＋點選加選，或拖曳空白處框選；移動畫面：滾輪或按住空白鍵拖曳；縮放：Ctrl＋滾輪</div></div>
     <div id="gx-tip" class="gx-tip"></div>`;
   gxTipBind(); gxBindTb(); pmgDraw(); pmgBind(); pmgFit(); gxSync();
 }
