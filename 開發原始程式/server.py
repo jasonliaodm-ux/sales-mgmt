@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.83"
+APP_VERSION = "v0.84"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +47,8 @@ DB_PATH = os.path.join(BASE, "data", "sales.db")
 STATIC = os.path.join(BASE, "static")
 PORT = 8765
 SESSION_HOURS = 12
+IDLE_DEFAULT = 30                 # 閒置自動登出（分鐘）預設值；0＝不自動登出（v0.84）
+IDLE_GRACE = 90                   # 伺服器端判斷閒置的寬限秒數（前端提醒 5 秒＋網路延遲）
 CODE_MINUTES = 30
 MAX_FAIL = 5
 LOCK_MINUTES = 15
@@ -552,6 +554,8 @@ def init_db():
             c.execute("UPDATE audit SET category=? WHERE id=?", (category(r["action"]), r["id"]))
         if "log_id" not in [r["name"] for r in c.execute("PRAGMA table_info(sessions)")]:
             c.execute("ALTER TABLE sessions ADD COLUMN log_id INTEGER")
+        if "last_act" not in [r["name"] for r in c.execute("PRAGMA table_info(sessions)")]:
+            c.execute("ALTER TABLE sessions ADD COLUMN last_act TEXT")      # v0.84：最後一次使用者操作時間
         # 舊版資料庫補欄位
         cols = [r["name"] for r in c.execute("PRAGMA table_info(opportunities)")]
         if "affiliate" not in cols:
@@ -705,8 +709,8 @@ def set_setting(c, key, value):
     c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(value, ensure_ascii=False)))
 
 
-ACCOUNT_ACTS = {"登入", "登出", "登入失敗", "變更密碼", "重設密碼", "申請重設密碼", "申請帳號", "完成 Email 驗證", "初始設定"}
-ADMIN_ACTS = {"新增人員", "修改人員", "刪除人員", "設定帳號", "授權開通", "刪除帳號", "重設他人密碼", "取消密碼重設申請", "解除鎖定", "修改寄信設定", "修改允許申請網域",
+ACCOUNT_ACTS = {"登入", "登出", "登入失敗", "變更密碼", "重設密碼", "申請重設密碼", "申請帳號", "完成 Email 驗證", "初始設定", "閒置自動登出"}
+ADMIN_ACTS = {"新增人員", "修改人員", "刪除人員", "設定帳號", "授權開通", "刪除帳號", "重設他人密碼", "取消密碼重設申請", "解除鎖定", "修改寄信設定", "修改允許申請網域", "修改閒置自動登出",
               "新增帳號", "新增選單項目", "修改選單項目", "刪除選單項目", "調整選單順序", "重新分類", "轉為第2階", "設定預設值", "設定年度應用領域", "取消年度應用領域設定", "建立年度應用領域", "移動第2階", "設定成案機率等級",
               "新增角色", "修改角色", "刪除角色", "新增生命週期範本", "修改生命週期範本", "刪除生命週期範本"}
 # 由管理後台「選單管理」維護的選單：類別 → (名稱, 使用此欄位的資料表欄位)
@@ -1033,6 +1037,15 @@ def norm_email(e):
 
 def code_hash(code):
     return hashlib.sha256(code.encode()).hexdigest()
+
+
+def idle_minutes(c):
+    """閒置自動登出分鐘數（管理後台設定；0＝不自動登出）"""
+    try:
+        v = int(get_setting(c, "idle_minutes", IDLE_DEFAULT))
+    except (TypeError, ValueError):
+        v = IDLE_DEFAULT
+    return max(0, min(v, 720))
 
 
 def later(minutes=0, hours=0):
@@ -4125,7 +4138,7 @@ class Handler(BaseHTTPRequestHandler):
         tok = ck["sid"].value if "sid" in ck else None
         if not tok:
             return None
-        r = c.execute("""SELECT u.*, s.log_id AS _log_id, s.expires AS _expires,
+        r = c.execute("""SELECT u.*, s.log_id AS _log_id, s.expires AS _expires, s.last_act AS _last_act,
                          (SELECT name FROM roles WHERE id=u.role_id) AS role_name FROM sessions s
                          JOIN users u ON u.id=s.user_id WHERE s.token=?""", (tok,)).fetchone()
         if not r:
@@ -4138,7 +4151,31 @@ class Handler(BaseHTTPRequestHandler):
         if r["status"] != "active" or is_expired(r):
             end_sessions(c, "帳號到期" if is_expired(r) else "帳號停用", token=tok)
             return None
-        c.execute("UPDATE sessions SET expires=? WHERE token=?", (later(hours=SESSION_HOURS), tok))
+        # 閒置自動登出（v0.84）：前端以 X-Idle 回報距離上次操作的秒數（心跳也會帶）；沒有帶視為剛操作
+        idle = self.headers.get("X-Idle")
+        try:
+            idle = max(0, int(float(idle))) if idle is not None else 0
+        except ValueError:
+            idle = 0
+        lim = idle_minutes(c)
+        if lim:
+            nowdt = datetime.datetime.now()
+            last = r["_last_act"]
+            stale = idle > lim * 60 + IDLE_GRACE
+            if last and not stale:
+                try:
+                    stale = (nowdt - datetime.datetime.strptime(last, "%Y-%m-%d %H:%M:%S")).total_seconds() > lim * 60 + IDLE_GRACE
+                except ValueError:
+                    stale = False
+            if stale:
+                end_sessions(c, "閒置登出", token=tok)
+                c.commit()                                     # 之後回 401 會還原交易，先確定登出
+                return None
+        act = (datetime.datetime.now() - datetime.timedelta(seconds=idle)).strftime("%Y-%m-%d %H:%M:%S")
+        if not r["_last_act"] or act > r["_last_act"]:
+            c.execute("UPDATE sessions SET expires=?, last_act=? WHERE token=?", (later(hours=SESSION_HOURS), act, tok))
+        else:
+            c.execute("UPDATE sessions SET expires=? WHERE token=?", (later(hours=SESSION_HOURS), tok))
         if r["_log_id"]:
             c.execute("UPDATE session_log SET last_seen=? WHERE id=?", (now(), r["_log_id"]))
         REQ.sid = r["_log_id"]
@@ -4979,7 +5016,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and act == "state":
             return self.send_json({"setup_needed": n_users == 0 and not CLOUD, "user": public_user(user) if user else None,
                                    "version": APP_VERSION, "stage": APP_STAGE,
-                                   "smtp": bool(smtp_conf(c).get("host")),
+                                   "smtp": bool(smtp_conf(c).get("host")), "idle_minutes": idle_minutes(c),
                                    "domains": get_setting(c, "allowed_domains", [])})
         if method != "POST":
             raise ApiError("not found", 404)
@@ -5065,7 +5102,7 @@ class Handler(BaseHTTPRequestHandler):
             ua = self.headers.get("User-Agent", "")
             lid = c.execute("INSERT INTO session_log(user_id,email,login_at,last_seen,ip,ua) VALUES(?,?,?,?,?,?)",
                             (u["id"], u["email"], now(), now(), REQ.ip, ua_short(ua))).lastrowid
-            c.execute("INSERT INTO sessions(token,user_id,expires,log_id) VALUES(?,?,?,?)", (tok, u["id"], later(hours=SESSION_HOURS), lid))
+            c.execute("INSERT INTO sessions(token,user_id,expires,log_id,last_act) VALUES(?,?,?,?,?)", (tok, u["id"], later(hours=SESSION_HOURS), lid, now()))
             REQ.sid = lid
             c.execute("UPDATE users SET failed=0, locked_until=NULL, last_login=?, reset_requested_at=NULL WHERE id=?", (now(), u["id"]))
             audit(c, u, "登入")
@@ -5073,10 +5110,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if act == "logout":
             ck = SimpleCookie(self.headers.get("Cookie") or "")
+            idle_out = bool(d.get("idle"))                     # 前端閒置提醒逾時自動登出（v0.84）
             if "sid" in ck:
                 if user:
-                    audit(c, user, "登出")
-                end_sessions(c, "登出", token=ck["sid"].value)
+                    audit(c, user, "閒置自動登出" if idle_out else "登出")
+                end_sessions(c, "閒置登出" if idle_out else "登出", token=ck["sid"].value)
             return self.send_json({"ok": True}, cookie=self.cookie("", 0))
 
         if act == "forgot":
@@ -6001,7 +6039,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 conf = dict(smtp_conf(c))
                 conf["password_set"] = bool(conf.pop("password", ""))
-                return self.send_json({"smtp": conf, "allowed_domains": get_setting(c, "allowed_domains", []), "company": my_company(c)})
+                return self.send_json({"smtp": conf, "allowed_domains": get_setting(c, "allowed_domains", []), "company": my_company(c),
+                                       "idle_minutes": idle_minutes(c)})
             if method == "PUT":
                 d = self.jbody()
                 if "smtp" in d:
@@ -6020,6 +6059,17 @@ class Handler(BaseHTTPRequestHandler):
                     old = my_company(c)
                     set_setting(c, "my_company", co)
                     audit(c, user, "修改我方公司", nm, "%s（%s）→ %s（%s）" % (old["name"], old["tax_id"] or "無統編", nm, co["tax_id"] or "無統編"))
+                if "idle_minutes" in d:
+                    try:
+                        v = int(d["idle_minutes"])
+                    except (TypeError, ValueError):
+                        raise ApiError("閒置自動登出請填 0（不自動登出）或 5～720 分鐘")
+                    if v != 0 and not 5 <= v <= 720:
+                        raise ApiError("閒置自動登出請填 0（不自動登出）或 5～720 分鐘")
+                    old = idle_minutes(c)
+                    set_setting(c, "idle_minutes", v)
+                    fm = lambda x: "%d 分鐘" % x if x else "不自動登出"
+                    audit(c, user, "修改閒置自動登出", fm(v), "%s → %s" % (fm(old), fm(v)))
                 if "allowed_domains" in d:
                     doms = [x.strip().lower().lstrip("@") for x in d["allowed_domains"] if x.strip()]
                     set_setting(c, "allowed_domains", doms)

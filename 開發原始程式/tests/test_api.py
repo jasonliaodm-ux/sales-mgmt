@@ -1036,6 +1036,33 @@ def run(log):
     run_v072(log)
     run_v073(log)
     run_v079(log)
+    run_v084(log)
+
+
+def run_v084(log):
+    """v0.84：閒置自動登出（管理後台設定、X-Idle 回報、伺服器判斷、登出方式記錄）"""
+    A = ADMIN_OP[0]
+    st = call(A, "GET", "/api/auth/state")[1]
+    check("閒置登出：預設 30 分鐘並提供給前端", st.get("idle_minutes") == 30, st.get("idle_minutes"))
+    check("閒置登出：只能填 0 或 5～720", call(A, "PUT", "/api/admin/config", {"idle_minutes": 3})[0] == 400
+          and call(A, "PUT", "/api/admin/config", {"idle_minutes": 721})[0] == 400 and call(A, "PUT", "/api/admin/config", {"idle_minutes": "x"})[0] == 400)
+    check("閒置登出：設定 10 分鐘", call(A, "PUT", "/api/admin/config", {"idle_minutes": 10})[0] == 200
+          and call(A, "GET", "/api/admin/config")[1]["idle_minutes"] == 10)
+    X = client()
+    check("閒置登出：登入", call(X, "POST", "/api/auth/login", {"email": "admin@corp.com.tw", "password": "abc12345"})[0] == 200)
+    check("閒置登出：閒置未達設定可繼續使用", call(X, "GET", "/api/auth/me", headers={"X-Idle": "540"})[0] in (200, 404)
+          and call(X, "GET", "/api/auth/state", headers={"X-Idle": "540"})[1].get("user") is not None)
+    check("閒置登出：心跳回報閒置超過設定時伺服器登出", call(X, "POST", "/api/track", {}, headers={"X-Idle": "700"})[0] == 401
+          and call(X, "GET", "/api/auth/state")[1].get("user") is None)
+    rows = call(A, "GET", "/api/logs/sessions")[1]["rows"]
+    check("閒置登出：工作階段記錄為「閒置登出」", rows and rows[0]["email"] == "admin@corp.com.tw" and rows[0]["logout_type"] == "閒置登出", rows[:1])
+    Y = client(); call(Y, "POST", "/api/auth/login", {"email": "admin@corp.com.tw", "password": "abc12345"})
+    call(Y, "POST", "/api/auth/logout", {"idle": 1})
+    rows = call(A, "GET", "/api/logs/sessions")[1]["rows"]
+    check("閒置登出：前端提醒逾時登出記錄為「閒置登出」", rows[0]["logout_type"] == "閒置登出", rows[:1])
+    check("閒置登出：設定 0＝不自動登出", call(A, "PUT", "/api/admin/config", {"idle_minutes": 0})[0] == 200
+          and call(A, "GET", "/api/auth/state", headers={"X-Idle": "99999"})[1].get("user") is not None)
+    call(A, "PUT", "/api/admin/config", {"idle_minutes": 30})
 
 
 def run_v079(log):

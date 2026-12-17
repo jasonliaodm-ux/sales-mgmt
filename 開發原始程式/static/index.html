@@ -157,6 +157,9 @@ tr.child td:nth-child(2){padding-left:30px}
 .pmg-wrap.ed .pmg-p{opacity:.35;cursor:crosshair;transition:opacity .1s}.pmg-wrap.ed .pmg-n:hover .pmg-p,.pmg-wrap.linking .pmg-p,.pmg-wrap .pmg-p.on{opacity:1}
 .pmg-wrap .pmg-p:hover{fill:#2b6cb0}.pmg-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.pmg-al select{width:auto;min-width:96px}
 .pmg-lists{margin-top:12px}
+.idle-mask{position:fixed;inset:0;z-index:10000;background:rgba(20,30,50,.45);display:none;align-items:center;justify-content:center}.idle-mask.on{display:flex}
+.idle-box{background:#fff;border-radius:12px;padding:22px 24px 18px;width:min(380px,92vw);box-shadow:0 10px 40px rgba(0,0,0,.25)}
+.idle-t{font-size:17px;font-weight:700;margin-bottom:8px}.idle-m{line-height:1.7}.idle-m b{color:#c0392b}.idle-b{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 .hist-who{cursor:pointer;user-select:none;white-space:nowrap}.hist-who:hover{color:#1f5fa8}.hist-sw{margin-left:4px;color:#8a92a3;font-weight:400}
 body.gx-mode{overflow:hidden;background:#f3f5f9}
 #gx{position:fixed;inset:0;display:flex;flex-direction:column;background:#f3f5f9}
@@ -1041,6 +1044,13 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
       <div style="margin-top:10px"><button class="pri" data-perm="adm_config.edit" onclick="saveCompany()">儲存</button></div>
     </div>
     <div class="card" style="margin-top:12px">
+      <h3>閒置自動登出</h3>
+      <div class="note" style="margin:-6px 0 10px">登入後持續多久沒有任何操作（滑鼠、鍵盤、觸控）就自動登出。時間到會先跳出提醒，使用者可選「繼續使用」或「登出」，5 秒內沒有選擇就自動登出。填 0 表示不自動登出。</div>
+      <div class="bar"><input id="cfg-idle" type="number" min="0" max="720" step="1" style="width:100px"> 分鐘
+        <span class="muted" style="margin-left:8px">（0，或 5～720）</span></div>
+      <div style="margin-top:10px"><button class="pri" data-perm="adm_config.edit" onclick="saveIdle()">儲存</button></div>
+    </div>
+    <div class="card" style="margin-top:12px">
       <h3>允許申請的 Email 網域</h3>
       <div class="note" style="margin:-6px 0 10px">每行一個網域，例如 company.com.tw。留空表示不限制。</div>
       <textarea id="cfg-domains" rows="4" style="max-width:420px"></textarea>
@@ -1141,7 +1151,7 @@ async function api(url, opt={}){
   return apiRaw(url, opt);
 }
 async function apiRaw(url, opt={}){
-  opt.headers = Object.assign({'X-Req':'1'}, opt.headers||{});
+  opt.headers = Object.assign({'X-Req':'1', 'X-Idle': String(idleSecs())}, opt.headers||{});
   const r = await fetch(url, opt);
   const j = await r.json().catch(()=>({}));
   if(r.status===401 && !url.startsWith('/api/auth')){ boot(); throw new Error('登入逾時，請重新登入'); }
@@ -1641,12 +1651,12 @@ function pwPair(){ if(authVal('password')!==authVal('password2')) throw new Erro
 async function doSetup(){
   try{ pwPair(); const email=authVal('email'), password=authVal('password');
        await send('/api/auth/setup','POST',{email, name:authVal('name'), dept:authVal('dept'), password});
-       await send('/api/auth/login','POST',{email, password}); boot(); }
+       await send('/api/auth/login','POST',{email, password}); idleMark(true); boot(); }
   catch(e){ authErr('setup', e); }
 }
 async function doLogin(){
   const email=authVal('email');
-  try{ await send('/api/auth/login','POST',{email, password:authVal('password')}); boot(); }
+  try{ await send('/api/auth/login','POST',{email, password:authVal('password')}); idleMark(true); boot(); }
   catch(e){ if(e.data&&e.data.status==='unverified') showAuth('verify',{email, msg:e.message+'，請輸入驗證碼或重新寄送。', type:'err'}); else authErr('login', e); }
 }
 async function doRegister(){
@@ -1699,6 +1709,56 @@ async function savePassword(forced){
        toast('密碼已變更'); if(forced===true) boot(); }catch(e){ toast(e.message,1); }
 }
 
+// ======================================================= 閒置自動登出（v0.84）
+// 最後操作時間存在 localStorage，同一瀏覽器的各分頁（含關係圖編輯視窗）共用；每次呼叫 API 以 X-Idle 回報閒置秒數，伺服器也會判斷。
+// 閒置達管理後台設定的分鐘數時跳出提醒，5 秒內未選擇「繼續使用」就自動登出。
+const IDLE_WARN = 5;
+let idleMem = Date.now(), idleWarnOn = false, idleBusy = false;
+function idleLast(){ try{ const v = +localStorage.getItem('idleAct'); return v > idleMem ? v : idleMem; }catch(_){ return idleMem; } }
+function idleMark(force){
+  if(idleWarnOn && !force) return;                       // 提醒視窗開著時，只有按「繼續使用」才算
+  const t = Date.now(); if(!force && t - idleMem < 1000) return;
+  idleMem = t; try{ localStorage.setItem('idleAct', String(t)); }catch(_){}
+}
+const idleSecs = () => Math.max(0, Math.floor((Date.now() - idleLast()) / 1000));
+['pointerdown','keydown','wheel','touchstart','mousemove','scroll'].forEach(ev=>document.addEventListener(ev, ()=>idleMark(), {passive:true, capture:true}));
+function idleWarnShow(left){
+  let w = $('idle-warn');
+  if(!w){ document.body.insertAdjacentHTML('beforeend', `<div id="idle-warn" class="idle-mask"><div class="idle-box" role="alertdialog" aria-labelledby="idle-t">
+      <div class="idle-t" id="idle-t">即將自動登出</div><div class="idle-m">您已閒置 <b id="idle-min"></b> 分鐘，系統將在 <b id="idle-left"></b> 秒後自動登出。</div>
+      <div class="idle-b"><button onclick="idleLogout(false)">登出</button><button class="pri" id="idle-keep" onclick="idleKeep()">繼續使用</button></div></div></div>`); w = $('idle-warn'); }
+  $('idle-min').textContent = S.idleMin; $('idle-left').textContent = left;
+  if(!idleWarnOn){ idleWarnOn = true; w.classList.add('on'); setTimeout(()=>$('idle-keep')?.focus(), 30); }
+}
+function idleWarnHide(){ idleWarnOn = false; $('idle-warn')?.classList.remove('on'); }
+async function idleKeep(){ idleWarnHide(); idleMark(true); send('/api/track','POST',{}).catch(()=>{}); }
+async function idleLogout(auto){
+  if(idleBusy) return; idleBusy = true; idleWarnHide();
+  const min = S.idleMin, gx = !!S.gx;
+  try{ localStorage.setItem('idleOut', JSON.stringify({t:Date.now(), auto:!!auto, min})); }catch(_){}   // 通知其他分頁
+  if(S.pmg) S.pmg.edit = false;                          // 避免關係圖編輯器的離開提醒擋住
+  await send('/api/auth/logout','POST', auto ? {idle:1} : {}).catch(()=>{});
+  idleBusy = false; idleAfterOut(auto, min, gx);
+}
+function idleAfterOut(auto, min, gx){
+  S.me = null; S.lastPage = null; idleWarnHide(); closeModal?.();
+  const msg = auto ? `閒置超過 ${min} 分鐘，已自動登出。` : '已登出。';
+  if(gx){ $('gx').innerHTML = `<div class="gx-msg">${msg}<br><button class="pri" onclick="location.replace(location.pathname)">重新登入</button> <button onclick="window.close()">關閉視窗</button></div>`; S.gx = null; return; }
+  showAuth('login', {msg});
+}
+window.addEventListener('storage', ev=>{
+  if(ev.key==='idleAct' && idleWarnOn) idleWarnHide();                       // 其他分頁按了「繼續使用」或有操作
+  if(ev.key==='idleOut' && ev.newValue && (S.me || S.gx)){ let o = {}; try{ o = JSON.parse(ev.newValue); }catch(_){} idleAfterOut(o.auto, o.min, !!S.gx); }
+});
+setInterval(()=>{
+  if(!(S.me || S.gx) || !S.idleMin || idleBusy) return idleWarnOn && idleWarnHide();
+  const over = idleSecs() - S.idleMin * 60;
+  if(over < 0) return idleWarnOn && idleWarnHide();
+  const left = IDLE_WARN - over;
+  if(left <= 0) return idleLogout(true);
+  idleWarnShow(left);
+}, 500);
+
 // ======================================================= 使用行為追蹤
 function track(action, target, detail){ if(S.me) send('/api/track','POST',{action, target, detail}).catch(()=>{}); }
 setInterval(()=>{ if(S.me && document.visibilityState==='visible') send('/api/track','POST',{}).catch(()=>{}); }, 60000);
@@ -1726,10 +1786,10 @@ async function boot(){
   try{ st = await api('/api/auth/state'); }
   catch(e){ $('app').classList.add('hidden'); $('auth').classList.remove('hidden'); $('authcard').innerHTML='<div class="msg err">無法連線到系統，請確認伺服器視窗仍開著。</div>'; return; }
   if(pageStale(st.version)) return;
-  S.smtp = st.smtp; S.domains = st.domains; S.version = st.version; S.stage = st.stage;
+  S.smtp = st.smtp; S.domains = st.domains; S.version = st.version; S.stage = st.stage; S.idleMin = +st.idle_minutes || 0;
   if(S.version){ $('app-ver').textContent = `${S.version}${S.stage?' '+S.stage:''}`; document.title = `業績管理系統 ${S.version}`; }
   if(st.setup_needed) return showAuth('setup');
-  if(!st.user) return showAuth('login');
+  if(!st.user){ idleMark(true); return showAuth('login'); }
   S.me = st.user; S.dlv = S.rlv = S.tlv = S.olv = null;   // 顯示階層改依本人的個人設定
   if(S.me.must_change_pw){ $('auth').classList.add('hidden'); $('app').classList.remove('hidden'); $('nav').innerHTML=''; $('me-name').textContent=S.me.name||S.me.email; return forcePwChange(); }
   if(S.me.expires_at){ const days = Math.round((new Date(S.me.expires_at) - new Date(today()))/864e5);
@@ -6323,6 +6383,12 @@ async function renderConfig(){
     i('寄件人名稱', 'from_name', s.from_name||'業績管理系統');
   $('cfg-domains').value = (c.allowed_domains||[]).join('\n');
   $('cfg-co-name').value = c.company?.name || ''; $('cfg-co-tax').value = c.company?.tax_id || '';
+  $('cfg-idle').value = c.idle_minutes ?? 30;
+}
+async function saveIdle(){
+  const v = $('cfg-idle').value.trim(), n = +v;
+  if(v==='' || !Number.isInteger(n) || (n!==0 && (n<5 || n>720))) return toast('請填 0（不自動登出）或 5～720 分鐘', 1);
+  try{ await send('/api/admin/config','PUT',{idle_minutes:n}); S.idleMin = n; toast(n ? `已設定閒置 ${n} 分鐘自動登出` : '已設定為不自動登出'); }catch(e){ toast(e.message,1); }
 }
 async function saveCompany(){
   const name = $('cfg-co-name').value.trim(), tax = $('cfg-co-tax').value.trim();
