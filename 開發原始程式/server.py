@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.87"
+APP_VERSION = "v0.88"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -3155,7 +3155,7 @@ def pm_tables(c):
         if col not in have:
             c.execute("ALTER TABLE pm_projects ADD COLUMN %s %s" % (col, typ))
     # v0.80：關係圖文字對齊、連線連接點與轉折位置
-    for tbl, cols in (("pm_gnodes", (("talign", "TEXT"), ("style", "TEXT"), ("scope", "TEXT"))),
+    for tbl, cols in (("pm_gnodes", (("talign", "TEXT"), ("style", "TEXT"), ("scope", "TEXT"), ("prole", "TEXT"))),
                       ("pm_gedges", (("sport", "TEXT"), ("tport", "TEXT"), ("bend", "REAL"), ("style", "TEXT"), ("scope", "TEXT")))):
         have = [r["name"] for r in c.execute("PRAGMA table_info(%s)" % tbl)]
         for col, typ in cols:
@@ -3687,7 +3687,7 @@ def pm_graph_migrate(c, pid):
 
 
 def pm_graph_rows(c, pid, scope):
-    ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, phone, email, note, x, y, talign, style
+    ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, prole, phone, email, note, x, y, talign, style
                            FROM pm_gnodes WHERE project_id=? AND COALESCE(scope,'')=? ORDER BY id""", (pid, scope)))
     es = rows(c.execute("""SELECT eid AS id, src AS s, dst AS t, rtype AS type, bidir AS dir, label, sport, tport, bend, style
                            FROM pm_gedges WHERE project_id=? AND COALESCE(scope,'')=? ORDER BY id""", (pid, scope)))
@@ -3703,7 +3703,7 @@ def pm_graph_get(c, pid, scope=""):
     """scope＝''：分包組織圖（另回各組織的人員數）；scope＝組織節點編號：該組織的人員組織圖（另回對外窗口、可連的對象）"""
     ns, es = pm_graph_rows(c, pid, scope)
     out = {"nodes": ns, "edges": es, "scope": scope}
-    allp = rows(c.execute("SELECT nid, kind, name, title, scope FROM pm_gnodes WHERE project_id=?", (pid,)))
+    allp = rows(c.execute("SELECT nid, kind, name, title, prole, scope FROM pm_gnodes WHERE project_id=?", (pid,)))
     orgs = {n["nid"]: n["name"] for n in allp if n["kind"] == "org" and not n["scope"]}
     if not scope:
         cnt = {}
@@ -3727,7 +3727,7 @@ def pm_graph_get(c, pid, scope=""):
             cross.append(dict(e, ro=True))              # 對方以「本組織」為對象建立的窗口：只顯示，由對方維護
     out["cross"] = cross
     # 其他組織的人員與組織（對外窗口可連的對象）
-    out["others"] = [{"id": n["nid"], "kind": n["kind"], "name": n["name"], "title": n["title"],
+    out["others"] = [{"id": n["nid"], "kind": n["kind"], "name": n["name"], "title": n["prole"] or n["title"],
                       "org_id": n["scope"] if n["kind"] == "person" else n["nid"],
                       "org": orgs.get(n["scope"] if n["kind"] == "person" else n["nid"], "未指定組織")}
                      for n in allp if n["nid"] not in mine and n["nid"] != scope and (n["kind"] == "org" or n["scope"])]
@@ -3818,7 +3818,7 @@ def pm_graph_clean(c, d, scope="", pid=None):
         if not name:
             raise ApiError("第 %d 個%s節點沒有名稱" % (i, PM_G_KINDS[kind]))
         who = "%s「%s」" % (PM_G_KINDS[kind], name)
-        o = {"nid": nid, "kind": kind, "name": name, "role": None, "tax_id": None, "title": None, "phone": None, "email": None,
+        o = {"nid": nid, "kind": kind, "name": name, "role": None, "tax_id": None, "title": None, "prole": None, "phone": None, "email": None,
              "note": cut(n.get("note"), 500, who, "備註"), "x": num(n.get("x")), "y": num(n.get("y")),
              "talign": txt(n.get("talign")) if re.fullmatch(r"[lcr][tmb]", txt(n.get("talign")) or "") else None,
              "style": pm_graph_style(n.get("style"), PM_G_NSTYLE, PM_G_NCOLOR, ("b1", "b2"))}
@@ -3832,6 +3832,7 @@ def pm_graph_clean(c, d, scope="", pid=None):
                     raise ApiError("組織「%s」與「%s」重複（名稱或統一編號相同）" % (name, x["name"]))
         else:
             o["title"] = cut(n.get("title"), 60, who, "職稱")
+            o["prole"] = cut(n.get("prole"), 60, who, "專案職務")         # v0.88：在本案擔任的角色（職稱＝公司正式職稱）
             o["phone"] = cut(n.get("phone"), 40, who, "電話")
             o["email"] = cut(n.get("email"), 120, who, "Email")
             if o["email"] and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", o["email"]):
@@ -3918,7 +3919,7 @@ def pm_graph_cross_clean(c, pid, scope, d, mine):
     return out
 
 
-PM_G_NC = ("project_id", "scope", "nid", "kind", "name", "role", "tax_id", "title", "phone", "email", "note", "x", "y", "talign", "style")
+PM_G_NC = ("project_id", "scope", "nid", "kind", "name", "role", "tax_id", "title", "prole", "phone", "email", "note", "x", "y", "talign", "style")
 PM_G_EC = ("project_id", "scope", "eid", "src", "dst", "rtype", "bidir", "label", "sport", "tport", "bend", "style")
 
 
@@ -3962,7 +3963,7 @@ def pm_graph_diff(old, ns, es, names=None):
     names = names or {}
     nm = lambda d, k: (d.get(k) or {}).get("name") or names.get(k) or "?"
     ek = lambda s, t, typ, dr: "%s %s %s（%s）" % (s, {0: "→", 1: "↔", 2: "—"}.get(dr, "→"), t, typ)
-    flds = ("kind", "name", "role", "tax_id", "title", "phone", "email", "note")
+    flds = ("kind", "name", "role", "tax_id", "title", "prole", "phone", "email", "note")
     add = [n["name"] for k, n in nn.items() if k not in on]
     rem = [n["name"] for k, n in on.items() if k not in nn]
     mod = [n["name"] for k, n in nn.items() if k in on and any((on[k].get(f) or None) != (n.get(f) or None) for f in flds)]

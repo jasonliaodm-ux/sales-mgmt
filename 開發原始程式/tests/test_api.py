@@ -1052,10 +1052,12 @@ def run_v087(log):
     s, r = call(A, "GET", G + "?scope=ob")
     check("人員組織圖：組織的人員圖預設空白並帶組織資料", s == 200 and r["nodes"] == [] and r["org"]["name"] == "思納捷" and r["cross"] == [], r)
     check("人員組織圖：不存在的組織回 404", call(A, "GET", G + "?scope=zz")[0] == 404)
-    pb = {"nodes": [{"id": "pb1", "kind": "person", "name": "我方經理", "title": "PM"}, {"id": "pb2", "kind": "person", "name": "我方工程師"}],
+    pb = {"nodes": [{"id": "pb1", "kind": "person", "name": "我方經理", "title": "副處長", "prole": "專案經理"}, {"id": "pb2", "kind": "person", "name": "我方工程師"}],
           "edges": [{"id": "f1", "s": "pb1", "t": "pb2", "type": "指揮督導", "dir": 0}], "cross": []}
     check("人員組織圖：只能放人員方框", call(A, "PUT", G + "?scope=ob", dict(pb, nodes=pb["nodes"] + [{"id": "x9", "kind": "org", "name": "某公司"}]))[0] == 400)
-    check("人員組織圖：儲存思納捷人員", call(A, "PUT", G + "?scope=ob", pb)[0] == 200)
+    s, r = call(A, "PUT", G + "?scope=ob", pb)
+    check("人員組織圖：儲存思納捷人員（職稱與專案職務分開）", s == 200 and r["nodes"][0]["title"] == "副處長" and r["nodes"][0]["prole"] == "專案經理", r)
+    check("人員組織圖：專案職務長度檢查", call(A, "PUT", G + "?scope=ob", dict(pb, nodes=[dict(pb["nodes"][0], prole="長" * 61)] + pb["nodes"][1:]))[0] == 400)
     check("人員組織圖：節點編號不可與其他圖重複", call(A, "PUT", G + "?scope=oa", {"nodes": [{"id": "pb1", "kind": "person", "name": "承辦"}]})[0] == 400)
     pa = {"nodes": [{"id": "pa1", "kind": "person", "name": "業主承辦"}], "edges": [],
           "cross": [{"id": "x1", "s": "pa1", "t": "pb1", "type": "窗口對接", "dir": 1, "label": "主要窗口"}]}
