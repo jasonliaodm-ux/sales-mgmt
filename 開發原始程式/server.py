@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.88"
+APP_VERSION = "v0.89"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -68,6 +68,10 @@ DEFAULT_OPTIONS = {
     "pm_check_status": ["未開始", "進行中", "已完成", "不適用"],
     "pm_org_role": ["業主機關", "上包", "我方", "平行包", "下包", "監造／顧問", "其他"],
     "pm_rel": ["隸屬", "承攬／合約", "平行協作", "指揮督導", "窗口對接"],
+    "pm_ct_status": ["草擬中", "甲方審查中", "乙方審查中", "甲方用印中", "乙方用印中", "甲方已用印乙方用印中", "乙方已用印甲方用印中",
+                     "雙方已用印（完成）", "已終止／取消"],
+    "pm_ct_type": ["採購", "NDA", "合作協議書", "財物採購契約", "專業服務委託", "委託服務", "其他"],
+    "pm_ct_src": ["我方送出", "對方回覆", "法務意見", "用印掃描檔", "其他"],
     "site_location": ["臺北市", "新北市", "基隆市", "桃園市", "新竹市", "新竹縣", "苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣",
                       "嘉義市", "嘉義縣", "臺南市", "高雄市", "屏東縣", "宜蘭縣", "花蓮縣", "臺東縣", "澎湖縣", "金門縣", "連江縣"],
 }
@@ -93,6 +97,7 @@ PAGES = {
     "pm_gantt": ["view", "export"],            # 專案期程、甘特圖（v0.73 甘特圖頁共用此權限）
     "pm_load": ["view", "export"],             # 人員投入分析
     "pm_templates": ["view", "edit"],          # 生命週期範本
+    "pm_contracts": ["view", "create", "edit", "delete", "export"],   # 合約（v0.89）
     "trash": ["view", "edit"],            # 回收桶：view＝查看（還原需該資料頁的「刪除」權限）、edit＝永久刪除
     # 管理後台各頁（依角色逐項授權）
     "adm_users": ["view", "edit"],
@@ -112,7 +117,7 @@ TRASH_DAYS = 90                         # 回收桶保留天數，到期自動�
 PAGE_NAMES = {"dashboard": "簽約達成率看板", "revenue": "營收達成率看板", "orders": "已簽約訂單", "payments": "收款明細",
               "opps": "機會案源", "settings": "目標與設定", "logs": "使用紀錄", "convert": "資料轉換", "admin": "管理後台",
               "pm_dash": "專案總覽", "pm_projects": "專案", "pm_gantt": "專案期程／甘特圖", "pm_load": "人員投入", "pm_templates": "生命週期範本",
-              "trash": "回收桶", "adm_users": "帳號管理", "adm_roles": "角色管理", "adm_staff": "人員管理",
+              "pm_contracts": "合約", "trash": "回收桶", "adm_users": "帳號管理", "adm_roles": "角色管理", "adm_staff": "人員管理",
               "adm_options": "選單管理", "adm_prob": "成案機率等級", "adm_config": "系統設定"}
 ACT_NAMES = {"view": "檢視", "create": "新增", "edit": "編輯", "delete": "刪除", "export": "匯出"}
 
@@ -724,10 +729,14 @@ ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已�
                  "pm_status": ("專案狀態", [("pm_projects", "status", "專案")]),
                  "pm_check_status": ("查核點狀態", [("pm_checks", "status", "專案查核點")]),
                  "pm_org_role": ("組織角色（專案關係圖）", [("pm_gnodes", "role", "關係圖組織")]),
-                 "pm_rel": ("關係類型（專案關係圖）", [("pm_gedges", "rtype", "關係圖連線")])}
+                 "pm_rel": ("關係類型（專案關係圖）", [("pm_gedges", "rtype", "關係圖連線")]),
+                 "pm_ct_status": ("合約進度", [("pm_contracts", "status", "合約")]),
+                 "pm_ct_type": ("合約類型", [("pm_contracts", "ctype", "合約")]),
+                 "pm_ct_src": ("合約檔案來源", [("pm_ct_files", "src", "合約檔案")])}
 # 系統固定使用、不可改名或刪除的選單項目
 OPT_FIXED = {"pm_check_status": ("未開始", "已完成", "不適用"), "pm_status": ("立案", "成案", "結案", "暫停", "取消"), "pm_src": ("標案",),
-             "pm_org_role": ("業主機關", "上包", "我方", "平行包", "下包"), "pm_rel": ("隸屬", "承攬／合約")}
+             "pm_org_role": ("業主機關", "上包", "我方", "平行包", "下包"), "pm_rel": ("隸屬", "承攬／合約"),
+             "pm_ct_status": ("雙方已用印（完成）", "已終止／取消")}
 JSON_COLS = {("staff", "roles")}       # 以 JSON 陣列儲存多個值的欄位
 
 
@@ -1252,7 +1261,9 @@ def role_name(c, u):
 
 # ---------- 回收桶：刪除的資料先移到回收桶（可還原），TRASH_DAYS 天後自動永久刪除
 TRASH_KINDS = {"orders": ("已簽約訂單", "orders"), "payments": ("收款明細", "payments"),
-               "opportunities": ("機會案源", "opps"), "opp_logs": ("處理進度紀錄", "opps"), "pm_projects": ("專案", "pm_projects")}
+               "opportunities": ("機會案源", "opps"), "opp_logs": ("處理進度紀錄", "opps"), "pm_projects": ("專案", "pm_projects"),
+               "pm_contracts": ("合約", "pm_contracts")}
+TRASH_NODOM = ("pm_contracts",)        # 不分應用領域的資料（回收桶不檢查應用領域範圍）
 
 
 def trash_files_cleanup(t, c=None):
@@ -1260,6 +1271,9 @@ def trash_files_cleanup(t, c=None):
     if t["kind"] == "pm_projects":
         for f in json.loads(t["data"] or "{}").get("files") or []:
             pm_file_remove(f, c)
+    if t["kind"] == "pm_contracts":
+        for f in json.loads(t["data"] or "{}").get("files") or []:
+            ct_file_remove(f, c)
 
 
 def trash_put(c, user, kind, rid, label, detail, data, dom=None, sub=None, ydate=None):
@@ -3150,6 +3164,7 @@ def pm_tables(c):
     """)
     if get_setting(c, "pm_init") is None:
         pm_seed(c)
+    ct_tables(c)                                       # v0.89：合約
     have = [r["name"] for r in c.execute("PRAGMA table_info(pm_projects)")]
     for col, typ in PM_NEW_COLS:
         if col not in have:
@@ -4084,6 +4099,299 @@ def pm_apply(c, user, p, phases, src_label, tpl_id=None):
           rec=("pm_projects", pid))
 
 
+# ================================================================ 合約（v0.89）
+# 合約審閱與往來追蹤：獨立於專案（可選填對應專案）；進度紀錄與版本檔案分開；檔案每次上傳自動編 V1、V2…，舊版保留
+CT_NO_PREFIX = "InSynerger-S"          # 合約編號（審查）：前綴＋西元年＋4 碼流水號
+CT_DONE = ("雙方已用印（完成）", "已終止／取消")     # 視為結案的合約進度（系統固定）
+CT_FIELDS = ("review_no", "formal_no", "status", "ctype", "name", "party_a", "party_b", "counterparty", "summary", "applicant",
+             "start_date", "end_date", "amount", "our_contact", "client_contact", "project_id", "note")
+CT_LABELS = {"review_no": "合約編號（審查）", "formal_no": "正式合約編號", "status": "合約進度", "ctype": "類型", "name": "合約名稱",
+             "party_a": "甲方", "party_b": "乙方", "counterparty": "對造方", "summary": "合約摘要", "applicant": "申請人／信箱",
+             "start_date": "合約起始日", "end_date": "合約終止日", "amount": "合約金額（未稅）", "our_contact": "我方窗口",
+             "client_contact": "對方窗口", "project_id": "對應專案", "note": "備註"}
+# 匯入範本欄位（與《合約審閱申請表》相同，另加合約金額、對應專案）
+CT_IMPORT = [("status", "合約進度"), ("party_a", "甲方"), ("party_b", "乙方"), ("review_no", "合約編號(審查)"), ("formal_no", "正式合約編號"),
+             ("ctype", "類型"), ("name", "合約名稱"), ("counterparty", "對造方"), ("summary", "合約摘要"), ("applicant", "申請人/信箱"),
+             ("start_date", "合約起始日"), ("end_date", "合約終止日"), ("our_contact", "思納捷窗口"), ("client_contact", "業主窗口"),
+             ("amount", "合約金額(未稅)"), ("project", "對應專案(案件ID)"), ("note", "備註")]
+CT_ALIAS = {"我方窗口": "our_contact", "對方窗口": "client_contact", "合約編號（審查）": "review_no", "合約編號": "review_no",
+            "正式合約編號": "formal_no", "申請人": "applicant", "合約金額": "amount", "合約金額（未稅）": "amount", "對應專案": "project",
+            "案件ID": "project", "合約類型": "ctype", "進度": "status"}
+
+
+def ct_tables(c):
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS pm_contracts(id INTEGER PRIMARY KEY AUTOINCREMENT, review_no TEXT, formal_no TEXT, status TEXT, ctype TEXT,
+        name TEXT NOT NULL, party_a TEXT, party_b TEXT, counterparty TEXT, summary TEXT, applicant TEXT, start_date TEXT, end_date TEXT,
+        amount INTEGER, our_contact TEXT, client_contact TEXT, project_id INTEGER, note TEXT, ver_seq INTEGER DEFAULT 0,
+        created_at TEXT, created_by TEXT, updated_at TEXT, updated_by TEXT);
+    CREATE INDEX IF NOT EXISTS ix_ct_prj ON pm_contracts(project_id);
+    CREATE TABLE IF NOT EXISTS pm_ct_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, contract_id INTEGER, log_date TEXT, content TEXT,
+        file_id INTEGER, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);
+    CREATE INDEX IF NOT EXISTS ix_ct_log ON pm_ct_logs(contract_id);
+    CREATE TABLE IF NOT EXISTS pm_ct_files(id INTEGER PRIMARY KEY AUTOINCREMENT, contract_id INTEGER, ver INTEGER, src TEXT, name TEXT,
+        path TEXT, size INTEGER, note TEXT, uploaded_by TEXT, uploaded_at TEXT);
+    CREATE INDEX IF NOT EXISTS ix_ct_file ON pm_ct_files(contract_id);
+    CREATE TABLE IF NOT EXISTS pm_ct_blobs(file_id INTEGER PRIMARY KEY, data BLOB);
+    """)
+    if get_setting(c, "pm_ct_init") is None:           # 內建角色加入「合約」頁面權限：編輯者全部、檢視者檢視
+        for r in c.execute("SELECT * FROM roles WHERE sys IN ('editor','viewer')").fetchall():
+            p = clean_perms(json.loads(r["perms"] or "{}"))
+            p["pm_contracts"] = full_perms()["pm_contracts"] if r["sys"] == "editor" else {"view": True}
+            c.execute("UPDATE roles SET perms=?, updated_at=? WHERE id=?", (json.dumps(clean_perms(p), ensure_ascii=False), now(), r["id"]))
+        role_sync(c)
+        set_setting(c, "pm_ct_init", now())
+
+
+def ct_file_dir(cid):
+    return os.path.join(os.path.dirname(DB_PATH), "附件", "合約", str(cid))
+
+
+def ct_file_save(c, fid, cid, name, b):
+    if PG:
+        c.execute("INSERT INTO pm_ct_blobs(file_id, data) VALUES(?,?)", (fid, b))
+        return "db:%d" % fid
+    folder = ct_file_dir(cid)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "%d_%s" % (fid, name[:150]))
+    with open(path, "wb") as fh:
+        fh.write(b)
+    return path
+
+
+def ct_file_read(c, f):
+    if PG:
+        r = c.execute("SELECT data FROM pm_ct_blobs WHERE file_id=?", (f["id"],)).fetchone()
+        if not r:
+            raise ApiError("檔案不存在", 404)
+        return bytes(r[0])
+    try:
+        with open(f["path"], "rb") as fh:
+            return fh.read()
+    except (OSError, TypeError):
+        raise ApiError("檔案不存在", 404)
+
+
+def ct_file_remove(f, c=None):
+    if PG:
+        if c is not None:
+            c.execute("DELETE FROM pm_ct_blobs WHERE file_id=?", (f["id"],))
+        return
+    try:
+        os.remove(f["path"])
+    except (OSError, TypeError):
+        pass
+
+
+def ct_next_no(c, year=None):
+    y = str(year or datetime.date.today().year)
+    pre = CT_NO_PREFIX + y
+    n = 0
+    for r in c.execute("SELECT review_no FROM pm_contracts WHERE review_no LIKE ?", (pre + "%",)):
+        m = re.fullmatch(re.escape(pre) + r"(\d+)", r["review_no"] or "")
+        if m:
+            n = max(n, int(m.group(1)))
+    return "%s%04d" % (pre, n + 1)
+
+
+def ct_label(r):
+    return " ".join(x for x in (r["review_no"] if r["review_no"] else "", r["name"] or "") if x)
+
+
+def ct_clean(c, d, cid=None):
+    o = {}
+    for k in CT_FIELDS:
+        o[k] = txt(d.get(k)) if k not in ("amount", "project_id") else d.get(k)
+    if not o["name"]:
+        raise ApiError("請填寫合約名稱")
+    lim = {"name": 200, "summary": 1000, "note": 4000, "client_contact": 1000}
+    for k, v in o.items():
+        if isinstance(v, str) and len(v) > lim.get(k, 120):
+            raise ApiError("「%s」太長（最多 %d 字）" % (CT_LABELS[k], lim.get(k, 120)))
+    sts = opt_list(c, "pm_ct_status")
+    if not o["status"]:
+        o["status"] = sts[0] if sts else None
+    if o["status"] not in sts:
+        raise ApiError("合約進度「%s」不在選單中（可到管理後台 → 選單管理 → 合約進度新增）" % o["status"])
+    if o["ctype"] and o["ctype"] not in opt_list(c, "pm_ct_type"):
+        raise ApiError("類型「%s」不在選單中（可到管理後台 → 選單管理 → 合約類型新增）" % o["ctype"])
+    o["start_date"] = pm_date(o["start_date"], "合約起始日")
+    o["end_date"] = pm_date(o["end_date"], "合約終止日")
+    if o["start_date"] and o["end_date"] and o["end_date"] < o["start_date"]:
+        raise ApiError("合約終止日不可早於起始日")
+    a = num(o["amount"])
+    if o["amount"] not in (None, "") and (a is None or a < 0):
+        raise ApiError("合約金額請填 0 以上的數字（未稅）")
+    o["amount"] = int(round(a)) if a is not None else None
+    pid = o["project_id"]
+    if pid in (None, "", 0, "0"):
+        o["project_id"] = None
+    else:
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            raise ApiError("對應專案不正確")
+        if not c.execute("SELECT 1 FROM pm_projects WHERE id=?", (pid,)).fetchone():
+            raise ApiError("找不到對應的專案（可能已刪除）")
+        o["project_id"] = pid
+    if o["review_no"]:
+        dup = c.execute("SELECT id FROM pm_contracts WHERE review_no=? AND id<>?", (o["review_no"], cid or 0)).fetchone()
+        if dup:
+            raise ApiError("合約編號（審查）「%s」已被其他合約使用" % o["review_no"])
+    return o
+
+
+def ct_show(c, k, v):
+    if v in (None, ""):
+        return ""
+    if k == "project_id":
+        p = c.execute("SELECT case_id, name FROM pm_projects WHERE id=?", (v,)).fetchone()
+        return "%s %s" % (p["case_id"], p["name"]) if p else str(v)
+    if k == "amount":
+        return "{:,}".format(int(v))
+    return str(v)
+
+
+def ct_list(c, project=None):
+    files = collections.defaultdict(list)
+    for f in c.execute("SELECT contract_id, ver, src, name, uploaded_at FROM pm_ct_files ORDER BY ver"):
+        files[f["contract_id"]].append(f)
+    last = {}
+    for g in c.execute("SELECT contract_id, log_date, content FROM pm_ct_logs ORDER BY COALESCE(log_date,''), id"):
+        last[g["contract_id"]] = g
+    prj = {r["id"]: r for r in c.execute("SELECT id, case_id, name FROM pm_projects")}
+    out = []
+    q, a = "SELECT * FROM pm_contracts", ()
+    if project:
+        q, a = q + " WHERE project_id=?", (project,)
+    for r in c.execute(q + " ORDER BY id DESC", a).fetchall():
+        x = dict(r)
+        fs, lg, p = files.get(r["id"], []), last.get(r["id"]), prj.get(r["project_id"])
+        x.update({"n_files": len(fs), "last_ver": ("V%d" % fs[-1]["ver"]) if fs else "", "last_ver_src": fs[-1]["src"] if fs else "",
+                  "last_log_date": lg["log_date"] if lg else None, "last_log": lg["content"] if lg else "",
+                  "project": ("%s %s" % (p["case_id"], p["name"])) if p else "", "project_case": p["case_id"] if p else "",
+                  "done": r["status"] in CT_DONE})
+        out.append(x)
+    return out
+
+
+def ct_full(c, cid):
+    r = c.execute("SELECT * FROM pm_contracts WHERE id=?", (cid,)).fetchone()
+    if not r:
+        raise ApiError("找不到這份合約（可能已刪除）", 404)
+    x = dict(r)
+    p = c.execute("SELECT id, case_id, name FROM pm_projects WHERE id=?", (r["project_id"],)).fetchone() if r["project_id"] else None
+    x["project"] = dict(p) if p else None
+    x["files"] = rows(c.execute("SELECT id, ver, src, name, size, note, uploaded_by, uploaded_at FROM pm_ct_files WHERE contract_id=? ORDER BY ver DESC", (cid,)))
+    x["logs"] = rows(c.execute("""SELECT id, log_date, content, file_id, created_by, created_at, updated_by, updated_at FROM pm_ct_logs
+                                  WHERE contract_id=? ORDER BY COALESCE(log_date,'') DESC, id DESC""", (cid,)))
+    return x
+
+
+def ct_note_logs(note, year):
+    """備註欄逐行轉進度紀錄：開頭為「7/15」「2026/7/15」者帶入日期（沒寫年用合約年度），其他行併入前一筆或無日期"""
+    out = []
+    for ln in (note or "").splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        m = re.match(r"^(?:(\d{4})[/\-.])?(\d{1,2})[/\-.](\d{1,2})\s*[:：、，,]?\s*(.*)$", ln)
+        if m:
+            y, mo, dd = int(m.group(1) or year), int(m.group(2)), int(m.group(3))
+            try:
+                dt = datetime.date(y, mo, dd).isoformat()
+            except ValueError:
+                dt = None
+            out.append([dt, (m.group(4) or ln).strip() or ln])
+        elif out:
+            out[-1][1] += "\n" + ln
+        else:
+            out.append([None, ln])
+    return out
+
+
+def ct_import(c, user, data, dry=True):
+    """匯入《合約審閱申請表》：依表頭名稱對應；合約編號（審查）相同視為重複（略過）；備註逐行轉為進度紀錄"""
+    try:
+        tbl = read_xlsx(data)
+    except Exception:
+        raise ApiError("無法讀取這個檔案，請使用 .xlsx 格式（可先下載匯入範本）")
+    hi = next((i for i, r in enumerate(tbl[:10]) if r and any(str(v or "").strip() in ("合約名稱", "合約進度") for v in r)), None)
+    if hi is None:
+        raise ApiError("找不到表頭（需包含「合約名稱」欄位）")
+    names = {lab: k for k, lab in CT_IMPORT}
+    names.update(CT_ALIAS)
+    norm = lambda s: re.sub(r"\s+", "", str(s or "")).replace("（", "(").replace("）", ")")  # noqa: E731
+    nmap = {norm(k): v for k, v in names.items()}
+    cols = {}
+    for j, h in enumerate(tbl[hi]):
+        k = nmap.get(norm(h))
+        if k and k not in cols:
+            cols[k] = j
+    if "name" not in cols:
+        raise ApiError("找不到「合約名稱」欄位")
+    sts, types = opt_list(c, "pm_ct_status"), opt_list(c, "pm_ct_type")
+    staff = {r["name_zh"] for r in c.execute("SELECT name_zh FROM staff")}
+    seen, res, add_types = set(), [], []
+    for i, row in enumerate(tbl[hi + 1:], hi + 2):
+        g = lambda k: row[cols[k]] if k in cols and cols[k] < len(row) else None  # noqa: E731
+        if not any(v not in (None, "") for v in row) or not txt(g("name")):
+            if any(txt(v) for k, v in ((k, g(k)) for k in cols if k != "name")):
+                res.append({"row": i, "state": "錯誤", "msg": "缺少合約名稱"})
+            continue
+        d = {k: g(k) for k in cols}
+        for k in ("start_date", "end_date"):
+            if isinstance(d.get(k), (int, float)):
+                d[k] = excel_date(d[k])
+        item = {"row": i, "name": txt(d.get("name")), "review_no": txt(d.get("review_no")) or "", "status": txt(d.get("status")) or ""}
+        try:
+            if d.get("ctype") and txt(d["ctype"]) not in types and txt(d["ctype"]) not in add_types:
+                add_types.append(txt(d["ctype"]))
+            if txt(d.get("status")) and txt(d["status"]) not in sts:
+                raise ApiError("合約進度「%s」不在選單中" % txt(d["status"]))
+            pj = txt(d.pop("project", None))
+            if pj:
+                p = c.execute("SELECT id FROM pm_projects WHERE case_id=?", (pj,)).fetchone()
+                if not p:
+                    raise ApiError("找不到案件ID「%s」的專案" % pj)
+                d["project_id"] = p["id"]
+            rn = txt(d.get("review_no"))
+            if rn and (rn in seen or c.execute("SELECT 1 FROM pm_contracts WHERE review_no=?", (rn,)).fetchone()):
+                item.update(state="重複", msg="合約編號（審查）已存在，略過")
+                res.append(item)
+                continue
+            if not rn and c.execute("SELECT 1 FROM pm_contracts WHERE name=? AND COALESCE(counterparty,'')=?",
+                                    (txt(d.get("name")), txt(d.get("counterparty")) or "")).fetchone():
+                item.update(state="重複", msg="已有相同合約名稱與對造方的合約，略過")
+                res.append(item)
+                continue
+            if rn:
+                seen.add(rn)
+            note = txt(d.get("note"))
+            logs = ct_note_logs(note, int((excel_date(d.get("start_date")) or str(datetime.date.today().year))[:4]))
+            d["note"] = None if logs else note
+            if d.get("our_contact") and txt(d["our_contact"]) not in staff:
+                item["warn"] = "我方窗口「%s」不在人員管理中（仍會匯入）" % txt(d["our_contact"])
+            for t in add_types:
+                if not c.execute("SELECT 1 FROM options WHERE category='pm_ct_type' AND value=?", (t,)).fetchone():
+                    c.execute("INSERT INTO options(category, value, sort) VALUES('pm_ct_type',?,?)", (t, 999))
+            o = ct_clean(c, d)
+            item.update(state="新增", logs=len(logs), status=o["status"])
+            if not dry:
+                o.update(created_at=now(), created_by=user["email"], updated_at=now(), updated_by=user["email"])
+                ks = list(o)
+                cid = c.execute("INSERT INTO pm_contracts(%s) VALUES(%s)" % (",".join(ks), ",".join("?" * len(ks))), [o[k] for k in ks]).lastrowid
+                for dt, tx in logs:
+                    c.execute("INSERT INTO pm_ct_logs(contract_id, log_date, content, created_by, created_at) VALUES(?,?,?,?,?)",
+                              (cid, dt, tx[:2000], user["email"], now()))
+                audit(c, user, "匯入合約", ct_label(o), "第 %d 列；進度紀錄 %d 筆" % (i, len(logs)), rec=("pm_contracts", cid))
+                item["id"] = cid
+        except ApiError as e:
+            item.update(state="錯誤", msg=str(e))
+        res.append(item)
+    return {"rows": res, "new_types": add_types, "count": {s: sum(1 for x in res if x["state"] == s) for s in ("新增", "重複", "錯誤")}}
+
+
 def pm_file_dir(pid):
     return os.path.join(os.path.dirname(DB_PATH), "附件", "專案管理", str(pid))
 
@@ -4390,6 +4698,191 @@ class Handler(BaseHTTPRequestHandler):
         if res == "next-id" and method == "GET":
             need("pm_projects")
             return self.send_json({"case_id": pm_next_case_id(c, txt(self.query.get("no")), txt(self.query.get("type")))})
+
+        # ---------- 合約（v0.89）：清單、明細、進度紀錄、版本檔案、匯入
+        if res in ("contracts", "ct-logs", "ct-files"):
+            need("pm_contracts")
+            if res == "contracts" and method == "GET" and pid is None and len(parts) > 2 and parts[2] == "next-no":
+                return self.send_json({"review_no": ct_next_no(c, txt(self.query.get("year")))})
+            if res == "contracts" and method == "GET" and pid is None and len(parts) > 2 and parts[2] == "template":
+                cols = [{"t": lab} for _, lab in CT_IMPORT]
+                for col, (k, _) in zip(cols, CT_IMPORT):
+                    if k == "status":
+                        col["opts"] = opt_list(c, "pm_ct_status")
+                    elif k == "ctype":
+                        col["opts"] = opt_list(c, "pm_ct_type")
+                    elif k == "amount":
+                        col["type"] = "money"
+                b = build_xlsx("合約審閱申請表", cols, [])
+                return send_file_bytes(self, b, "xlsx")
+            if res == "contracts" and method == "POST" and pid is None and len(parts) > 2 and parts[2] == "import":
+                need("pm_contracts", "create")
+                b = self.body()
+                if not b:
+                    raise ApiError("沒有收到檔案")
+                dry = self.query.get("dry") == "1"
+                out = ct_import(c, user, b, dry)
+                if dry:
+                    c.rollback()
+                else:
+                    audit(c, user, "匯入合約", "%d 筆" % out["count"]["新增"], "重複略過 %d 筆；錯誤 %d 筆" % (out["count"]["重複"], out["count"]["錯誤"]))
+                return self.send_json(out)
+            if res == "contracts" and pid is None:
+                if method == "GET":
+                    pj = self.query.get("project")
+                    return self.send_json({"rows": ct_list(c, int(pj) if pj and str(pj).isdigit() else None),
+                                           "done": list(CT_DONE), "next_no": ct_next_no(c)})
+                if method == "POST":
+                    need("pm_contracts", "create")
+                    d = self.jbody()
+                    o = ct_clean(c, d)
+                    o.update(created_at=now(), created_by=user["email"], updated_at=now(), updated_by=user["email"])
+                    ks = list(o)
+                    cid = c.execute("INSERT INTO pm_contracts(%s) VALUES(%s)" % (",".join(ks), ",".join("?" * len(ks))), [o[k] for k in ks]).lastrowid
+                    lg = txt(d.get("first_log"))
+                    if lg:
+                        c.execute("INSERT INTO pm_ct_logs(contract_id, log_date, content, created_by, created_at) VALUES(?,?,?,?,?)",
+                                  (cid, pm_date(d.get("first_log_date"), "紀錄日期") or datetime.date.today().isoformat(), lg[:2000], user["email"], now()))
+                    audit(c, user, "新增合約", ct_label(o), "；".join("%s：%s" % (CT_LABELS[k], ct_show(c, k, o[k])) for k in CT_FIELDS if o[k] not in (None, "")),
+                          rec=("pm_contracts", cid))
+                    return self.send_json({"id": cid})
+                raise ApiError("not found", 404)
+            if res == "contracts":
+                old = c.execute("SELECT * FROM pm_contracts WHERE id=?", (pid,)).fetchone()
+                if not old:
+                    raise ApiError("找不到這份合約（可能已刪除）", 404)
+                lab = ct_label(old)
+                if method == "GET" and not sub:
+                    return self.send_json(ct_full(c, pid))
+                if method == "PUT" and not sub:
+                    need("pm_contracts", "edit")
+                    o = ct_clean(c, self.jbody(), pid)
+                    ch = [{"label": CT_LABELS[k], "old": ct_show(c, k, old[k]), "new": ct_show(c, k, o[k])} for k in CT_FIELDS
+                          if (old[k] if old[k] != "" else None) != o[k]]
+                    if ch:
+                        o.update(updated_at=now(), updated_by=user["email"])
+                        c.execute("UPDATE pm_contracts SET %s WHERE id=?" % ",".join("%s=?" % k for k in o), list(o.values()) + [pid])
+                        audit(c, user, "修改合約", ct_label(o), "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch),
+                              rec=("pm_contracts", pid), changes=ch)
+                    return self.send_json({"ok": True})
+                if method == "DELETE" and not sub:
+                    need("pm_contracts", "delete")
+                    data = {"row": dict(old), "logs": rows(c.execute("SELECT * FROM pm_ct_logs WHERE contract_id=?", (pid,))),
+                            "files": rows(c.execute("SELECT * FROM pm_ct_files WHERE contract_id=?", (pid,)))}
+                    trash_put(c, user, "pm_contracts", pid, lab, "進度紀錄 %d 筆；檔案 %d 個" % (len(data["logs"]), len(data["files"])), data)
+                    c.execute("DELETE FROM pm_ct_logs WHERE contract_id=?", (pid,))
+                    c.execute("DELETE FROM pm_ct_files WHERE contract_id=?", (pid,))
+                    c.execute("DELETE FROM pm_contracts WHERE id=?", (pid,))
+                    audit(c, user, "刪除合約", lab, "移到回收桶", rec=("pm_contracts", pid))
+                    return self.send_json({"ok": True})
+                if method == "POST" and sub == "logs":
+                    need("pm_contracts", "edit")
+                    d = self.jbody()
+                    tx_ = txt(d.get("content"))
+                    if not tx_:
+                        raise ApiError("請填寫進度說明")
+                    dt = pm_date(d.get("log_date"), "紀錄日期") or datetime.date.today().isoformat()
+                    fid = d.get("file_id") or None
+                    if fid and not c.execute("SELECT 1 FROM pm_ct_files WHERE id=? AND contract_id=?", (fid, pid)).fetchone():
+                        raise ApiError("對應的版本檔案不存在")
+                    lid = c.execute("INSERT INTO pm_ct_logs(contract_id, log_date, content, file_id, created_by, created_at) VALUES(?,?,?,?,?,?)",
+                                    (pid, dt, tx_[:2000], fid, user["email"], now())).lastrowid
+                    c.execute("UPDATE pm_contracts SET updated_at=?, updated_by=? WHERE id=?", (now(), user["email"], pid))
+                    audit(c, user, "新增合約進度紀錄", lab, "%s %s" % (dt, tx_[:200]), rec=("pm_ct_logs", lid, pid))
+                    return self.send_json({"id": lid})
+                if method == "POST" and sub == "files":
+                    need("pm_contracts", "edit")
+                    b = self.body()
+                    if not b:
+                        raise ApiError("沒有收到檔案")
+                    if len(b) > PM_FILE_MAX:
+                        raise ApiError("檔案不可超過 20 MB")
+                    name = unquote(self.headers.get("X-Filename") or "檔案")
+                    name = re.sub(r'[\\/:*?"<>|\r\n]+', "_", os.path.basename(name)).strip() or "檔案"
+                    src = unquote(self.headers.get("X-Src") or "") or None
+                    if src and src not in opt_list(c, "pm_ct_src"):
+                        raise ApiError("檔案來源「%s」不在選單中" % src)
+                    note = (unquote(self.headers.get("X-Note") or "").strip() or None)
+                    if note and len(note) > 500:
+                        raise ApiError("版本說明太長（最多 500 字）")
+                    # 版本號只增不減：刪除過的版本號不再使用（ver_seq 記錄已用過的最大號）
+                    ver = max(old["ver_seq"] or 0, c.execute("SELECT MAX(ver) AS m FROM pm_ct_files WHERE contract_id=?", (pid,)).fetchone()["m"] or 0) + 1
+                    fid = c.execute("""INSERT INTO pm_ct_files(contract_id, ver, src, name, size, note, uploaded_by, uploaded_at)
+                                       VALUES(?,?,?,?,?,?,?,?)""", (pid, ver, src, name[:150], len(b), note, user["email"], now())).lastrowid
+                    c.execute("UPDATE pm_ct_files SET path=? WHERE id=?", (ct_file_save(c, fid, pid, name, b), fid))
+                    c.execute("UPDATE pm_contracts SET updated_at=?, updated_by=?, ver_seq=? WHERE id=?", (now(), user["email"], ver, pid))
+                    audit(c, user, "上傳合約版本", lab, "V%d %s（%s，%d KB）%s" % (ver, name, src or "未標示來源", max(1, len(b) // 1024), "；" + note if note else ""),
+                          rec=("pm_ct_files", fid, pid))
+                    return self.send_json({"id": fid, "ver": ver})
+                raise ApiError("not found", 404)
+            if res == "ct-logs" and pid:
+                lg = c.execute("SELECT * FROM pm_ct_logs WHERE id=?", (pid,)).fetchone()
+                if not lg:
+                    raise ApiError("找不到這筆進度紀錄", 404)
+                k = c.execute("SELECT * FROM pm_contracts WHERE id=?", (lg["contract_id"],)).fetchone()
+                need("pm_contracts", "edit")
+                if method == "PUT":
+                    d = self.jbody()
+                    tx_ = txt(d.get("content"))
+                    if not tx_:
+                        raise ApiError("請填寫進度說明")
+                    dt = pm_date(d.get("log_date"), "紀錄日期") or lg["log_date"]
+                    fid = d.get("file_id") or None
+                    if fid and not c.execute("SELECT 1 FROM pm_ct_files WHERE id=? AND contract_id=?", (fid, lg["contract_id"])).fetchone():
+                        raise ApiError("對應的版本檔案不存在")
+                    ch = [x for x in ({"label": "進度紀錄日期", "old": lg["log_date"] or "", "new": dt or ""},
+                                      {"label": "進度說明", "old": lg["content"] or "", "new": tx_[:2000]}) if x["old"] != x["new"]]
+                    c.execute("UPDATE pm_ct_logs SET log_date=?, content=?, file_id=?, updated_by=?, updated_at=? WHERE id=?",
+                              (dt, tx_[:2000], fid, user["email"], now(), pid))
+                    if ch:
+                        audit(c, user, "修改合約進度紀錄", ct_label(k), "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch),
+                              rec=("pm_ct_logs", pid, lg["contract_id"]), changes=ch)
+                    return self.send_json({"ok": True})
+                if method == "DELETE":
+                    c.execute("DELETE FROM pm_ct_logs WHERE id=?", (pid,))
+                    audit(c, user, "刪除合約進度紀錄", ct_label(k), "%s %s" % (lg["log_date"] or "", (lg["content"] or "")[:200]),
+                          rec=("pm_ct_logs", pid, lg["contract_id"]))
+                    return self.send_json({"ok": True})
+                raise ApiError("not found", 404)
+            if res == "ct-files" and pid:
+                f = c.execute("SELECT * FROM pm_ct_files WHERE id=?", (pid,)).fetchone()
+                if not f:
+                    raise ApiError("找不到這個檔案", 404)
+                k = c.execute("SELECT * FROM pm_contracts WHERE id=?", (f["contract_id"],)).fetchone()
+                if method == "GET":
+                    b = ct_file_read(c, f)
+                    self.send_response(200)
+                    self.send_header("Content-Type", mimetypes.guess_type(f["name"])[0] or "application/octet-stream")
+                    self.send_header("Content-Disposition", "attachment; filename*=UTF-8''%s" % quote(f["name"]))
+                    self.send_header("Content-Length", str(len(b)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                if method == "PUT":
+                    need("pm_contracts", "edit")
+                    d = self.jbody()
+                    src, note = txt(d.get("src")), txt(d.get("note"))
+                    if src and src not in opt_list(c, "pm_ct_src"):
+                        raise ApiError("檔案來源「%s」不在選單中" % src)
+                    if note and len(note) > 500:
+                        raise ApiError("版本說明太長（最多 500 字）")
+                    ch = [x for x in ({"label": "V%d 來源" % f["ver"], "old": f["src"] or "", "new": src or ""},
+                                      {"label": "V%d 說明" % f["ver"], "old": f["note"] or "", "new": note or ""}) if x["old"] != x["new"]]
+                    c.execute("UPDATE pm_ct_files SET src=?, note=? WHERE id=?", (src, note, pid))
+                    if ch:
+                        audit(c, user, "修改合約版本說明", ct_label(k), "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch),
+                              rec=("pm_ct_files", pid, f["contract_id"]), changes=ch)
+                    return self.send_json({"ok": True})
+                if method == "DELETE":
+                    need("pm_contracts", "delete")
+                    c.execute("DELETE FROM pm_ct_files WHERE id=?", (pid,))
+                    c.execute("UPDATE pm_ct_logs SET file_id=NULL WHERE file_id=?", (pid,))
+                    ct_file_remove(f, c)
+                    audit(c, user, "刪除合約版本", ct_label(k), "V%d %s（版本號不再重複使用）" % (f["ver"], f["name"]), rec=("pm_ct_files", pid, f["contract_id"]))
+                    return self.send_json({"ok": True})
+                raise ApiError("not found", 404)
+            raise ApiError("not found", 404)
 
         # ---------- 專案
         if res == "projects":
@@ -5011,6 +5504,17 @@ class Handler(BaseHTTPRequestHandler):
                 row_insert(c, "opp_logs", lg)
             audit(c, user, "還原機會案源", row.get("customer") or "", "連同進度紀錄 %d 筆；自回收桶還原" % len(data.get("logs") or []),
                   rec=("opportunities", row["id"]))
+        elif kind == "pm_contracts":
+            if row.get("review_no") and c.execute("SELECT 1 FROM pm_contracts WHERE review_no=?", (row["review_no"],)).fetchone():
+                raise ApiError("已有合約編號「%s」的合約，無法還原（請先改掉其中一個的合約編號）" % row["review_no"])
+            if row.get("project_id") and not c.execute("SELECT 1 FROM pm_projects WHERE id=?", (row["project_id"],)).fetchone():
+                row["project_id"] = None
+            row_insert(c, "pm_contracts", row)
+            for t2, tb in (("logs", "pm_ct_logs"), ("files", "pm_ct_files")):
+                for x in data.get(t2) or []:
+                    row_insert(c, tb, x)
+            audit(c, user, "還原合約", ct_label(row), "連同進度紀錄 %d 筆、檔案 %d 個；自回收桶還原" % (len(data.get("logs") or []), len(data.get("files") or [])),
+                  rec=("pm_contracts", row["id"]))
         elif kind == "pm_projects":
             if c.execute("SELECT 1 FROM pm_projects WHERE case_id=?", (row["case_id"],)).fetchone():
                 raise ApiError("已有案件ID「%s」的專案，無法還原（請先改掉其中一個的案件ID）" % row["case_id"])
@@ -6306,24 +6810,28 @@ class Handler(BaseHTTPRequestHandler):
                 out = []
                 for r in c.execute("SELECT * FROM trash ORDER BY deleted_at DESC, id DESC").fetchall():
                     kname, page = TRASH_KINDS.get(r["kind"], (r["kind"], None))
-                    if not page or not perms[page]["view"] or not dom_ok(scope, "view", r["domain"], c, r["sub_domain"], r["ydate"]):
+                    nd = r["kind"] in TRASH_NODOM
+                    if not page or not perms[page]["view"] or not (nd or dom_ok(scope, "view", r["domain"], c, r["sub_domain"], r["ydate"])):
                         continue
                     left = TRASH_DAYS - (datetime.datetime.now() - datetime.datetime.strptime(r["deleted_at"], "%Y-%m-%d %H:%M:%S")).days
                     dn = c.execute("SELECT name FROM users WHERE email=?", (r["deleted_by"],)).fetchone()
                     out.append({"id": r["id"], "kind": r["kind"], "kind_name": kname, "label": r["label"], "detail": r["detail"],
                                 "domain": r["domain"], "sub_domain": r["sub_domain"], "deleted_by": r["deleted_by"],
                                 "deleted_by_name": dn["name"] if dn else "", "deleted_at": r["deleted_at"], "days_left": max(0, left),
-                                "can_restore": bool(perms[page]["delete"] and dom_ok(scope, "edit", r["domain"], c, r["sub_domain"], r["ydate"]))})
+                                "can_restore": bool(perms[page]["delete"] and (nd or dom_ok(scope, "edit", r["domain"], c, r["sub_domain"], r["ydate"])))})
                 return self.send_json({"rows": out, "days": TRASH_DAYS, "can_purge": bool(perms["trash"]["edit"])})
             t = c.execute("SELECT * FROM trash WHERE id=?", (rid,)).fetchone() if rid else None
             if not t:
                 raise ApiError("回收桶中找不到這筆資料（可能已還原或永久刪除）", 404)
             kname, page = TRASH_KINDS[t["kind"]]
             need(page)
-            need_dom(scope, t["domain"], "view", c, t["sub_domain"], t["ydate"])
+            nd = t["kind"] in TRASH_NODOM
+            if not nd:
+                need_dom(scope, t["domain"], "view", c, t["sub_domain"], t["ydate"])
             if method == "POST" and sub == "restore":
                 need(page, "delete")
-                need_dom(scope, t["domain"], "edit", c, t["sub_domain"], t["ydate"])
+                if not nd:
+                    need_dom(scope, t["domain"], "edit", c, t["sub_domain"], t["ydate"])
                 return self.send_json(self.trash_restore(c, user, t))
             if method == "DELETE":
                 need("trash", "edit")
@@ -6343,6 +6851,18 @@ class Handler(BaseHTTPRequestHandler):
             out = rows(c.execute("""SELECT a.at, a.user_email, u.name AS user_name, a.action, a.target, a.detail, a.rec_kind, a.changes
                                     FROM audit a LEFT JOIN users u ON u.email=a.user_email
                                     WHERE (a.rec_kind='pm_projects' AND a.rec_id=?) OR (a.rec_kind IN ('pm_checks','pm_members') AND a.rec_parent=?)
+                                    ORDER BY a.id DESC LIMIT 500""", (hid, hid)))
+            for x in out:
+                x["changes"] = json.loads(x["changes"]) if x["changes"] else []
+            return self.send_json({"rows": hist_names(c, out)})
+        if res == "history" and method == "GET" and len(parts) > 2 and parts[1] == "pm_contracts":
+            need("pm_contracts")
+            hid = int(parts[2]) if parts[2].isdigit() else 0
+            if not c.execute("SELECT 1 FROM pm_contracts WHERE id=?", (hid,)).fetchone():
+                raise ApiError("找不到這筆資料", 404)
+            out = rows(c.execute("""SELECT a.at, a.user_email, u.name AS user_name, a.action, a.target, a.detail, a.rec_kind, a.changes
+                                    FROM audit a LEFT JOIN users u ON u.email=a.user_email
+                                    WHERE (a.rec_kind='pm_contracts' AND a.rec_id=?) OR (a.rec_kind IN ('pm_ct_logs','pm_ct_files') AND a.rec_parent=?)
                                     ORDER BY a.id DESC LIMIT 500""", (hid, hid)))
             for x in out:
                 x["changes"] = json.loads(x["changes"]) if x["changes"] else []

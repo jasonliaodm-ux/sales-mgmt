@@ -6,6 +6,7 @@
 PostgreSQL：設定 TEST_PG_URL（測試專用資料庫，會清空 public schema）後執行，例：
       TEST_PG_URL=postgresql://postgres@localhost:5432/salestest python tests/test_api.py
 """
+import datetime
 import http.cookiejar
 import io
 import json
@@ -1038,6 +1039,85 @@ def run(log):
     run_v079(log)
     run_v084(log)
     run_v087(log)
+    run_v089(log)
+
+
+def run_v089(log):
+    """v0.89：合約（清單、自動編號、進度紀錄、版本檔案、權限、回收桶、匯入）"""
+    A = ADMIN_OP[0]
+    s, r = call(A, "GET", "/api/pm/contracts")
+    y = datetime.date.today().year
+    check("合約：清單與下一個合約編號", s == 200 and r["next_no"] == "InSynerger-S%d0001" % y, r.get("next_no"))
+    check("合約：合約名稱必填", call(A, "POST", "/api/pm/contracts", {"status": "草擬中"})[0] == 400)
+    check("合約：合約進度須在選單中", call(A, "POST", "/api/pm/contracts", {"name": "x", "status": "亂寫"})[0] == 400)
+    check("合約：終止日不可早於起始日", call(A, "POST", "/api/pm/contracts", {"name": "x", "start_date": "2026-05-01", "end_date": "2026-04-01"})[0] == 400)
+    pid = call(A, "POST", "/api/pm/projects", {"name": "合約測試專案"})[1]["id"]
+    s, r = call(A, "POST", "/api/pm/contracts", {"name": "測試保密協議", "review_no": "InSynerger-S%d0001" % y, "status": "乙方審查中", "ctype": "NDA",
+                                                 "party_a": "思納捷", "party_b": "新一智能", "counterparty": "新一智能", "amount": "120,000",
+                                                 "start_date": "2026/6/10", "end_date": "2028-12-31", "project_id": pid,
+                                                 "first_log": "提供第一版給對方", "first_log_date": "2026-06-01"})
+    check("合約：新增（含第一筆進度紀錄）", s == 200, r)
+    cid = r.get("id")
+    check("合約：合約編號（審查）不可重複", call(A, "POST", "/api/pm/contracts", {"name": "y", "review_no": "InSynerger-S%d0001" % y})[0] == 400)
+    check("合約：下一個編號接續最大號", call(A, "GET", "/api/pm/contracts/next-no")[1]["review_no"] == "InSynerger-S%d0002" % y)
+    s, r = call(A, "POST", "/api/pm/contracts/%d/files" % cid, raw=b"v1", headers={"X-Filename": urllib.parse.quote("保密協議_v1.docx"), "X-Src": urllib.parse.quote("我方送出")})
+    s2, r2 = call(A, "POST", "/api/pm/contracts/%d/files" % cid, raw=b"version two", headers={"X-Filename": urllib.parse.quote("保密協議_對方修訂.docx"),
+                                                                                              "X-Src": urllib.parse.quote("對方回覆"), "X-Note": urllib.parse.quote("對方修改第5條")})
+    check("合約：上傳版本自動編號 V1、V2", s == 200 and r["ver"] == 1 and s2 == 200 and r2["ver"] == 2, (r, r2))
+    check("合約：檔案來源須在選單中", call(A, "POST", "/api/pm/contracts/%d/files" % cid, raw=b"x", headers={"X-Src": urllib.parse.quote("亂寫")})[0] == 400)
+    s, b = call(A, "GET", "/api/pm/ct-files/%d" % r["id"])
+    check("合約：可下載舊版本", s == 200 and b == b"v1")
+    check("合約：進度紀錄可對應版本", call(A, "POST", "/api/pm/contracts/%d/logs" % cid, {"log_date": "2026-06-15", "content": "收到對方修訂版", "file_id": r2["id"]})[0] == 200)
+    check("合約：進度紀錄說明必填", call(A, "POST", "/api/pm/contracts/%d/logs" % cid, {"log_date": "2026-06-15"})[0] == 400)
+    d = call(A, "GET", "/api/pm/contracts/%d" % cid)[1]
+    check("合約：明細含進度紀錄（新到舊）與版本（新到舊）", [g["content"] for g in d["logs"]] == ["收到對方修訂版", "提供第一版給對方"]
+          and [x["ver"] for x in d["files"]] == [2, 1] and d["files"][0]["note"] == "對方修改第5條" and d["amount"] == 120000 and d["project"]["id"] == pid, d)
+    check("合約：刪除版本後版本號不重複使用", call(A, "DELETE", "/api/pm/ct-files/%d" % r2["id"])[0] == 200 and
+          call(A, "POST", "/api/pm/contracts/%d/files" % cid, raw=b"v3", headers={"X-Filename": "v3.pdf"})[1]["ver"] == 3)
+    d = call(A, "GET", "/api/pm/contracts/%d" % cid)[1]
+    check("合約：刪除版本時進度紀錄的對應清除", all(g["file_id"] is None for g in d["logs"]), d["logs"])
+    s, _ = call(A, "PUT", "/api/pm/contracts/%d" % cid, dict({k: d[k] for k in ("name", "review_no", "ctype", "party_a", "party_b", "counterparty", "start_date", "end_date", "amount", "project_id")},
+                                                              status="甲方已用印乙方用印中", formal_no="AG260713-106"))
+    check("合約：修改進度與正式合約編號", s == 200)
+    h = call(A, "GET", "/api/history/pm_contracts/%d" % cid)[1]["rows"]
+    check("合約：更新歷程含修改、版本與進度紀錄", any(c["label"] == "合約進度" and c["new"] == "甲方已用印乙方用印中" for x in h for c in x["changes"])
+          and any(x["action"] == "上傳合約版本" for x in h) and any(x["action"] == "新增合約進度紀錄" for x in h), [x["action"] for x in h])
+    lst = call(A, "GET", "/api/pm/contracts?project=%d" % pid)[1]["rows"]
+    check("合約：可依專案列出並帶最新版本與最後進度", len(lst) == 1 and lst[0]["last_ver"] == "V3" and lst[0]["last_log"] == "收到對方修訂版"
+          and lst[0]["project_case"], lst)
+    # 權限：只有檢視
+    s_, r_ = call(A, "POST", "/api/admin/users", {"email": "ctv@corp.com.tw", "name": "合約檢視", "password": "Init1234", "must_change": False,
+                                                 "perms": {"pm_contracts": {"view": True}}})
+    V = client(); call(V, "POST", "/api/auth/login", {"email": "ctv@corp.com.tw", "password": "Init1234"})
+    check("合約：只有檢視權限可看、可下載", call(V, "GET", "/api/pm/contracts/%d" % cid)[0] == 200)
+    check("合約：只有檢視權限不可修改、上傳、刪除", call(V, "POST", "/api/pm/contracts/%d/logs" % cid, {"content": "x"})[0] == 403
+          and call(V, "POST", "/api/pm/contracts/%d/files" % cid, raw=b"x")[0] == 403 and call(V, "DELETE", "/api/pm/contracts/%d" % cid)[0] == 403)
+    # 刪除 → 回收桶 → 還原
+    check("合約：刪除移到回收桶", call(A, "DELETE", "/api/pm/contracts/%d" % cid)[0] == 200 and call(A, "GET", "/api/pm/contracts/%d" % cid)[0] == 404)
+    t = [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["kind"] == "pm_contracts"]
+    check("合約：回收桶可看到並可還原", t and t[0]["can_restore"] and call(A, "POST", "/api/trash/%d/restore" % t[0]["id"])[0] == 200, t)
+    d = call(A, "GET", "/api/pm/contracts/%d" % cid)[1]
+    check("合約：還原連同進度紀錄與檔案", len(d["logs"]) == 2 and len(d["files"]) == 2 and call(A, "GET", "/api/pm/ct-files/%d" % d["files"][0]["id"])[0] == 200, d)
+    # 匯入《合約審閱申請表》
+    hd = ["項次", "合約進度", "甲方", "乙方", "合約編號(審查)", "正式合約編號", "類型", "合約名稱", "對造方", "合約摘要", "申請人/信箱", "合約起始日", "合約終止日", "思納捷窗口", "業主窗口", "備註"]
+    xb = server.build_xlsx("合約審閱申請單", [{"t": h} for h in hd], [
+        [1, "甲方已用印乙方用印中", "雲寶", "思納捷", "InSynerger-S20260005", None, "採購", "設施盤點分包", "雲寶", "分包", "a@b.com", "2026-05-05", "2026-11-30", "廖賢文",
+         "張小姐\n0929", "7/15收到雲寶正本進行用印\n7/13雲寶通知紙本已寄出\n補充說明"],
+        [2, "乙方審查中", "思納捷", "新一", "InSynerger-S%d0001" % y, None, "NDA", "重複的", "新一", None, None, None, None, None, None, None],
+        [3, "亂寫進度", "思納捷", "新一", None, None, None, "錯誤的", None, None, None, None, None, None, None, None],
+        [4, "甲方審查中", "惇陽", "思納捷", None, None, "新類型測試", "沒有編號的合約", "惇陽", None, None, "2026-02-07", "2026-06-26", None, None, "8/7收到電子檔"]])
+    s, r = call(A, "POST", "/api/pm/contracts/import?dry=1", raw=xb)
+    check("合約匯入：預覽", s == 200 and r["count"] == {"新增": 2, "重複": 1, "錯誤": 1} and r["new_types"] == ["新類型測試"], r)
+    check("合約匯入：預覽不寫入", len(call(A, "GET", "/api/pm/contracts")[1]["rows"]) == 1)
+    s, r = call(A, "POST", "/api/pm/contracts/import", raw=xb)
+    rows_ = {x["name"]: x for x in call(A, "GET", "/api/pm/contracts")[1]["rows"]}
+    check("合約匯入：寫入", s == 200 and r["count"]["新增"] == 2 and "設施盤點分包" in rows_ and rows_["沒有編號的合約"]["ctype"] == "新類型測試", r)
+    d = call(A, "GET", "/api/pm/contracts/%d" % rows_["設施盤點分包"]["id"])[1]
+    check("合約匯入：備註逐行轉進度紀錄（帶年度）", [(g["log_date"], g["content"]) for g in d["logs"]] == [("2026-07-15", "收到雲寶正本進行用印"), ("2026-07-13", "雲寶通知紙本已寄出\n補充說明")]
+          and not d["note"], d["logs"])
+    check("合約匯入：類型自動加入選單", "新類型測試" in call(A, "GET", "/api/options")[1]["pm_ct_type"])
+    s, b = call(A, "GET", "/api/pm/contracts/template")
+    check("合約：匯入範本可下載", s == 200 and b[:2] == b"PK")
 
 
 def run_v087(log):

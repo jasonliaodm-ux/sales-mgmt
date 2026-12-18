@@ -165,6 +165,13 @@ tr.child td:nth-child(2){padding-left:30px}
 .idle-mask{position:fixed;inset:0;z-index:10000;background:rgba(20,30,50,.45);display:none;align-items:center;justify-content:center}.idle-mask.on{display:flex}
 .idle-box{background:#fff;border-radius:12px;padding:22px 24px 18px;width:min(380px,92vw);box-shadow:0 10px 40px rgba(0,0,0,.25)}
 .idle-t{font-size:17px;font-weight:700;margin-bottom:8px}.idle-m{line-height:1.7}.idle-m b{color:#c0392b}.idle-b{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.ct-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}
+@media(max-width:1100px){.ct-grid{grid-template-columns:1fr}}
+table.kv{width:100%;border-collapse:collapse}table.kv th{width:132px;text-align:left;color:var(--muted);font-weight:500;vertical-align:top;padding:5px 8px 5px 0;white-space:nowrap}table.kv td{padding:5px 0;vertical-align:top;word-break:break-word}
+.ct-add{display:grid;grid-template-columns:150px 1fr auto;gap:6px;margin-bottom:10px}.ct-add textarea{grid-column:1/3}.ct-add button{align-self:stretch}
+.ct-tl{max-height:560px;overflow:auto}.ct-tl .it{display:grid;grid-template-columns:96px 1fr auto;gap:8px;padding:8px 0;border-top:1px solid var(--line)}.ct-tl .it:first-child{border-top:0}
+.ct-tl .dt{font-weight:600;color:#3d5a85;white-space:nowrap}.ct-tl .tx{line-height:1.6;word-break:break-word}.ct-tl .by{font-size:12px}.ct-tl .op{white-space:nowrap;font-size:13px}
+.ct-up{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}.ct-up #ctf-note{flex:1;min-width:220px}
 .hist-who{cursor:pointer;user-select:none;white-space:nowrap}.hist-who:hover{color:#1f5fa8}.hist-sw{margin-left:4px;color:#8a92a3;font-weight:400}
 body.gx-mode{overflow:hidden;background:#f3f5f9}
 #gx{position:fixed;inset:0;display:flex;flex-direction:column;background:#f3f5f9}
@@ -886,6 +893,24 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
     <div class="note">點兩下專案開啟明細。可看到的專案：您有權查看的應用領域，以及您是成員的專案（依「人員管理」的 Email 或姓名對應登入帳號）。</div>
   </div>
   <div id="pmp-detail" class="hidden"></div>
+</section>
+
+<section class="page" id="p-pm_contracts">
+  <div id="ct-list">
+    <div class="bar">
+      <h2>合約</h2>
+      <input id="ct-q" placeholder="搜尋編號／合約名稱／對造方／專案／進度" style="width:280px">
+      <select id="ct-status" title="依合約進度篩選；預設只看進行中（未完成、未終止）"></select>
+      <span class="sp"></span>
+      <button class="pri" data-perm="pm_contracts.create" onclick="ctEdit(0)">＋ 新增合約</button>
+      <button data-perm="pm_contracts.create" onclick="ctImport()" title="匯入《合約審閱申請表》格式的 Excel">匯入</button>
+      <button onclick="clearColFilters('ct-table')">清除欄位篩選</button><button onclick="colSettings('ct-table')">欄位</button>
+      <button data-perm="pm_contracts.export" onclick="exportGrid('ct-table','合約清單','pm_contracts')">匯出 ▾</button>
+    </div>
+    <div class="tw"><table id="ct-table"></table></div>
+    <div class="note">點兩下合約開啟明細，可記錄進度往來、上傳各版本檔案（自動編 V1、V2…，舊版保留）。合約終止日已過但進度尚未完成者以紅色標示。</div>
+  </div>
+  <div id="ct-detail" class="hidden"></div>
 </section>
 
 <section class="page" id="p-pm_gantt">
@@ -1771,7 +1796,7 @@ document.addEventListener('visibilitychange', ()=>{ if(S.me && document.visibili
 
 // ======================================================= 啟動
 const PAGE_DEF = [['dashboard','簽約達成率看板'], ['revenue','營收達成率看板'], ['orders','已簽約訂單'], ['payments','收款明細'], ['opps','機會案源'], ['convert','資料轉換'], ['settings','目標與設定'],
-  ['pm_dash','專案總覽'], ['pm_projects','專案'], ['pm_gantt','專案期程'], ['pm_plan','甘特圖'], ['pm_load','人員投入'], ['pm_templates','生命週期範本'],
+  ['pm_dash','專案總覽'], ['pm_projects','專案'], ['pm_contracts','合約'], ['pm_gantt','專案期程'], ['pm_plan','甘特圖'], ['pm_load','人員投入'], ['pm_templates','生命週期範本'],
   ['logs','使用紀錄'], ['trash','回收桶'], ['admin','管理後台']];
 const pageOK = p => p==='admin' ? admOK() : p==='pm_plan' ? can('pm_gantt') : can(p);
 // 系統更新後，手機或分頁沿用舊網頁時自動重新載入（每個版號最多一次，避免重複載入）
@@ -1866,7 +1891,7 @@ function render(){
   if(!p) return toast('您的帳號目前沒有任何頁面權限，請洽系統管理者',1);
   if(p!==S.lastPage){ S.lastPage=p; track('瀏覽頁面', (PAGE_DEF.find(x=>x[0]===p)||[])[1]); }
   ({dashboard:renderDash, revenue:renderRev, orders:renderOrders, payments:renderPayments, opps:()=>{ renderOpps(); if(S.aview==='logs') renderOppLogTable(); }, settings:renderSettings, logs:renderLogs, convert:renderConvert, trash:renderTrash, admin:renderAdmin,
-    pm_dash:renderPmDash, pm_projects:renderPmProjects, pm_gantt:renderPmGantt, pm_plan:renderPmPlan, pm_load:renderPmLoad, pm_templates:renderPmTemplates}[p])();
+    pm_dash:renderPmDash, pm_projects:renderPmProjects, pm_gantt:renderPmGantt, pm_plan:renderPmPlan, pm_load:renderPmLoad, pm_templates:renderPmTemplates, pm_contracts:renderPmContracts}[p])();
 }
 window.addEventListener('hashchange', ()=>{
   if(S.gx) return;                                       // 關係圖獨立視窗不切換頁面
@@ -3867,7 +3892,7 @@ async function createUser(){
 }
 
 // ======================================================= 專案管理（v0.58）
-const PM_PAGES = ['pm_dash','pm_projects','pm_gantt','pm_plan','pm_load','pm_templates'];
+const PM_PAGES = ['pm_dash','pm_projects','pm_contracts','pm_gantt','pm_plan','pm_load','pm_templates'];
 const COMMON_PAGES = ['logs','trash','admin'];
 const sysOf = p => PM_PAGES.includes(p) ? 'pm' : COMMON_PAGES.includes(p) ? null : 'sales';
 const SYS_NAME = {sales:'業績管理系統', pm:'專案管理系統'};
@@ -3905,6 +3930,199 @@ async function pmLoad(){
   k.forEach((x,i)=>S[x]=v[i]);
 }
 async function pmReload(){ await pmLoad(); render(); }
+// ======================================================= 合約（v0.89）：審閱進度、進度紀錄、檔案版本
+const CT_DONE_DEF = ['雙方已用印（完成）','已終止／取消'];
+const ctIsDone = st => (S.ctL?.done || CT_DONE_DEF).includes(st);
+function ctTag(st){ if(!st) return ''; const c = ctIsDone(st) ? (st===CT_DONE_DEF[0] ? 'ok' : 'gray') : /用印/.test(st) ? 'ok' : 'warn'; return `<span class="tag ${c}">${esc(st)}</span>`; }
+const ctExpired = r => r.end_date && r.end_date < today() && !ctIsDone(r.status);
+async function ctLoad(){ S.ctL = await api('/api/pm/contracts'); }
+async function renderPmContracts(){
+  if(S.ctCur) return ctDetail(S.ctCur);
+  $('ct-list').classList.remove('hidden'); $('ct-detail').classList.add('hidden');
+  if(!S.ctL || S.ctStale){ S.ctStale = false; try{ await ctLoad(); }catch(e){ return toast(e.message,1); } }
+  const sts = S.options.pm_ct_status || [];
+  if(!$('ct-status').dataset.on){ $('ct-status').dataset.on = 1;
+    $('ct-status').innerHTML = `<option value="act">進行中（未完成）</option><option value="">全部進度</option>${sts.map(s=>`<option>${esc(s)}</option>`).join('')}`; }
+  const q = $('ct-q').value.trim().toLowerCase(), fs = $('ct-status').value;
+  const list = (S.ctL.rows||[]).filter(r=>(fs==='act' ? !ctIsDone(r.status) : !fs || r.status===fs) &&
+    (!q || [r.review_no, r.formal_no, r.name, r.counterparty, r.party_a, r.party_b, r.summary, r.project, r.our_contact, r.note, r.last_log].some(v=>(v||'').toLowerCase().includes(q))));
+  grid('ct-table', [
+    {k:'review_no', t:'合約編號（審查）'}, {k:'formal_no', t:'正式合約編號'}, {k:'status', t:'合約進度', h:r=>ctTag(r.status)}, {k:'ctype', t:'類型'},
+    {k:'name', t:'合約名稱', w:1, h:r=>`<b>${esc(r.name)}</b>`}, {k:'counterparty', t:'對造方'}, {k:'party_a', t:'甲方'}, {k:'party_b', t:'乙方'},
+    {k:'project', t:'對應專案', h:r=>r.project ? `<span title="${esc(r.project)}">${esc(r.project_case)}</span>` : ''},
+    {k:'start_date', t:'合約起始日'}, {k:'end_date', t:'合約終止日', h:r=>r.end_date ? (ctExpired(r) ? `<span class="tag bad" title="已過合約終止日，進度尚未完成">${esc(r.end_date)}</span>` : esc(r.end_date)) : ''},
+    {k:'amount', t:'合約金額（未稅）', type:'money'}, {k:'our_contact', t:'我方窗口'},
+    {k:'last_ver', t:'最新版本', h:r=>r.last_ver ? `${esc(r.last_ver)} <span class="muted">${esc(r.last_ver_src||'')}</span>` : '<span class="muted">—</span>'},
+    {k:'last_log_date', t:'最後進度日期'}, {k:'last_log', t:'最後進度', w:1, h:r=>esc((r.last_log||'').split('\n')[0])},
+    {k:'applicant', t:'申請人'}, {k:'updated_at', t:'最後更新', v:r=>(r.updated_at||'').slice(0,16)},
+  ], list, {sort:'review_no', dir:-1, filters:1, click:'ctOpen', rerender:renderPmContracts, empty:'沒有符合的合約'});
+}
+['ct-q','ct-status'].forEach(id=>$(id).addEventListener('input', ()=>renderPmContracts()));
+function ctOpen(id){ S.ctCur = id; if(page()!=='pm_contracts') location.hash = 'pm_contracts'; else renderPmContracts(); }
+function ctBack(){ S.ctCur = null; renderPmContracts(); }
+async function ctDetail(id){
+  $('ct-list').classList.add('hidden'); $('ct-detail').classList.remove('hidden');
+  let d; try{ d = await api('/api/pm/contracts/'+id); }catch(e){ S.ctCur = null; toast(e.message,1); return renderPmContracts(); }
+  if(S.ctD?.id !== id) track('檢視明細', '合約', d.review_no || d.name);
+  S.ctD = d;
+  const ed = can('pm_contracts','edit'), sts = S.options.pm_ct_status || [], fz = n => n>=1048576 ? (n/1048576).toFixed(1)+' MB' : Math.max(1,Math.round(n/1024))+' KB';
+  const row = (l, v) => `<tr><th>${l}</th><td>${v || '<span class="muted">—</span>'}</td></tr>`, br = s => esc(s||'').replace(/\n/g,'<br>');
+  const vOf = fid => d.files.find(f=>f.id===fid);
+  $('ct-detail').innerHTML = `
+  <div class="bar"><button onclick="ctBack()">← 返回合約清單</button>
+    <h2 style="margin:0 8px">${esc(d.review_no||'')}　${esc(d.name)}</h2>${ctTag(d.status)}<span class="muted">${esc(d.ctype||'')}</span>
+    <span class="sp"></span>
+    ${ed ? `<label class="muted" style="font-size:13px">變更進度 <select id="ct-qs" title="變更合約進度，並自動新增一筆進度紀錄">${sts.map(s=>`<option ${s===d.status?'selected':''}>${esc(s)}</option>`).join('')}</select></label>` : ''}
+    ${ed ? `<button onclick="ctEdit(${id})">✎ 基本資料</button>` : ''}
+    ${can('pm_contracts','delete') ? `<button class="danger" onclick="ctDelete(${id})">刪除</button>` : ''}
+  </div>
+  <div class="ct-grid">
+    <div class="card"><h3 class="h3x">基本資料</h3><table class="kv">
+      ${row('合約編號（審查）', esc(d.review_no))}${row('正式合約編號', esc(d.formal_no))}${row('合約進度', ctTag(d.status))}${row('類型', esc(d.ctype))}
+      ${row('合約名稱', esc(d.name))}${row('甲方', esc(d.party_a))}${row('乙方', esc(d.party_b))}${row('對造方', esc(d.counterparty))}
+      ${row('合約摘要', br(d.summary))}${row('合約期間', d.start_date||d.end_date ? `${esc(d.start_date||'?')} ～ ${esc(d.end_date||'?')}${ctExpired(d)?' <span class="tag bad">已過終止日</span>':''}` : '')}
+      ${row('合約金額（未稅）', d.amount!=null ? Number(d.amount).toLocaleString() : '')}
+      ${row('對應專案', d.project ? (can('pm_projects') ? `<a href="javascript:void 0" onclick="ctGoProject(${d.project.id})">${esc(d.project.case_id)} ${esc(d.project.name)}</a>` : esc(d.project.case_id+' '+d.project.name)) : '')}
+      ${row('我方窗口', esc(d.our_contact))}${row('對方窗口', br(d.client_contact))}${row('申請人／信箱', esc(d.applicant))}${row('備註', br(d.note))}
+    </table></div>
+    <div class="card"><h3 class="h3x">進度紀錄 <em class="cnt">${d.logs.length}</em></h3>
+      ${ed ? `<div class="ct-add"><input type="date" id="ctl-date" value="${today()}"><select id="ctl-file" title="對應的版本檔案（選填）"><option value="">（不對應版本）</option>${d.files.map(f=>`<option value="${f.id}">V${f.ver} ${esc(f.src||'')} ${esc(f.name)}</option>`).join('')}</select>
+        <textarea id="ctl-text" rows="2" placeholder="例：收到對方修訂版、提交法務審查、管理部用印完成"></textarea><button class="pri" onclick="ctLogAdd(${id})">＋ 新增紀錄</button></div>` : ''}
+      <div class="ct-tl">${d.logs.length ? d.logs.map(g=>{ const f = vOf(g.file_id); return `<div class="it"><div class="dt">${esc(g.log_date||'')}</div><div class="tx">${br(g.content)}
+        ${f ? `<div><a href="/api/pm/ct-files/${f.id}" download title="下載這個版本">📎 V${f.ver} ${esc(f.name)}</a></div>` : ''}<div class="by muted">${esc(ctWho(g.updated_by||g.created_by))}</div></div>
+        ${ed ? `<div class="op"><a href="javascript:void 0" onclick="ctLogEdit(${g.id})">編輯</a> <a href="javascript:void 0" class="danger-link" onclick="ctLogDel(${g.id})">刪除</a></div>` : ''}</div>`; }).join('')
+        : '<div class="muted" style="padding:8px 0">尚無進度紀錄</div>'}</div></div>
+  </div>
+  <div class="card" style="margin-top:12px"><h3 class="h3x">檔案版本 <em class="cnt">${d.files.length}</em><span class="muted" style="font-weight:400;font-size:13px;margin-left:8px">每次上傳自動編為下一版（V1、V2…），舊版保留可下載</span></h3>
+    ${ed ? `<div class="ct-up"><input type="file" id="ctf-file" multiple><select id="ctf-src"><option value="">— 來源 —</option>${(S.options.pm_ct_src||[]).map(s=>`<option>${esc(s)}</option>`).join('')}</select>
+      <input id="ctf-note" maxlength="500" placeholder="版本說明（例：對方修改第 5 條付款條件）"><label class="ck"><input type="checkbox" id="ctf-log" checked> 同時新增進度紀錄</label><button class="pri" onclick="ctUpload(${id})">上傳新版本</button><span class="muted">每個檔案 20 MB 以內</span></div>` : ''}
+    <div class="tw"><table><thead><tr><th>版本</th><th>來源</th><th>檔名</th><th>大小</th><th>說明</th><th>上傳</th><th></th></tr></thead><tbody>${d.files.length ? d.files.map((f,i)=>`<tr>
+      <td><b>V${f.ver}</b>${i===0?' <span class="tag ok">最新</span>':''}</td><td>${esc(f.src||'')}</td><td><a href="/api/pm/ct-files/${f.id}" download>📎 ${esc(f.name)}</a></td><td class="n">${fz(f.size)}</td>
+      <td class="wrap">${br(f.note)}</td><td class="muted">${esc(ctWho(f.uploaded_by))}・${esc((f.uploaded_at||'').slice(0,16))}</td>
+      <td class="nw">${ed ? `<button class="sm" onclick="ctFileEdit(${f.id})">編輯說明</button>` : ''} ${can('pm_contracts','delete') ? `<button class="sm danger" onclick="ctFileDel(${f.id})">刪除</button>` : ''}</td></tr>`).join('')
+      : '<tr><td colspan="7" class="empty">尚無檔案</td></tr>'}</tbody></table></div></div>
+  <div class="card" style="margin-top:12px">${histBlock('pm_contracts', id)}</div>`;
+  const qs = $('ct-qs'); if(qs) qs.onchange = ()=>ctQuickStatus(id, qs.value);
+}
+const ctWho = em => { const u = (S.staff||[]).find(p=>(p.email||'').toLowerCase()===(em||'').toLowerCase()); return u ? u.name_zh : (em||''); };
+function ctGoProject(pid){ S.pmCur = pid; S.pmTab = 'contracts'; location.hash = 'pm_projects'; }
+const ctBody = d => Object.fromEntries(['review_no','formal_no','status','ctype','name','party_a','party_b','counterparty','summary','applicant','start_date','end_date','amount','our_contact','client_contact','project_id','note'].map(k=>[k, d[k] ?? '']));
+async function ctQuickStatus(id, st){
+  const d = S.ctD; if(st===d.status) return;
+  if(!confirm(`將合約進度由「${d.status||'（未設定）'}」改為「${st}」？\n會同時新增一筆進度紀錄。`)){ $('ct-qs').value = d.status; return; }
+  try{ await send('/api/pm/contracts/'+id, 'PUT', {...ctBody(d), status:st});
+       await send(`/api/pm/contracts/${id}/logs`, 'POST', {log_date:today(), content:`合約進度改為「${st}」`});
+       toast('合約進度已更新'); S.ctStale = true; ctDetail(id); }catch(e){ toast(e.message,1); $('ct-qs').value = d.status; }
+}
+async function ctEdit(id, preset){
+  let d = {};
+  if(id){ d = S.ctD; }
+  else { let nx = ''; try{ nx = (await api('/api/pm/contracts/next-no')).review_no; }catch(e){}
+    const me = S.pmMeta?.my_company?.name || '';
+    d = Object.assign({review_no:nx, status:(S.options.pm_ct_status||[])[0], party_b:me, applicant:S.me.email}, preset||{}); }
+  const prj = (S.pmP?.rows||[]).slice().sort((a,b)=>(b.open_date||'').localeCompare(a.open_date||''));
+  const curP = d.project_id && !prj.some(p=>p.id===d.project_id) ? d.project : null;
+  const cos = [...new Set([S.pmMeta?.my_company?.name, ...(S.ctL?.rows||[]).flatMap(r=>[r.party_a, r.party_b, r.counterparty])].filter(Boolean))];
+  openModal(id ? '編輯合約' : '新增合約',
+    fld('合約名稱', inp('name', d.name, 'text', 'maxlength="200"'), 1, 1) +
+    fld('合約編號（審查）', inp('review_no', d.review_no, 'text', 'maxlength="120"') + (id ? '' : '<div class="note" style="margin-top:2px">自動編號，可修改</div>')) +
+    fld('正式合約編號', inp('formal_no', d.formal_no, 'text', 'maxlength="120" placeholder="雙方用印後填寫"')) +
+    fld('合約進度', sel('status', S.options.pm_ct_status, d.status), 0, 1) + fld('類型', sel('ctype', S.options.pm_ct_type, d.ctype, '— 請選擇 —')) +
+    fld('甲方', inp('party_a', d.party_a, 'text', 'maxlength="120" list="ct-cos"')) + fld('乙方', inp('party_b', d.party_b, 'text', 'maxlength="120" list="ct-cos"')) +
+    fld('對造方', inp('counterparty', d.counterparty, 'text', 'maxlength="120" list="ct-cos"') + dl('ct-cos', cos)) +
+    fld('合約金額（未稅）', inp('amount', d.amount, 'text', 'inputmode="numeric" placeholder="選填"')) +
+    fld('合約起始日', inp('start_date', d.start_date, 'date')) + fld('合約終止日', inp('end_date', d.end_date, 'date')) +
+    fld('對應專案', `<select name="project_id"><option value="">（不對應專案）</option>${curP ? `<option value="${curP.id}" selected>${esc(curP.case_id+' '+curP.name)}</option>` : ''}${prj.map(p=>`<option value="${p.id}" ${p.id===d.project_id?'selected':''}>${esc(p.case_id)} ${esc(p.name)}</option>`).join('')}</select>`) +
+    fld('我方窗口', staffSelect('our_contact', d.our_contact)) +
+    fld('申請人／信箱', inp('applicant', d.applicant, 'text', 'maxlength="120"')) +
+    fld('對方窗口', `<textarea name="client_contact" rows="3" maxlength="1000" placeholder="姓名、職稱、電話、Email">${esc(d.client_contact||'')}</textarea>`, 1) +
+    fld('合約摘要', `<textarea name="summary" rows="2" maxlength="1000">${esc(d.summary||'')}</textarea>`, 1) +
+    fld('備註', `<textarea name="note" rows="2" maxlength="4000">${esc(d.note||'')}</textarea>`, 1) +
+    (id ? '' : fld('第一筆進度紀錄（選填）', `<div style="display:flex;gap:6px"><input type="date" name="first_log_date" value="${today()}" style="width:150px"><input name="first_log" maxlength="2000" placeholder="例：提交第 1 版草約給對方審閱" style="flex:1"></div>`, 1)),
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="ctSave(${id||0})">儲存</button>`);
+}
+async function ctSave(id){
+  const d = formData();
+  if(!d.name.trim()) return toast('請填寫合約名稱',1);
+  try{
+    if(id){ await send('/api/pm/contracts/'+id, 'PUT', d); closeModal(); toast('合約已更新'); S.ctStale = true; return ctDetail(id); }
+    const r = await send('/api/pm/contracts', 'POST', d); closeModal(); toast('合約已新增'); S.ctStale = true;
+    if(page()==='pm_projects' && S.pmCur) return pmDetail(S.pmCur);
+    ctOpen(r.id);
+  }catch(e){ toast(e.message,1); }
+}
+async function ctDelete(id){
+  const d = S.ctD;
+  if(!confirm(`刪除合約「${d.name}」？\n連同進度紀錄 ${d.logs.length} 筆、檔案 ${d.files.length} 個一起移到回收桶，${TRASH_DAYS} 天內可還原。`)) return;
+  try{ await send('/api/pm/contracts/'+id, 'DELETE'); toast('已移到回收桶'); S.ctStale = true; ctBack(); }catch(e){ toast(e.message,1); }
+}
+async function ctLogAdd(id){
+  const content = $('ctl-text').value.trim(); if(!content) return toast('請填寫進度說明',1);
+  try{ await send(`/api/pm/contracts/${id}/logs`, 'POST', {log_date:$('ctl-date').value, content, file_id:+$('ctl-file').value||null}); toast('已新增進度紀錄'); S.ctStale = true; ctDetail(id); }catch(e){ toast(e.message,1); }
+}
+function ctLogEdit(lid){
+  const g = S.ctD.logs.find(x=>x.id===lid); if(!g) return;
+  openModal('編輯進度紀錄', fld('日期', inp('log_date', g.log_date, 'date'), 0, 1) +
+    fld('對應版本', `<select name="file_id"><option value="">（不對應版本）</option>${S.ctD.files.map(f=>`<option value="${f.id}" ${f.id===g.file_id?'selected':''}>V${f.ver} ${esc(f.src||'')} ${esc(f.name)}</option>`).join('')}</select>`) +
+    fld('進度說明', `<textarea name="content" rows="4" maxlength="2000">${esc(g.content||'')}</textarea>`, 1, 1),
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="ctLogSave(${lid})">儲存</button>`);
+}
+async function ctLogSave(lid){ const d = formData(); try{ await send('/api/pm/ct-logs/'+lid, 'PUT', {...d, file_id:+d.file_id||null}); closeModal(); toast('已更新'); S.ctStale = true; ctDetail(S.ctCur); }catch(e){ toast(e.message,1); } }
+async function ctLogDel(lid){ if(!confirm('刪除這筆進度紀錄？')) return; try{ await send('/api/pm/ct-logs/'+lid, 'DELETE'); toast('已刪除'); S.ctStale = true; ctDetail(S.ctCur); }catch(e){ toast(e.message,1); } }
+async function ctUpload(id){
+  const fs = [...($('ctf-file').files||[])]; if(!fs.length) return toast('請先選擇檔案',1);
+  const src = $('ctf-src').value, note = $('ctf-note').value.trim(), log = $('ctf-log').checked;
+  for(const f of fs){
+    if(f.size > 20*1024*1024){ toast(`「${f.name}」超過 20 MB`,1); continue; }
+    const r = await fetch(`/api/pm/contracts/${id}/files`, {method:'POST', body:f, headers:{'X-Req':'1', 'X-Filename':encodeURIComponent(f.name), 'X-Src':encodeURIComponent(src), 'X-Note':encodeURIComponent(note)}});
+    const j = await r.json().catch(()=>({}));
+    if(!r.ok){ toast(j.error||'上傳失敗',1); break; }
+    if(log) await send(`/api/pm/contracts/${id}/logs`, 'POST', {log_date:today(), content:`上傳 V${j.ver}${src?'（'+src+'）':''}：${f.name}${note?'\n'+note:''}`, file_id:j.id}).catch(()=>{});
+  }
+  toast('已上傳'); S.ctStale = true; ctDetail(id);
+}
+function ctFileEdit(fid){
+  const f = S.ctD.files.find(x=>x.id===fid); if(!f) return;
+  openModal(`V${f.ver} 版本說明`, `<div class="f full muted">${esc(f.name)}</div>` + fld('來源', sel('src', S.options.pm_ct_src, f.src, '— 請選擇 —')) +
+    fld('版本說明', `<textarea name="note" rows="3" maxlength="500">${esc(f.note||'')}</textarea>`, 1),
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="ctFileSave(${fid})">儲存</button>`);
+}
+async function ctFileSave(fid){ try{ await send('/api/pm/ct-files/'+fid, 'PUT', formData()); closeModal(); toast('已更新'); ctDetail(S.ctCur); }catch(e){ toast(e.message,1); } }
+async function ctFileDel(fid){ const f = S.ctD.files.find(x=>x.id===fid);
+  if(!confirm(`永久刪除 V${f.ver}「${f.name}」？刪除後無法復原，版本號也不會再使用。`)) return;
+  try{ await send('/api/pm/ct-files/'+fid, 'DELETE'); toast('已刪除'); S.ctStale = true; ctDetail(S.ctCur); }catch(e){ toast(e.message,1); } }
+// 匯入《合約審閱申請表》
+function ctImport(){
+  openModal('匯入合約', `<div class="f full note">欄位同《合約審閱申請表》：合約進度、甲方、乙方、合約編號(審查)、正式合約編號、類型、合約名稱、對造方、合約摘要、申請人/信箱、合約起始日、合約終止日、思納捷窗口、業主窗口、備註（另可加合約金額(未稅)、對應專案(案件ID)）。
+    合約編號（審查）已存在者略過；備註每一行開頭若是日期（例：7/15），會轉為一筆進度紀錄。<br><a href="/api/pm/contracts/template" download>⬇ 下載匯入範本</a></div>` +
+    fld('Excel 檔（.xlsx）', '<input type="file" id="cti-file" accept=".xlsx">', 1) + '<div class="f full" id="cti-pv"></div>',
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button onclick="ctImportRun(1)">預覽</button><button class="pri" id="cti-go" disabled onclick="ctImportRun(0)">確認匯入</button>`);
+  $('cti-file').onchange = ()=>{ $('cti-go').disabled = true; $('cti-pv').innerHTML = ''; };
+}
+async function ctImportRun(dry){
+  const f = $('cti-file').files[0]; if(!f) return toast('請先選擇檔案',1);
+  const r = await fetch('/api/pm/contracts/import' + (dry ? '?dry=1' : ''), {method:'POST', body:f, headers:{'X-Req':'1'}});
+  const j = await r.json().catch(()=>({})); if(!r.ok) return toast(j.error||'匯入失敗',1);
+  if(!dry){ closeModal(); toast(`已匯入 ${j.count['新增']} 筆合約${j.count['重複']?`，略過重複 ${j.count['重複']} 筆`:''}${j.count['錯誤']?`，錯誤 ${j.count['錯誤']} 筆`:''}`); S.ctStale = true; return renderPmContracts(); }
+  $('cti-pv').innerHTML = `<div style="margin:6px 0">預覽：新增 <b>${j.count['新增']}</b> 筆、重複略過 ${j.count['重複']} 筆、錯誤 <b class="${j.count['錯誤']?'bad':''}">${j.count['錯誤']}</b> 筆${j.new_types.length?`；類型「${j.new_types.map(esc).join('、')}」會加入選單`:''}</div>
+    <div class="tw" style="max-height:300px"><table><thead><tr><th>列</th><th>合約名稱</th><th>合約編號</th><th>合約進度</th><th>結果</th><th>說明</th></tr></thead><tbody>${j.rows.map(x=>`<tr><td>${x.row}</td><td>${esc(x.name||'')}</td><td>${esc(x.review_no||'')}</td><td>${esc(x.status||'')}</td>
+      <td><span class="tag ${x.state==='新增'?'ok':x.state==='重複'?'gray':'bad'}">${x.state}</span></td><td class="wrap">${esc(x.msg||'')}${x.logs?`進度紀錄 ${x.logs} 筆`:''}${x.warn?`<div class="muted">${esc(x.warn)}</div>`:''}</td></tr>`).join('')}</tbody></table></div>`;
+  $('cti-go').disabled = !j.count['新增'];
+}
+// 專案明細「合約」分頁：列出對應此專案的合約
+async function pmTabContracts(){
+  const id = S.pmCur; $('pm-tab').innerHTML = '<div class="muted">讀取中…</div>';
+  if(!can('pm_contracts')){ $('pm-tab').innerHTML = '<div class="muted">您沒有「合約」頁面的檢視權限。</div>'; return; }
+  let r; try{ r = await api('/api/pm/contracts?project='+id); }catch(e){ $('pm-tab').innerHTML = esc(e.message); return; }
+  S.ctL = S.ctL || {done:r.done};
+  $('pm-tab').innerHTML = `<div class="bar"><span class="muted">對應本專案的合約；點兩下開啟合約明細（進度紀錄、檔案版本）。</span><span class="sp"></span>
+    ${can('pm_contracts','create') ? `<button class="pri" onclick="ctEdit(0,{project_id:${id}})">＋ 新增合約</button>` : ''}</div><div class="tw"><table id="pmct-table"></table></div>`;
+  grid('pmct-table', [{k:'review_no', t:'合約編號（審查）'}, {k:'formal_no', t:'正式合約編號'}, {k:'status', t:'合約進度', h:x=>ctTag(x.status)}, {k:'ctype', t:'類型'},
+    {k:'name', t:'合約名稱', w:1, h:x=>`<b>${esc(x.name)}</b>`}, {k:'counterparty', t:'對造方'}, {k:'end_date', t:'合約終止日'}, {k:'amount', t:'合約金額（未稅）', type:'money'},
+    {k:'last_ver', t:'最新版本'}, {k:'last_log_date', t:'最後進度日期'}, {k:'last_log', t:'最後進度', w:1, h:x=>esc((x.last_log||'').split('\n')[0])}],
+    r.rows, {sort:'review_no', dir:-1, click:'ctOpen', noPage:1, empty:'尚無對應本專案的合約'});
+}
+
 
 // ---------- 專案總覽
 function renderPmDash(){
@@ -4187,11 +4405,11 @@ async function pmDetail(id){
   <div class="pmsteps">${ph.length ? ph.map((x,i)=>`<div class="st ${i<curI?'done':i===curI?'cur':''}" ${(ed&&i!==curI)?`onclick="pmAdvance(${x.id})" title="設為目前階段"`:''}><div class="hd"><b>${i<curI?'✓ ':''}${esc(x.name)}</b><em title="已完成／查核點數">${ck.filter(k=>k.phase_id===x.id && pmDone(k.status)).length}/${ck.filter(k=>k.phase_id===x.id).length}</em></div>
       <span>${x.act_start ? '實際 '+dt(x.act_start, x.act_end) : x.plan_start ? '預計 '+dt(x.plan_start, x.plan_end) : ''}</span></div>`).join('')
     : `<div class="muted" style="padding:10px">尚未套用生命週期。${ed?'請按上方「套用生命週期」選擇範本或其他專案。':''}</div>`}</div>
-  <div class="tabs" id="pm-tabs">${[['checks','階段與查核點'],['members','成員'],['graph','關係圖'],['info','基本資料'],['hist','更新歷程']].map(([t,n])=>`<button class="${t===tab?'on':''}" onclick="pmTabGo('${t}',${id})">${n}${t==='members'?` <span class="muted">${d.members.length}</span>`:''}</button>`).join('')}</div>
+  <div class="tabs" id="pm-tabs">${[['checks','階段與查核點'],['members','成員'],['graph','關係圖'],['contracts','合約'],['info','基本資料'],['hist','更新歷程']].filter(([t])=>t!=='contracts' || can('pm_contracts')).map(([t,n])=>`<button class="${t===tab?'on':''}" onclick="pmTabGo('${t}',${id})">${n}${t==='members'?` <span class="muted">${d.members.length}</span>`:''}</button>`).join('')}</div>
   <div id="pm-tab"></div>`;
   { const cur = document.querySelector('.pmsteps .st.cur'), sb = cur && cur.parentElement;
     if(sb && sb.scrollWidth > sb.clientWidth) sb.scrollLeft = Math.max(0, cur.offsetLeft - sb.offsetLeft - 8); }
-  ({checks:pmTabChecks, members:pmTabMembers, graph:pmTabGraph, info:pmTabInfo, hist:()=>{ $('pm-tab').innerHTML = histBlock('pm_projects', id).replace('<details ', '<details open ');
+  ({checks:pmTabChecks, members:pmTabMembers, graph:pmTabGraph, contracts:pmTabContracts, info:pmTabInfo, hist:()=>{ $('pm-tab').innerHTML = histBlock('pm_projects', id).replace('<details ', '<details open ');
      loadHist($('pm-tab').querySelector('details')); }})[tab]();
   if(S.pmOpenK){ const k = S.pmOpenK; S.pmOpenK = null; pmEditCheck(k); }
 }
@@ -5694,7 +5912,7 @@ async function delStaff(id){
 }
 
 // ======================================================= 管理後台：選單管理
-const OPT_CATS = ['order_type','case_status','site_location','pm_src','pm_type','pm_status','pm_role','pm_check_status','pm_org_role','pm_rel'];
+const OPT_CATS = ['order_type','case_status','site_location','pm_src','pm_type','pm_status','pm_role','pm_check_status','pm_org_role','pm_rel','pm_ct_status','pm_ct_type','pm_ct_src'];
 // ---------- 拖拉排序（選單管理、案件類型）：列需有 data-di＝索引；放在目標列上半部＝之前、下半部＝之後
 // ---------- 拖拉時自動捲動：游標靠近捲動區（對話視窗、表格區或整個網頁）上下邊緣時自動往上／往下捲，越靠近越快；
 // 游標移出視窗外時持續捲動，放開或取消拖拉即停止。所有拖拉排序（選單管理、年度設定、欄位設定）共用
@@ -6245,7 +6463,7 @@ async function doDelOpt(cat, i){
 // ======================================================= 管理後台
 const STATUS = {unverified:['待 Email 驗證','gray'], pending:['待授權','warn'], active:['啟用','ok'], disabled:['停用','bad'], rejected:['已駁回','bad']};
 const PAGE_NAME = {dashboard:'簽約達成率看板', revenue:'營收達成率看板', orders:'已簽約訂單', payments:'收款明細', opps:'機會案源', convert:'資料轉換', settings:'目標與設定',
-  pm_dash:'專案總覽', pm_projects:'專案', pm_gantt:'專案期程／甘特圖', pm_load:'人員投入', pm_templates:'生命週期範本', logs:'使用紀錄', trash:'回收桶',
+  pm_dash:'專案總覽', pm_projects:'專案', pm_contracts:'合約', pm_gantt:'專案期程／甘特圖', pm_load:'人員投入', pm_templates:'生命週期範本', logs:'使用紀錄', trash:'回收桶',
   adm_users:'帳號管理', adm_roles:'角色管理', adm_staff:'人員管理', adm_options:'選單管理', adm_prob:'成案機率等級', adm_config:'系統設定'};
 const ACT_NAME = {view:'檢視', create:'新增', edit:'編輯', delete:'刪除', export:'匯出'};
 let admTab = 'users';
