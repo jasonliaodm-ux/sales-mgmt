@@ -2755,6 +2755,20 @@ window.addEventListener('resize', ()=>{ if(S.pz) presDraw(); });
 const sel = (name, list, v, blank='— 請選擇 —') => `<select name="${name}"><option value="">${blank}</option>${(list||[]).concat(v && !(list||[]).includes(v)?[v]:[]).map(x=>`<option ${x===v?'selected':''}>${esc(x)}</option>`).join('')}</select>`;
 const fld = (label, html, full, req) => `<div class="f${full?' full':''}"><label>${label}${req?' <em>*</em>':''}</label>${html}</div>`;
 const inp = (name, v, type='text', extra='') => `<input name="${name}" type="${type}" value="${esc(v??'')}" ${extra}>`;
+// 金額輸入框（v0.90）：輸入時即時顯示千分位；formData() 取值時去除逗號
+const moneyFmt = v => { const s = String(v??'').replace(/[,，\s]/g,''); return /^-?\d+$/.test(s) ? (s.startsWith('-')?'-':'') + Number(s.replace('-','')).toLocaleString('en-US') : String(v??''); };
+const money = (name, v, extra='') => inp(name, moneyFmt(v), 'text', `inputmode="numeric" autocomplete="off" data-money ${extra}`);
+document.addEventListener('input', e => {
+  const el = e.target; if(!el.matches || !el.matches('input[data-money]')) return;
+  const v = el.value; if(/[^\d,，\s-]/.test(v)) return;                 // 含小數點等其他字元：保留原樣交給驗證
+  const pos = el.selectionStart ?? v.length, digitsBefore = v.slice(0,pos).replace(/\D/g,'').length;
+  const s = v.replace(/[,，\s]/g,''); if(!/^-?\d*$/.test(s)) return;
+  const nv = s==='' || s==='-' ? s : moneyFmt(s); if(nv===v) return;
+  el.value = nv;
+  let i = 0, n = 0; while(i < nv.length && n < digitsBefore){ if(/\d/.test(nv[i])) n++; i++; }
+  if(digitsBefore===0) i = nv.startsWith('-') && pos>0 ? 1 : 0;
+  try{ el.setSelectionRange(i, i); }catch(_){}
+}, true);
 // 年月選擇（年＋月兩個下拉）：可選今年前 1 年至未來 2 年（原值在範圍外時一併列出）；值寫入隱藏欄位 YYYY-MM，變更時觸發 change
 function ymSel(name, v){
   const cy = new Date().getFullYear(), vy = v ? +String(v).slice(0,4) : 0, vm = v ? +String(v).slice(5,7) : 0, ys = [];
@@ -2832,7 +2846,7 @@ function cbx(sel){
 function fitModal(){ const md = document.querySelector('#mask .modal'); md.classList.add('fill');
   md.style.width = 'calc(100vw - 48px)'; md.style.height = 'calc(100vh - 48px)'; }
 function closeModal(){ $('mask').classList.remove('on'); }
-function formData(){ const d={}; $('m-body').querySelectorAll('[name]').forEach(e=>{ if(e.type==='radio'){ if(e.checked) d[e.name]=e.value; } else d[e.name]=e.type==='checkbox'?e.checked:e.value; }); return d; }
+function formData(){ const d={}; $('m-body').querySelectorAll('[name]').forEach(e=>{ if(e.type==='radio'){ if(e.checked) d[e.name]=e.value; } else d[e.name]=e.type==='checkbox'?e.checked:(e.hasAttribute('data-money')?e.value.replace(/[,，\s]/g,''):e.value); }); return d; }
 // 已簽約訂單／收款明細／機會案源：預設檢視模式；有編輯權限者按清單上方「✎ 編輯模式」後，點選資料才可修改
 S.em = {};
 const EM_PAGES = ['orders','payments','opps'];
@@ -3048,7 +3062,7 @@ function editOrder(id, preset, fromOpp){
     fld('客戶名稱', inp('customer', o.customer)) +
     fld('業務', staffSelect('sales', o.sales)) +
     fld('專案名稱', inp('project_name', o.project_name), 1) +
-    fld('總金額（未稅）', inp('amount', o.amount, 'number', 'step="1" min="0"')) +
+    fld('總金額（未稅）', money('amount', o.amount)) +
     fld('備註', inp('note', o.note)) +
     (id ? (can('payments') ? paySection(o) : '') : fld('收款', '<div class="muted" style="padding:6px 0">儲存訂單後即可新增收款。</div>', 1)) +
     (id && !fromOpp ? histBlock('orders', id) : ''),
@@ -3113,7 +3127,7 @@ function editPayment(id, orderId, back){
     fld('對應訂單（輸入專案編號或客戶搜尋）', `<input name="order_label" list="dl-orders" value="${esc(cur?label(cur):'')}" placeholder="例：E2601001">` + dl('dl-orders', S.olist.filter(o=>domEditO(o)).map(label)), 1, 1) +
     `<div class="f full muted" id="pay-info"></div>` +
     fld('收款日期', inp('pay_date', p.pay_date, 'date'), 0, 1) +
-    fld('收款金額（未稅）', inp('amount', p.amount, 'number', 'step="1"') + (ro?'':`<div style="margin-top:4px"><a href="javascript:void 0" id="pay-fill" style="font-size:12px">帶入未收餘額</a></div>`), 0, 1) +
+    fld('收款金額（未稅）', money('amount', p.amount) + (ro?'':`<div style="margin-top:4px"><a href="javascript:void 0" id="pay-fill" style="font-size:12px">帶入未收餘額</a></div>`), 0, 1) +
     fld('發票號碼', inp('invoice_no', p.invoice_no)) + fld('備註', inp('note', p.note)) + (id ? histBlock('payments', id) : ''),
     (id && !vo && can('payments','delete') && !(cur && !domEditO(cur)) ? `<button class="danger" onclick="delPayment(${id}, ${back||0})">刪除</button>` : '') +
     `<span class="sp"></span><button onclick="${back&&can('orders')?`editOrder(${back})`:'closeModal()'}">${back&&can('orders')?'返回訂單':(ro?'關閉':'取消')}</button>` +
@@ -3127,7 +3141,7 @@ function editPayment(id, orderId, back){
     return {o, others, rem:(o.amount||0)-others};
   };
   f('order_label').oninput = info; info();
-  if($('pay-fill')) $('pay-fill').onclick = () => { const x=info(); if(x) f('amount').value=Math.round(x.rem); };
+  if($('pay-fill')) $('pay-fill').onclick = () => { const x=info(); if(x) f('amount').value=moneyFmt(Math.round(x.rem)); };
   editPayment._info = info;
   lockForm(ro, vo);
 }
@@ -3195,7 +3209,7 @@ function editOpp(id){
     fld('案場位置', sel('site_location', S.options.site_location, o.site_location)) +
     fld('是否與關係企業有關', `<select name="affiliate"><option value="0" ${!o.affiliate?'selected':''}>否</option><option value="1" ${o.affiliate?'selected':''}>是</option></select>`) +
     fld('專案內容（或名稱）', `<textarea name="content" rows="2">${esc(o.content)}</textarea>`, 1) +
-    fld('預估金額（未稅）', inp('est_amount', o.est_amount==null||o.est_amount===''?'':fmt(o.est_amount), 'text', 'inputmode="numeric" autocomplete="off" placeholder="整數，例：500,000"') + '<div class="muted" id="opp-amt-err" style="color:#c0392b;min-height:0"></div>') +
+    fld('預估金額（未稅）', money('est_amount', o.est_amount, 'placeholder="整數，例：500,000"') + '<div class="muted" id="opp-amt-err" style="color:#c0392b;min-height:0"></div>') +
     fld('預估金額（含稅，自動 ×1.05）', inp('est_amount_tax', '', 'text', 'readonly tabindex="-1" class="ro-calc" title="由預估金額（未稅）× 1.05 自動計算，不可修改"')) +
     fld('預計簽約時間（年／月）', ymSel('expected_month', o.expected_month)) +
     fld('案源狀態（未成案不列入簽約金額）', `<select name="status">${['進行中','未成案'].map(v=>`<option ${(o.status||'進行中')===v?'selected':''}>${v}</option>`).join('')}</select>`) +
@@ -4030,7 +4044,7 @@ async function ctEdit(id, preset){
     fld('合約進度', sel('status', S.options.pm_ct_status, d.status), 0, 1) + fld('類型', sel('ctype', S.options.pm_ct_type, d.ctype, '— 請選擇 —')) +
     fld('甲方', inp('party_a', d.party_a, 'text', 'maxlength="120" list="ct-cos"')) + fld('乙方', inp('party_b', d.party_b, 'text', 'maxlength="120" list="ct-cos"')) +
     fld('對造方', inp('counterparty', d.counterparty, 'text', 'maxlength="120" list="ct-cos"') + dl('ct-cos', cos)) +
-    fld('合約金額（未稅）', inp('amount', d.amount, 'text', 'inputmode="numeric" placeholder="選填"')) +
+    fld('合約金額（未稅）', money('amount', d.amount, 'placeholder="選填"')) +
     fld('合約起始日', inp('start_date', d.start_date, 'date')) + fld('合約終止日', inp('end_date', d.end_date, 'date')) +
     fld('對應專案', `<select name="project_id"><option value="">（不對應專案）</option>${curP ? `<option value="${curP.id}" selected>${esc(curP.case_id+' '+curP.name)}</option>` : ''}${prj.map(p=>`<option value="${p.id}" ${p.id===d.project_id?'selected':''}>${esc(p.case_id)} ${esc(p.name)}</option>`).join('')}</select>`) +
     fld('我方窗口', staffSelect('our_contact', d.our_contact)) +
@@ -4261,7 +4275,7 @@ function pmPtDraw(){
       <table class="ptbl"><thead><tr><th>主導</th><th style="min-width:180px">公司名稱 <em>*</em></th><th style="width:110px">統一編號</th><th style="width:90px" class="n">比例 %</th><th style="width:130px" class="n">金額（未稅）</th><th style="min-width:160px">負責工項（以「、」分隔）</th><th></th></tr></thead><tbody>` +
       P.jv.map((x,i)=>`<tr><td><input type="radio" name="_lead" data-kind="jv" data-i="${i}" data-k="is_lead" ${x.is_lead?'checked':''}></td>
         <td>${ti('jv',i,'name',x.name,'list="pm-cos"')}</td><td>${ti('jv',i,'tax_id',x.tax_id,'maxlength="8" inputmode="numeric"')}</td>
-        <td class="n">${ti('jv',i,'ratio',x.ratio,'inputmode="decimal"')}</td><td class="n">${ti('jv',i,'amount',x.amount,'inputmode="numeric"')}</td>
+        <td class="n">${ti('jv',i,'ratio',x.ratio,'inputmode="decimal"')}</td><td class="n">${ti('jv',i,'amount',x.amount,'inputmode="numeric" autocomplete="off" data-money')}</td>
         <td>${ti('jv',i,'items',x.items)}</td><td style="white-space:nowrap">${bt('jv',i,'up','↑',!i)}${bt('jv',i,'down','↓',i===P.jv.length-1)}${bt('jv',i,'del','✕')}</td></tr>`).join('') +
       `</tbody></table><div style="margin-top:6px;display:flex;gap:10px;align-items:center"><button type="button" onclick="pmPtAct('jv',-1,'add')">＋ 新增成員</button><span id="pm-pt-tot" class="note"></span></div>`;
     pmPtTot();
@@ -5404,11 +5418,11 @@ function pmEditProject(id, preset){
     domFields(p) + fld('案件類型（依應用領域）', `<select name="case_type">${caseTypeOpts(p.domain, p.case_type)}</select>`) + fld('立案日期', inp('open_date', p.open_date, 'date')) + fld('預計結案', inp('due_date', p.due_date, 'date')) +
     (id ? fld('實際結案', inp('closed_date', p.closed_date, 'date')) : '') +
     g('pre', `<div class="f full note" style="margin:4px 0 -4px"><b>未成案資訊</b>（狀態為「${PM_OPEN}」時填寫；成案後請在專案頁按「轉成案」）</div>`) +
-    g('pre', fld('預計預算金額（未稅）', inp('budget', p.budget!=null?fmt(p.budget):'', 'text', 'inputmode="numeric" placeholder="例：1,200,000"'))) +
+    g('pre', fld('預計預算金額（未稅）', money('budget', p.budget, 'placeholder="例：1,200,000"'))) +
     g('pre', fld('預計成案日期', inp('exp_award_date', p.exp_award_date, 'date'))) +
     g('aw', `<div class="f full note" style="margin:4px 0 -4px"><b>成案資訊</b></div>`) +
     g('aw', fld('成案日期', inp('award_date', p.award_date, 'date'))) +
-    g('aw', fld('成案金額（未稅）', inp('award_amount', p.award_amount!=null?fmt(p.award_amount):'', 'text', 'inputmode="numeric"'))) +
+    g('aw', fld('成案金額（未稅）', money('award_amount', p.award_amount))) +
     g('aw', fld('合約竣工日', inp('complete_date', p.complete_date, 'date'))) + g('aw', '<div class="f"></div>') +
     g('aw', fld('保固起日', inp('warranty_start', p.warranty_start, 'date'))) + g('aw', fld('保固迄日', inp('warranty_end', p.warranty_end, 'date'))) +
     `<input type="hidden" name="order_id" value="${esc(p.order_id||'')}"><input type="hidden" name="opp_id" value="${esc(p.opp_id||'')}">` +
@@ -5462,7 +5476,7 @@ function pmAwardDlg(){
   openModal('轉成案：' + p.case_id + '｜' + p.name,
     `<div class="f full note">專案狀態將由「${PM_OPEN}」改為「${PM_AWARD}」。${p.budget!=null?`預計預算金額：${fmt(p.budget)} 元。`:''}</div>` +
     fld('成案日期', inp('award_date', today(), 'date'), 0, 1) +
-    fld('成案金額（未稅）', inp('award_amount', p.budget!=null?fmt(p.budget):'', 'text', 'inputmode="numeric" placeholder="例：1,200,000"'), 0, 1) +
+    fld('成案金額（未稅）', money('award_amount', p.budget, 'placeholder="例：1,200,000"'), 0, 1) +
     fld('合約竣工日', inp('complete_date', '', 'date')) + '<div class="f"></div>' +
     fld('保固起日', inp('warranty_start', '', 'date') + '<div class="note" style="margin-top:2px">空白時自動帶入合約竣工日</div>') + fld('保固迄日', inp('warranty_end', '', 'date')) +
     `<div class="f full"><label>已簽約訂單（業績管理）</label><div class="seg">
