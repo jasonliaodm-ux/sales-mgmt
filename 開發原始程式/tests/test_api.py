@@ -1046,6 +1046,7 @@ def run(log):
     run_v093(log)
     run_v094(log)
     run_v097(log)
+    run_v098(log)
 
 
 def make_pdf(pages):
@@ -1085,6 +1086,39 @@ def make_pdf(pages):
     return out + b"trailer\n<< /Root %d 0 R >>\n%%%%EOF" % cat
 
 
+def run_v098(log):
+    """v0.98：手動建立資料夾、刪除空資料夾、未分資料夾改名"""
+    A = ADMIN_OP[0]
+    pid = call(A, "POST", "/api/pm/projects", {"name": "招標文件資料夾測試", "src": "標案", "crole": "主標商", "customer": "測試機關"})[1].get("id")
+    up = lambda path, b: call(A, "POST", "/api/pm/projects/%d/tdocs" % pid, raw=b, headers={"X-Path": urllib.parse.quote(path)})
+    G = lambda: call(A, "GET", "/api/pm/projects/%d/tdocs" % pid)[1]
+    op = lambda a, d: call(A, "PUT", "/api/pm/projects/%d/tdocs/%s" % (pid, a), d)
+    up("根目錄檔.pdf", b"r1")
+    s, r = op("mkdir", {"parent": "", "name": "投標文件"})
+    check("招標文件：建立空資料夾", s == 200 and "投標文件" in G()["folders"], (s, r))
+    check("招標文件：建立子資料夾", op("mkdir", {"parent": "投標文件", "name": "價格標"})[0] == 200 and "投標文件/價格標" in G()["folders"])
+    check("招標文件：同名資料夾不可重複建立", op("mkdir", {"parent": "", "name": "投標文件"})[0] == 409)
+    check("招標文件：空資料夾可改名（子資料夾跟著改）", op("rename", {"folder": "投標文件", "name": "投標"})[0] == 200
+          and sorted(G()["folders"]) == ["投標", "投標/價格標"], G()["folders"])
+    d = [x for x in G()["docs"] if x["title"] == "根目錄檔.pdf"][0]
+    check("招標文件：文件可移入空資料夾", op("move", {"docs": [d["id"]], "to": "投標/價格標"})[0] == 200
+          and [x for x in G()["docs"] if x["id"] == d["id"]][0]["folder"] == "投標/價格標")
+    check("招標文件：有文件的資料夾不能刪除", op("rmdir", {"folder": "投標"})[0] == 409)
+    op("move", {"docs": [d["id"]], "to": ""})
+    s, r = op("rename", {"folder": "", "name": "公告"})
+    check("招標文件：未分資料夾改名＝最上層文件移到新資料夾", s == 200 and [x for x in G()["docs"] if x["id"] == d["id"]][0]["folder"] == "公告", (s, r))
+    check("招標文件：未分資料夾沒有文件時不能改名", op("rename", {"folder": "", "name": "x"})[0] == 400)
+    check("招標文件：刪除空資料夾（含子資料夾）", op("rmdir", {"folder": "投標"})[0] == 200 and G()["folders"] == [])
+    op("mkdir", {"parent": "", "name": "保留"})
+    call(A, "DELETE", "/api/pm/projects/%d" % pid)
+    t = [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["kind"] == "pm_projects" and "招標文件資料夾測試" in (x["label"] or "")]
+    check("招標文件：刪除專案進回收桶", bool(t))
+    if t:
+        call(A, "POST", "/api/trash/%d/restore" % t[0]["id"])
+        check("招標文件：刪除專案後還原，手動建立的資料夾一併還原", "保留" in G()["folders"], G())
+        call(A, "DELETE", "/api/pm/projects/%d" % pid)
+
+
 def run_v097(log):
     """v0.97：招標文件資料夾改名、移動文件與資料夾"""
     A = ADMIN_OP[0]
@@ -1104,7 +1138,7 @@ def run_v097(log):
     check("招標文件：改名後各版本相對路徑更新", f["files"][0]["rel_path"] == "臺北路燈案/須知/投標須知_1150424.pdf", f)
     check("招標文件：改名後仍以新路徑比對版本", up("臺北路燈案/須知/投標須知_1150518.pdf", b"n2")[1].get("status") == "version")
     check("招標文件：同層已有同名資料夾不可改名", rn({"folder": "臺北路燈案/須知", "name": "規範"})[0] == 409)
-    check("招標文件：未分資料夾不可改名、名稱不可空白", rn({"folder": "", "name": "x"})[0] == 400 and rn({"folder": "臺北路燈案", "name": " / "})[0] == 400)
+    check("招標文件：名稱不可空白或含斜線", rn({"folder": "臺北路燈案", "name": " / "})[0] == 400 and rn({"folder": "臺北路燈案", "name": "  "})[0] == 400)
     a1 = byt("附件A.pdf", "臺北路燈案/須知")[0]
     s, r = mv({"docs": [a1["id"]], "to": "臺北路燈案/規範"})
     check("招標文件：目的地有同名文件時拒絕移動", s == 409 and "附件A" in r.get("error", ""), (s, r))

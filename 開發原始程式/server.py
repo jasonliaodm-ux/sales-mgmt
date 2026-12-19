@@ -40,7 +40,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.98"
+APP_VERSION = "v0.99"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -4391,6 +4391,8 @@ def td_tables(c):
         name TEXT, rel_path TEXT, size INTEGER, sha TEXT, file_date TEXT, path TEXT, uploaded_by TEXT, uploaded_at TEXT);
     CREATE INDEX IF NOT EXISTS ix_pm_tdoc_files ON pm_tdoc_files(doc_id);
     CREATE TABLE IF NOT EXISTS pm_tdoc_blobs(file_id INTEGER PRIMARY KEY, data BLOB);
+    CREATE TABLE IF NOT EXISTS pm_tdoc_folders(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, path TEXT NOT NULL, created_at TEXT, created_by TEXT);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_pm_tdoc_folders ON pm_tdoc_folders(project_id, path);
     """)
 
 
@@ -4541,6 +4543,59 @@ def td_under(folder, top):
     return folder == top or folder.startswith(top + "/")
 
 
+def td_all_folders(c, pid):
+    """所有資料夾路徑（文件所在的各層＋手動建立的空資料夾，v0.98）"""
+    out = set()
+    for f in [r["folder"] or "" for r in c.execute("SELECT folder FROM pm_tdocs WHERE project_id=?", (pid,))] + \
+             [r["path"] for r in c.execute("SELECT path FROM pm_tdoc_folders WHERE project_id=?", (pid,))]:
+        seg = [x for x in f.split("/") if x]
+        for i in range(1, len(seg) + 1):
+            out.add("/".join(seg[:i]))
+    return out
+
+
+def td_folders_remap(c, pid, old, new):
+    """手動建立的資料夾跟著改名或移動"""
+    for r in c.execute("SELECT id, path FROM pm_tdoc_folders WHERE project_id=?", (pid,)).fetchall():
+        if td_under(r["path"], old):
+            np = new + r["path"][len(old):]
+            if c.execute("SELECT 1 FROM pm_tdoc_folders WHERE project_id=? AND path=? AND id<>?", (pid, np, r["id"])).fetchone():
+                c.execute("DELETE FROM pm_tdoc_folders WHERE id=?", (r["id"],))
+            else:
+                c.execute("UPDATE pm_tdoc_folders SET path=? WHERE id=?", (np, r["id"]))
+
+
+def td_mkdir(c, user, p, d):
+    """手動建立資料夾（v0.98）：parent 空白＝最上層"""
+    parent = td_folder(d.get("parent"))
+    if re.search(r"[\\/]", txt(d.get("name")) or ""):
+        raise ApiError("資料夾名稱不可含 / 或 \\")
+    path = (parent + "/" if parent else "") + td_seg(d.get("name"))
+    if path in td_all_folders(c, p["id"]):
+        raise ApiError("已有資料夾「%s」" % path, 409)
+    c.execute("INSERT INTO pm_tdoc_folders(project_id, path, created_at, created_by) VALUES(?,?,?,?)", (p["id"], path, now(), user["email"]))
+    audit(c, user, "新增招標文件資料夾", pm_label(p), path, rec=("pm_projects", p["id"]), changes=[{"label": "招標文件資料夾", "old": "", "new": path}])
+    return path
+
+
+def td_rmdir(c, user, p, d):
+    """刪除空資料夾（裡面沒有任何文件，含子資料夾）"""
+    fd = td_folder(d.get("folder"))
+    if not fd:
+        raise ApiError("「未分資料夾」不能刪除")
+    if any(td_under(r["folder"] or "", fd) for r in c.execute("SELECT folder FROM pm_tdocs WHERE project_id=?", (p["id"],))):
+        raise ApiError("資料夾內還有文件，請先移走或刪除", 409)
+    n = 0
+    for r in c.execute("SELECT id, path FROM pm_tdoc_folders WHERE project_id=?", (p["id"],)).fetchall():
+        if td_under(r["path"], fd):
+            c.execute("DELETE FROM pm_tdoc_folders WHERE id=?", (r["id"],))
+            n += 1
+    if not n:
+        raise ApiError("找不到資料夾", 404)
+    audit(c, user, "刪除招標文件資料夾", pm_label(p), fd, rec=("pm_projects", p["id"]), changes=[{"label": "招標文件資料夾", "old": fd, "new": ""}])
+    return n
+
+
 def td_relocate(c, user, p, plan, action):
     """plan：{doc_id: 新資料夾}；重算版本比對鍵、各版本的相對路徑；與其他文件同鍵時整批拒絕（v0.97）"""
     docs = {r["id"]: dict(r) for r in c.execute("SELECT * FROM pm_tdocs WHERE project_id=?", (p["id"],))}
@@ -4577,7 +4632,7 @@ def td_move(c, user, p, d):
     """移動文件與資料夾到目的資料夾（空白＝未分資料夾）；資料夾連同子資料夾一起移動"""
     to = td_folder(d.get("to"))
     docs = rows(c.execute("SELECT id, folder FROM pm_tdocs WHERE project_id=?", (p["id"],)))
-    plan = {}
+    plan, moves = {}, []
     for fd in d.get("folders") or []:
         fd = td_folder(fd)
         if not fd:
@@ -4585,6 +4640,9 @@ def td_move(c, user, p, d):
         if td_under(to, fd):
             raise ApiError("不能把資料夾移到它自己或它的子資料夾內")
         base = to + "/" + fd.split("/")[-1] if to else fd.split("/")[-1]
+        if base != fd and base in td_all_folders(c, p["id"]):
+            raise ApiError("目的地已有資料夾「%s」" % fd.split("/")[-1], 409)
+        moves.append((fd, base))
         for x in docs:
             f = x["folder"] or ""
             if td_under(f, fd):
@@ -4598,30 +4656,46 @@ def td_move(c, user, p, d):
         if did not in ids:
             raise ApiError("找不到文件", 404)
         plan.setdefault(did, to)
-    return td_relocate(c, user, p, plan, "移動招標文件")
+    n = td_relocate(c, user, p, plan, "移動招標文件")
+    for old, new in moves:
+        if old != new:
+            td_folders_remap(c, p["id"], old, new)
+            if not n:
+                audit(c, user, "移動招標文件", pm_label(p), "資料夾 %s → %s" % (old, new), rec=("pm_projects", p["id"]),
+                      changes=[{"label": "招標文件資料夾", "old": old, "new": new}])
+    return n or len(moves)
 
 
 def td_rename(c, user, p, d):
-    """資料夾改名（只改最後一層，子資料夾與文件一併更新）"""
+    """資料夾改名（只改最後一層，子資料夾與文件一併更新）；「未分資料夾」改名＝把最上層的文件移到新資料夾（v0.98）"""
     fd = td_folder(d.get("folder"))
-    if not fd:
-        raise ApiError("「未分資料夾」不能改名")
     if re.search(r"[\\/]", txt(d.get("name")) or ""):
         raise ApiError("資料夾名稱不可含 / 或 \\（要移到其他資料夾請用拖拉）")
     name = td_seg(d.get("name"))
+    if not fd:
+        plan = {r["id"]: name for r in c.execute("SELECT id, folder FROM pm_tdocs WHERE project_id=?", (p["id"],)) if not (r["folder"] or "")}
+        if not plan:
+            raise ApiError("「未分資料夾」裡沒有文件")
+        return td_relocate(c, user, p, plan, "招標文件資料夾改名")
     nf = "/".join(fd.split("/")[:-1] + [name])
     if nf == fd:
         return 0
+    allf = td_all_folders(c, p["id"])
+    if fd not in allf:
+        raise ApiError("找不到資料夾", 404)
+    if nf in allf:
+        raise ApiError("同一層已有資料夾「%s」" % name, 409)
     plan = {}
     for x in c.execute("SELECT id, folder FROM pm_tdocs WHERE project_id=?", (p["id"],)):
         f = x["folder"] or ""
         if td_under(f, fd):
             plan[x["id"]] = nf + f[len(fd):]
-        elif td_under(f, nf):
-            raise ApiError("同一層已有資料夾「%s」" % name, 409)
-    if not plan:
-        raise ApiError("找不到資料夾", 404)
-    return td_relocate(c, user, p, plan, "招標文件資料夾改名")
+    n = td_relocate(c, user, p, plan, "招標文件資料夾改名")
+    td_folders_remap(c, p["id"], fd, nf)
+    if not n:
+        audit(c, user, "招標文件資料夾改名", pm_label(p), "%s → %s" % (fd, nf), rec=("pm_projects", p["id"]),
+              changes=[{"label": "招標文件資料夾", "old": fd, "new": nf}])
+    return n or 1
 
 
 # ---------- PDF 文字擷取（純標準函式庫；支援一般文字型 PDF，例如政府電子採購網「友善列印」另存的 PDF；不支援掃描影像）
@@ -6020,11 +6094,12 @@ class Handler(BaseHTTPRequestHandler):
                         "ms_vals": rows(c.execute("SELECT * FROM pm_ms_vals WHERE project_id=?", (pid,))),
                         "tdocs": rows(c.execute("SELECT * FROM pm_tdocs WHERE project_id=?", (pid,))),
                         "tdoc_files": rows(c.execute("SELECT * FROM pm_tdoc_files WHERE project_id=?", (pid,))),
+                        "tdoc_folders": rows(c.execute("SELECT * FROM pm_tdoc_folders WHERE project_id=?", (pid,))),
                         "tender_items": rows(c.execute("SELECT * FROM pm_tender_items WHERE project_id=?", (pid,)))}
                 trash_put(c, user, "pm_projects", pid, pm_label(p), "階段 %d；查核點 %d；成員 %d；附件 %d" % (
                     len(data["phases"]), len(data["checks"]), len(data["members"]), len(data["files"])), data,
                     p["domain"], p["sub_domain"], p["open_date"])
-                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members", "pm_parties", "pm_gnodes", "pm_gedges", "pm_ms_vals", "pm_tdocs", "pm_tdoc_files", "pm_tender_items"):
+                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members", "pm_parties", "pm_gnodes", "pm_gedges", "pm_ms_vals", "pm_tdocs", "pm_tdoc_files", "pm_tdoc_folders", "pm_tender_items"):
                     c.execute("DELETE FROM %s WHERE project_id=?" % t, (pid,))
                 c.execute("DELETE FROM pm_projects WHERE id=?", (pid,))
                 audit(c, user, "刪除專案", pm_label(p), "移到回收桶", rec=("pm_projects", pid))
@@ -6032,14 +6107,16 @@ class Handler(BaseHTTPRequestHandler):
             # 轉成案（v0.63）：立案 → 成案；記成案日期、金額、合約竣工日、保固起訖；可建立新訂單、對應既有訂單或不建立
             # 招標文件（v0.93）：清單、上傳（資料夾匯入逐檔上傳，X-Path＝相對路徑）
             # 招標文件移動、資料夾改名（v0.97）
-            if pid and sub == "tdocs" and method == "PUT" and len(parts) > 4 and parts[4] in ("move", "rename"):
+            if pid and sub == "tdocs" and method == "PUT" and len(parts) > 4 and parts[4] in ("move", "rename", "mkdir", "rmdir"):
                 p = get_project(pid, "edit")
-                n = (td_move if parts[4] == "move" else td_rename)(c, user, p, self.jbody())
-                return self.send_json({"ok": True, "moved": n})
+                f = {"move": td_move, "rename": td_rename, "mkdir": td_mkdir, "rmdir": td_rmdir}[parts[4]]
+                r = f(c, user, p, self.jbody())
+                return self.send_json({"ok": True, "path": r} if parts[4] == "mkdir" else {"ok": True, "moved": r})
             if pid and sub == "tdocs" and method in ("GET", "POST"):
                 p = get_project(pid, "edit" if method == "POST" else "view")
                 if method == "GET":
-                    return self.send_json({"docs": td_list(c, pid), "can_edit": pm_can_edit(c, user, scope, p)})
+                    return self.send_json({"docs": td_list(c, pid), "folders": [r["path"] for r in c.execute("SELECT path FROM pm_tdoc_folders WHERE project_id=? ORDER BY path", (pid,))],
+                                           "can_edit": pm_can_edit(c, user, scope, p)})
                 kind = unquote(self.headers.get("X-Kind") or "") or None
                 if kind and kind not in TD_KINDS:
                     raise ApiError("文件種類不正確")
@@ -6637,7 +6714,7 @@ class Handler(BaseHTTPRequestHandler):
             if c.execute("SELECT 1 FROM pm_projects WHERE case_id=?", (row["case_id"],)).fetchone():
                 raise ApiError("已有案件ID「%s」的專案，無法還原（請先改掉其中一個的案件ID）" % row["case_id"])
             row_insert(c, "pm_projects", row)
-            for t2 in ("phases", "checks", "members", "files", "parties", "gnodes", "gedges", "ms_vals", "tdocs", "tdoc_files", "tender_items"):
+            for t2 in ("phases", "checks", "members", "files", "parties", "gnodes", "gedges", "ms_vals", "tdocs", "tdoc_files", "tdoc_folders", "tender_items"):
                 for x in data.get(t2) or []:
                     row_insert(c, "pm_" + t2, x)
             if c.execute("SELECT 1 FROM pm_gnodes WHERE project_id=? AND scope IS NULL", (row["id"],)).fetchone():

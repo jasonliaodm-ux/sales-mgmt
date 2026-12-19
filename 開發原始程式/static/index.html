@@ -4535,7 +4535,7 @@ async function pmTabTdocs(){
   const T = {'':{path:'', name:'（未分資料夾）', depth:0, kids:new Set(), docs:[]}};
   const node = path => { if(T[path]) return T[path]; const seg = path.split('/'), par = seg.slice(0,-1).join('/');
     const n = T[path] = {path, name:seg[seg.length-1], depth:seg.length-1, kids:new Set(), docs:[]}; if(par) node(par).kids.add(path); return n; };
-  r.docs.forEach(d=>node(d.folder||'').docs.push(d));
+  r.docs.forEach(d=>node(d.folder||'').docs.push(d)); (r.folders||[]).forEach(f=>node(f));  // 手動建立的空資料夾（v0.98）
   const tops = Object.keys(T).filter(k=>k && !k.includes('/')).sort(cmp);
   const cnt = n => n.docs.length + [...n.kids].reduce((a,k)=>a+cnt(T[k]),0);
   const fds = []; const fold = tdFoldGet(p.id);
@@ -4553,24 +4553,27 @@ async function pmTabTdocs(){
     return `<tr class="td-fd" data-i="${i}" ${ed && !root ? `draggable="true" ondragstart="tdDrag(event,'f',${i})" ondragend="tdDragEnd()"` : ''}
       ${ed ? `ondragover="tdOver(event,${i})" ondragleave="tdLeave(event)" ondrop="tdDrop(event,${i})"` : ''} style="cursor:pointer" onclick="tdFoldOne(${i})" title="${root?'':esc(n.path)+'\n'}${cl?'點一下展開':'點一下收合'}${ed?(root?'；可把文件或資料夾拖到這裡移到最上層':'；可拖拉到其他資料夾'):''}">
       <td colspan="5" style="background:#f4f6fa;font-weight:600;padding-left:${10+n.depth*20}px"><span style="display:inline-block;width:16px">${cl?'▸':'▾'}</span>${cl?'📁':'📂'} ${esc(n.name)} <span class="muted" style="font-weight:400">${c} 份</span></td>
-      <td style="background:#f4f6fa;text-align:right">${ed && !root ? `<button class="sm" onclick="event.stopPropagation(); tdRename(${i})" title="修改資料夾名稱">✎ 改名</button>` : ''}</td></tr>`; };
+      <td style="background:#f4f6fa;text-align:right;white-space:nowrap">${!ed ? '' : root ? (n.docs.length ? `<button class="sm" onclick="event.stopPropagation(); tdRename(${i})" title="把未分資料夾的文件放到一個新命名的資料夾">✎ 改名</button>` : '')
+        : `<button class="sm" onclick="event.stopPropagation(); tdMkdir(${i})" title="在這個資料夾裡新增子資料夾">＋</button> <button class="sm" onclick="event.stopPropagation(); tdRename(${i})" title="修改資料夾名稱">✎ 改名</button>${c ? '' : ` <button class="sm danger" onclick="event.stopPropagation(); tdRmdir(${i})" title="刪除這個空資料夾">刪除</button>`}`}</td></tr>`; };
   const walk = n => { let h = fdRow(n); if(fold.has(n.path)) return h;
     [...n.kids].sort(cmp).forEach(k=>h += walk(T[k]));
     return h + n.docs.sort((a,b)=>cmp(a.title,b.title)).map(d=>docRow(d, n.path ? n.depth+1 : 0)).join(''); };
   const rootH = T[''].docs.length || (ed && tops.length) ? walk(T['']) : '';
+  const has = r.docs.length || tops.length;
   const body = rootH + tops.map(k=>walk(T[k])).join('');
   S.tdFds = fds;
   $('pm-tab').innerHTML = `<div class="bar" style="flex-wrap:wrap;gap:6px">
       ${ed ? `<button class="pri" onclick="$('td-dir').click()" title="選擇資料夾，一次匯入資料夾及子資料夾內所有檔案">📁 匯入資料夾</button>
       <button onclick="$('td-files').click()">＋ 匯入檔案</button>
+      <button onclick="tdMkdir(-1)" title="在最上層新增一個空資料夾；要在某個資料夾裡新增，按該資料夾右邊的「＋」">📁＋ 新增資料夾</button>
       <button onclick="tdNoticePick('tender')" title="辨識招標公告（含更正公告）上的時程，帶入重要時程">匯入招標公告</button>
       <button onclick="tdNoticePick('award')" title="辨識決標公告上的時程，帶入重要時程">匯入決標公告</button>
       <input type="file" id="td-dir" webkitdirectory directory multiple hidden onchange="tdUpload(this.files); this.value=''">
       <input type="file" id="td-files" multiple hidden onchange="tdUpload(this.files); this.value=''">
       <input type="file" id="td-notice" accept=".pdf,application/pdf" hidden onchange="tdNotice(this.files[0]); this.value=''">` : ''}
       <span class="sp"></span>${tops.length ? `<button class="sm" onclick="tdFoldAll(0)" title="展開所有資料夾">▾ 全部展開</button><button class="sm" onclick="tdFoldAll(1)" title="收合所有資料夾">▸ 全部收合</button>` : ''}<span class="muted">${r.docs.length} 份文件、${nf} 個檔案</span></div>
-    <div class="note" style="margin:6px 0 10px">同一資料夾中檔名去掉日期後相同的檔案視為同一份文件的不同版本（例：招標公告_1150424 → V1、招標公告_1150518 → V2）；內容完全相同的檔案不會重複建立。每個檔案上限 30 MB。${ed ? '<br>用滑鼠把文件（⠿）或資料夾拖到另一個資料夾即可移動；拖到「（未分資料夾）」＝移到最上層；按「✎ 改名」修改資料夾名稱。' : ''}</div>
-    ${r.docs.length ? `<div class="tw"><table id="td-table"><thead><tr><th style="width:150px">版本</th><th>文件</th><th style="width:110px">檔名日期</th><th class="n" style="width:90px">大小</th><th style="width:240px">上傳</th><th style="width:80px"></th></tr></thead><tbody>${body}</tbody></table></div>`
+    <div class="note" style="margin:6px 0 10px">同一資料夾中檔名去掉日期後相同的檔案視為同一份文件的不同版本（例：招標公告_1150424 → V1、招標公告_1150518 → V2）；內容完全相同的檔案不會重複建立。每個檔案上限 30 MB。${ed ? '<br>用滑鼠把文件（⠿）或資料夾拖到另一個資料夾即可移動；拖到「（未分資料夾）」＝移到最上層；按「✎ 改名」修改資料夾名稱；按資料夾右邊的「＋」新增子資料夾，空資料夾可刪除。' : ''}</div>
+    ${has ? `<div class="tw"><table id="td-table"><thead><tr><th style="width:150px">版本</th><th>文件</th><th style="width:110px">檔名日期</th><th class="n" style="width:90px">大小</th><th style="width:240px">上傳</th><th style="width:${ed?190:10}px"></th></tr></thead><tbody>${body}</tbody></table></div>`
       : `<div class="card muted" style="text-align:center;padding:30px">尚未匯入招標文件${ed ? '；可按「📁 匯入資料夾」一次匯入整個資料夾' : ''}</div>`}`;
 }
 // 拖拉移動與資料夾改名（v0.97）
@@ -4592,8 +4595,26 @@ async function tdDrop(e, i){
     toast(`已把${what}移到「${to || '（未分資料夾）'}」${r.moved>1?`（${r.moved} 份文件）`:''}`); }catch(err){ toast(err.message,1); }
   pmTabTdocs();
 }
+async function tdMkdir(i){
+  const parent = i < 0 ? '' : (S.tdFds||[])[i]; if(parent==null) return;
+  const name = prompt(parent ? `在「${parent}」裡新增資料夾，名稱：` : '新增資料夾（最上層），名稱：', '新資料夾');
+  if(name==null || !name.trim()) return;
+  try{ const r = await send(`/api/pm/projects/${S.pmD.project.id}/tdocs/mkdir`, 'PUT', {parent, name:name.trim()});
+    const s = tdFoldGet(S.pmD.project.id); if(parent && s.delete(parent)) tdFoldSave(S.pmD.project.id); toast(`已新增資料夾「${r.path}」`); }catch(err){ toast(err.message,1); }
+  pmTabTdocs();
+}
+async function tdRmdir(i){
+  const fd = (S.tdFds||[])[i]; if(!fd || !confirm(`刪除空資料夾「${fd}」？`)) return;
+  try{ await send(`/api/pm/projects/${S.pmD.project.id}/tdocs/rmdir`, 'PUT', {folder:fd}); toast('資料夾已刪除'); }catch(err){ toast(err.message,1); }
+  pmTabTdocs();
+}
 async function tdRename(i){
-  const fd = (S.tdFds||[])[i]; if(!fd) return;
+  const fd = (S.tdFds||[])[i]; if(fd==null) return;
+  if(!fd){ const n = (S.tdocs||[]).filter(d=>!(d.folder||'')).length;
+    const name = prompt(`把「（未分資料夾）」的 ${n} 份文件放到新資料夾，資料夾名稱：`, '');
+    if(name==null || !name.trim()) return;
+    try{ await send(`/api/pm/projects/${S.pmD.project.id}/tdocs/rename`, 'PUT', {folder:'', name:name.trim()}); toast(`已放到資料夾「${name.trim()}」`); }catch(err){ toast(err.message,1); }
+    return pmTabTdocs(); }
   const old = fd.split('/').pop(), name = prompt(`資料夾「${fd}」的新名稱：`, old);
   if(name==null || !name.trim() || name.trim()===old) return;
   try{ await send(`/api/pm/projects/${S.pmD.project.id}/tdocs/rename`, 'PUT', {folder:fd, name:name.trim()}); toast('資料夾已改名'); }catch(err){ toast(err.message,1); }
