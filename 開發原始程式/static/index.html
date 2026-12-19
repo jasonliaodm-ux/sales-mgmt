@@ -4525,6 +4525,9 @@ async function pmTabTdocs(){
   S.tdocs = r.docs; const ed = r.can_edit, open = S.tdOpen || (S.tdOpen = new Set());
   const groups = {}; r.docs.forEach(d=>(groups[d.folder||''] = groups[d.folder||''] || []).push(d));
   const nf = r.docs.reduce((a,d)=>a+d.files.length, 0);
+  // 資料夾收合（v0.95）：記在瀏覽器，依專案分開
+  const fds = Object.keys(groups).sort((a,b)=>a.localeCompare(b,'zh-Hant',{numeric:true})), fold = tdFoldGet(p.id);
+  S.tdFds = fds;
   const verRow = (d, f, i) => `<tr class="td-ver"><td style="padding-left:44px" class="muted">V${f.ver}${i===0?' <span class="tag ok">最新</span>':''}</td>
       <td><a href="/api/pm/tdoc-files/${f.id}" download title="下載這個版本">📎 ${esc(f.name)}</a></td><td>${esc(f.file_date||'')}</td><td class="n">${tdSize(f.size)}</td>
       <td class="muted">${esc(ctWho ? ctWho(f.uploaded_by) : f.uploaded_by)}・${esc((f.uploaded_at||'').slice(0,16))}</td>
@@ -4542,13 +4545,22 @@ async function pmTabTdocs(){
       <input type="file" id="td-dir" webkitdirectory directory multiple hidden onchange="tdUpload(this.files); this.value=''">
       <input type="file" id="td-files" multiple hidden onchange="tdUpload(this.files); this.value=''">
       <input type="file" id="td-notice" accept=".pdf,application/pdf" hidden onchange="tdNotice(this.files[0]); this.value=''">` : ''}
-      <span class="sp"></span><span class="muted">${r.docs.length} 份文件、${nf} 個檔案</span></div>
+      <span class="sp"></span>${fds.length > 1 ? `<button class="sm" onclick="tdFoldAll(0)" title="展開所有資料夾">▾ 全部展開</button><button class="sm" onclick="tdFoldAll(1)" title="收合所有資料夾">▸ 全部收合</button>` : ''}<span class="muted">${r.docs.length} 份文件、${nf} 個檔案</span></div>
     <div class="note" style="margin:6px 0 10px">同一資料夾中檔名去掉日期後相同的檔案視為同一份文件的不同版本（例：招標公告_1150424 → V1、招標公告_1150518 → V2）；內容完全相同的檔案不會重複建立。每個檔案上限 30 MB。</div>
     ${r.docs.length ? `<div class="tw"><table><thead><tr><th style="width:150px">版本</th><th>文件</th><th style="width:110px">檔名日期</th><th class="n" style="width:90px">大小</th><th style="width:240px">上傳</th><th style="width:70px"></th></tr></thead><tbody>` +
-      Object.keys(groups).sort((a,b)=>a.localeCompare(b,'zh-Hant',{numeric:true})).map(fd=>`<tr><td colspan="6" style="background:#f4f6fa;font-weight:600">📁 ${esc(fd || '（未分資料夾）')} <span class="muted" style="font-weight:400">${groups[fd].length} 份</span></td></tr>` +
-        groups[fd].sort((a,b)=>a.title.localeCompare(b.title,'zh-Hant',{numeric:true})).map(docRow).join('')).join('') + `</tbody></table></div>`
+      fds.map((fd,i)=>{ const cl = fold.has(fd), nv = groups[fd].reduce((a,d)=>a+d.files.length,0);
+        return `<tr class="td-fd" style="cursor:pointer" onclick="tdFoldOne(${i})" title="${cl?'展開':'收合'}資料夾"><td colspan="6" style="background:#f4f6fa;font-weight:600"><span style="display:inline-block;width:16px">${cl?'▸':'▾'}</span>${cl?'📁':'📂'} ${esc(fd || '（未分資料夾）')} <span class="muted" style="font-weight:400">${groups[fd].length} 份${nv>groups[fd].length?`、${nv} 個檔案`:''}</span></td></tr>` +
+        (cl ? '' : groups[fd].sort((a,b)=>a.title.localeCompare(b.title,'zh-Hant',{numeric:true})).map(docRow).join('')); }).join('') + `</tbody></table></div>`
       : `<div class="card muted" style="text-align:center;padding:30px">尚未匯入招標文件${ed ? '；可按「📁 匯入資料夾」一次匯入整個資料夾' : ''}</div>`}`;
 }
+function tdFoldGet(pid){
+  S.tdFold = S.tdFold || {};
+  if(!S.tdFold[pid]){ let a = []; try{ a = JSON.parse(localStorage.getItem('tdFold_'+pid) || '[]'); }catch(e){} S.tdFold[pid] = new Set(Array.isArray(a) ? a : []); }
+  return S.tdFold[pid];
+}
+function tdFoldSave(pid){ try{ localStorage.setItem('tdFold_'+pid, JSON.stringify([...S.tdFold[pid]])); }catch(e){} }
+function tdFoldOne(i){ const pid = S.pmD.project.id, s = tdFoldGet(pid), fd = (S.tdFds||[])[i]; if(fd==null) return; s.has(fd) ? s.delete(fd) : s.add(fd); tdFoldSave(pid); pmTabTdocs(); }
+function tdFoldAll(close){ const pid = S.pmD.project.id, s = tdFoldGet(pid); s.clear(); if(close) (S.tdFds||[]).forEach(f=>s.add(f)); tdFoldSave(pid); pmTabTdocs(); }
 function tdToggle(id){ const s = S.tdOpen || (S.tdOpen = new Set()); s.has(id) ? s.delete(id) : s.add(id); pmTabTdocs(); }
 async function tdDel(fid){
   const d = (S.tdocs||[]).find(x=>x.files.some(f=>f.id===fid)), f = d && d.files.find(x=>x.id===fid);
