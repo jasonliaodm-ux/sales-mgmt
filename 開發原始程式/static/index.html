@@ -1034,6 +1034,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
     <div class="bar" style="margin:0 0 10px"><span id="opt-mode"></span><span class="sp"></span>
       <button id="opt-edit" class="keep" onclick="optSetEdit(true)" title="進入編輯模式後才能新增、修改、排序、移除選單項目">✎ 編輯選單</button>
       <button id="opt-done" class="keep pri hidden" onclick="optSetEdit(false)">完成編輯</button></div>
+    <div class="tabs" id="opt-groups" style="margin:0 0 12px"></div>
     <div class="grid2" style="margin-top:0" id="opt-cards"></div>
     <div class="note">
       新增：在清單下方輸入名稱後按「新增」。編輯：修改名稱時可勾選同步更新已使用此項目的訂單與案源。刪除：已有資料使用時，可選擇改為其他項目，或保留原資料不變。
@@ -4507,13 +4508,49 @@ function pmTabInfo(){
   $('pm-tab').innerHTML = `<div class="card"><table class="kv">` + row('案件ID', esc(p.case_id)) + row('專案代號', esc(p.project_no)) + row('專案名稱', esc(p.name)) +
     row(p.src===PM_TENDER ? '招標機關／終端業主' : '客戶', esc(p.customer)) + row('專案性質', esc(p.ptype)) + row('案件類型', esc(p.case_type)) + row('系統類型', esc(p.sys_type)) + row('系統網址', pmUrlLink(p.sys_url)) + row('案件來源', esc(p.src||'未分類')) +
     (p.src===PM_TENDER ? row('我方承攬角色', esc(p.crole||'未設定')) : '') + row('專案狀態', pmStatusTag(p.status)) + row('應用領域', esc([p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP))) +
-    row('立案日期', esc(p.open_date)) + row('預計結案', esc(p.due_date)) + row('實際結案', esc(p.closed_date)) + row('生命週期', esc(p.tpl_name)) +
+    row('立案日期', esc(p.open_date)) + row('預計結案', esc(p.due_date)) + row('生命週期', esc(p.tpl_name)) +
     row('預計預算金額', p.budget!=null ? fmt(p.budget)+' 元（未稅）' : '') + row('預計成案日期', esc(p.exp_award_date)) +
-    row('成案日期', esc(p.award_date)) + row('成案金額', p.award_amount!=null ? fmt(p.award_amount)+' 元（未稅）' : '') + row('合約竣工日', esc(p.complete_date)) +
-    row('保固期', p.warranty_start||p.warranty_end ? `${esc(p.warranty_start||'?')} ～ ${esc(p.warranty_end||'?')}` : '') +
+    row('成案日期', esc(p.award_date)) + row('成案金額', p.award_amount!=null ? fmt(p.award_amount)+' 元（未稅）' : '') +
     row('對應訂單', p.order ? `${esc(p.order.project_no)}｜${esc(p.order.customer||'')}｜${esc(p.order.project_name||'')}｜${fmt(p.order.amount)} 元（未稅）` : '') +
     row('對應案源', p.opp ? `${esc(p.opp.customer||'')}｜${esc(p.opp.content||'')}｜預估 ${fmt(p.opp.est_amount)} 元` : '') +
-    row('備註', esc(p.note)) + row('建立', `${esc(p.created_at||'')} ${esc(p.created_by||'')}`) + `</table></div>` + pmPartiesView(p);
+    row('備註', esc(p.note)) + row('建立', `${esc(p.created_at||'')} ${esc(p.created_by||'')}`) + `</table></div>` + pmMsView(p) + pmPartiesView(p);
+}
+// ---------- 重要時程（v0.92）：依生命週期分組；停用或不適用但曾有值者唯讀顯示
+const MS_REQ_T = {optional:'選填', stage:'階段必填', cond:'條件式'};
+function pmMsView(p){
+  const M = p.milestones; if(!M) return '';
+  const ed = p.can_edit;
+  const one = x => `<tr class="${x.hist?'muted':''}"><th style="width:200px;text-align:left">${esc(x.name)}${x.shared?` <span class="muted" style="font-weight:400;font-size:12px" title="與專案既有欄位共用同一個日期">＝${esc(x.shared)}</span>`:''}</th>
+    <td style="width:130px">${x.value ? esc(x.value) : '<span class="muted">尚未填寫</span>'}</td>
+    <td>${x.hint==='待填寫' ? '<span class="tag warn" title="專案狀態已到此階段，建議填寫（不阻擋任何操作）">待填寫</span>' : x.hint==='依情境' ? '<span class="tag gray" title="符合業務情境（例：有展延、驗收、保固或維運責任）才需填寫">依情境</span>' : ''}
+      ${x.hist ? '<span class="tag gray" title="此項目已停用或不適用目前的案件來源，保留歷史日期供查閱">歷史資料</span>' : ''}</td>
+    <td class="muted" style="width:150px">${esc(x.phase)}｜${MS_REQ_T[x.req]||''}</td></tr>`;
+  const body = M.groups.map(g=>{ const L = M.items.filter(x=>g.phases.includes(x.phase)); return L.length ? `<tr><td colspan="4" style="background:#f4f6fa;font-weight:600">${esc(g.name)}</td></tr>` + L.map(one).join('') : ''; }).join('');
+  return `<div class="card" id="pm-ms"><h3 class="h3x" style="display:flex;align-items:center;gap:10px">重要時程
+      ${M.todo ? `<span class="tag warn">${M.todo} 項待填寫</span>` : ''}<span class="sp" style="flex:1"></span>
+      ${ed ? `<button onclick="pmMsEdit()">✎ 編輯重要時程</button>` : ''}</h3>
+    <div class="note" style="margin:-4px 0 8px">依「管理後台 → 選單管理 → 重要時程」設定及案件來源（${esc(p.src||'未分類')}）顯示；「待填寫」只是提示，不阻擋任何操作。</div>
+    ${body ? `<table class="kv">${body}</table>` : '<div class="muted">目前沒有適用的時程項目</div>'}</div>`;
+}
+function pmMsEdit(){
+  const p = S.pmD.project, M = p.milestones;
+  const one = x => fld(esc(x.name) + (x.req==='stage' ? ' <span class="muted" style="font-weight:400">（階段必填）</span>' : x.req==='cond' ? ' <span class="muted" style="font-weight:400">（條件式）</span>' : ''),
+    inp('ms_'+x.id, x.value||'', 'date', x.hist ? 'disabled title="已停用或不適用，僅供查閱"' : '') + (x.hist ? '<div class="note" style="margin-top:2px">歷史資料，僅供查閱</div>' : ''));
+  openModal('編輯重要時程：' + p.case_id,
+    M.groups.map(g=>{ const L = M.items.filter(x=>g.phases.includes(x.phase)); return L.length ? `<div class="f full note" style="margin:6px 0 -4px"><b>${esc(g.name)}</b></div>` + L.map(one).join('') : ''; }).join('') +
+    fld('異動原因（選填，契約期限等關鍵日期變更建議填寫）', inp('_reason', '', 'text', 'maxlength="200" placeholder="例：依 115/12/10 函核定展延 30 日"'), 1),
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="pmMsSave()">儲存</button>`);
+}
+async function pmMsSave(){
+  const p = S.pmD.project, M = p.milestones, d = formData(), values = {};
+  M.items.filter(x=>!x.hist).forEach(x=>{ const v = d['ms_'+x.id] || ''; if(v !== (x.value||'')) values[x.id] = v; });
+  if(!Object.keys(values).length){ closeModal(); return toast('沒有變更'); }
+  const by = c => M.items.find(x=>x.code===c), val = x => x ? (x.id in values ? values[x.id] : x.value||'') : '';
+  const ext = by('approved_extended_end_date'), end = by('contract_end_date');
+  if(ext && ext.id in values && val(ext) && val(end) && val(ext) <= val(end) &&
+     !confirm(`「${ext.name}」（${val(ext)}）沒有晚於「${end.name}」（${val(end)}），確定要儲存？`)) return;
+  try{ const r = await send(`/api/pm/projects/${p.id}/milestones`, 'PUT', {values, reason:d._reason||''});
+    closeModal(); toast(`重要時程已儲存（${r.changed} 項）`); S.pmTab = 'info'; await pmDetail(p.id); }catch(e){ toast(e.message,1); }
 }
 function pmTabMembers(){
   const {project:p, phases:ph, members:mb} = S.pmD, ok = p.can_edit || p.is_lead;
@@ -5423,15 +5460,13 @@ function pmEditProject(id, preset){
     domFields(p) + fld('案件類型（依應用領域）', `<select name="case_type">${caseTypeOpts(p.domain, p.case_type)}</select>`) +
     fld('系統類型', sel('sys_type', S.options.pm_sys_type, p.sys_type, (S.options.pm_sys_type||[]).length ? '— 未設定 —' : '（尚未定義，請到 管理後台 → 選單管理 新增）')) +
     fld('系統網址', inp('sys_url', p.sys_url, 'text', 'placeholder="例：https://example.com" inputmode="url" autocomplete="off" maxlength="500"')) + fld('立案日期', inp('open_date', p.open_date, 'date')) + fld('預計結案', inp('due_date', p.due_date, 'date')) +
-    (id ? fld('實際結案', inp('closed_date', p.closed_date, 'date')) : '') +
     g('pre', `<div class="f full note" style="margin:4px 0 -4px"><b>未成案資訊</b>（狀態為「${PM_OPEN}」時填寫；成案後請在專案頁按「轉成案」）</div>`) +
     g('pre', fld('預計預算金額（未稅）', money('budget', p.budget, 'placeholder="例：1,200,000"'))) +
     g('pre', fld('預計成案日期', inp('exp_award_date', p.exp_award_date, 'date'))) +
     g('aw', `<div class="f full note" style="margin:4px 0 -4px"><b>成案資訊</b></div>`) +
     g('aw', fld('成案日期', inp('award_date', p.award_date, 'date'))) +
     g('aw', fld('成案金額（未稅）', money('award_amount', p.award_amount))) +
-    g('aw', fld('合約竣工日', inp('complete_date', p.complete_date, 'date'))) + g('aw', '<div class="f"></div>') +
-    g('aw', fld('保固起日', inp('warranty_start', p.warranty_start, 'date'))) + g('aw', fld('保固迄日', inp('warranty_end', p.warranty_end, 'date'))) +
+    (id ? `<div class="f full note" style="margin:4px 0 -4px">契約履約、保固、結案等日期請在專案「基本資料 → 重要時程」填寫</div>` : '') +
     `<input type="hidden" name="order_id" value="${esc(p.order_id||'')}"><input type="hidden" name="opp_id" value="${esc(p.opp_id||'')}">` +
     (!id ? `<div class="f full"><label>生命週期（選填，建立後也可再套用）</label><div class="seg"><label><input type="radio" name="_lc" value="tpl" checked> 套用範本</label> <label><input type="radio" name="_lc" value="proj"> 以其他專案為範本</label></div>
       <div id="pm-lc-tpl" style="margin-top:6px">${pmTplSel()}</div><div id="pm-lc-proj" class="hidden" style="margin-top:6px">${pmProjSel('src_project_id')}</div></div>` : '') +
@@ -6045,7 +6080,7 @@ async function renderOptMgr(){
   $('opt-cards').innerHTML = OPT_CATS.map(cat=>{
     const m = S.optm[cat], n = m.items.length;
     const use = u => Object.values(u).map(v=>`<td class="n">${v?v.toLocaleString():'<span class="muted">0</span>'}</td>`).join('');
-    return `<div class="card" ${cat==='domain'?'style="grid-column:1/-1"':''}><h3>${m.label}（${n} 項）${cat==='domain'?'<span class="muted" style="font-weight:400;font-size:13px;margin-left:10px">可在各應用領域底下設定第2階（例：智慧能源 → 專案、硬體專案）；看板可選擇只看第1階或展開第2階</span>':''}</h3><div class="tw"><table>
+    return `<div class="card" data-grp="${optGrpOf(cat)}" ${cat==='domain'?'style="grid-column:1/-1"':''}><h3>${m.label}（${n} 項）${cat==='domain'?'<span class="muted" style="font-weight:400;font-size:13px;margin-left:10px">可在各應用領域底下設定第2階（例：智慧能源 → 專案、硬體專案）；看板可選擇只看第1階或展開第2階</span>':''}</h3><div class="tw"><table>
       <thead><tr><th style="width:100px">序號／順序</th><th>項目名稱</th>${m.tables.map(t=>`<th class="n">${t}</th>`).join('')}<th style="width:${cat==='domain'?360:220}px"></th></tr></thead><tbody data-cat="${cat}">` +
       (n ? m.items.map((it,i)=>`<tr data-di="${i}" title="編輯模式中可拖拉調整順序"><td><span class="dd-grip" title="拖拉調整順序">⋮⋮</span><span class="muted" style="display:inline-block;width:24px;text-align:right;margin-right:6px">${i+1}</span></td>
           <td>${esc(it.value)}${cat==='case_status' && it.value===m.default ? ' <span class="tag ok" title="新增機會案源時自動帶入">預設值</span>' : ''}</td>${use(it.usage)}
@@ -6059,11 +6094,16 @@ async function renderOptMgr(){
   }).join('');
   // 應用領域（依年度設定）放在最前面、整列寬
   const dy = document.createElement('div');
-  dy.className = 'card'; dy.id = 'dy-card'; dy.style.gridColumn = '1/-1';
+  dy.className = 'card'; dy.id = 'dy-card'; dy.style.gridColumn = '1/-1'; dy.dataset.grp = 'sales';
   $('opt-cards').insertBefore(dy, $('opt-cards').firstChild);
   const ct = document.createElement('div');
-  ct.className = 'card'; ct.id = 'ct-card'; ct.style.gridColumn = '1/-1';
+  ct.className = 'card'; ct.id = 'ct-card'; ct.style.gridColumn = '1/-1'; ct.dataset.grp = 'sales';
   dy.after(ct);
+  const ms = document.createElement('div');
+  ms.className = 'card'; ms.id = 'ms-card'; ms.style.gridColumn = '1/-1'; ms.dataset.grp = 'ms';
+  $('opt-cards').appendChild(ms);
+  renderMsDefs();
+  optGrpUI();
   document.querySelectorAll('#opt-cards tbody[data-cat]').forEach(tb=>rowDrag(tb, (f,t)=>moveOpt(tb.dataset.cat, f, t)));
   dyLoad(S.dyYear || new Date().getFullYear());
   renderCaseTypes();
@@ -6142,8 +6182,74 @@ async function setCaseDefault(v){
   try{ await send('/api/admin/options/case_status/default', 'PUT', {value:v}); toast('已更新預設值'); await loadAll(); renderOptMgr(); }catch(e){ toast(e.message,1); }
 }
 // ---------- 選單管理：檢視／編輯模式（預設檢視；編輯模式中每項操作確認後立即生效）
+// ---------- 選單管理分頁（v0.92）：依用途分類，同類選單放在同一頁
+const OPT_GROUPS = [['sales','業績管理',['domain','case_type','order_type','case_status','site_location']],
+  ['pmb','專案基本',['pm_src','pm_type','pm_status','pm_sys_type']], ['ms','重要時程',['ms']],
+  ['pmx','專案執行',['pm_role','pm_check_status']], ['graph','關係圖',['pm_org_role','pm_rel']],
+  ['ct','合約',['pm_ct_status','pm_ct_type','pm_ct_src']]];
+const optGrpOf = cat => (OPT_GROUPS.find(g=>g[2].includes(cat))||OPT_GROUPS[0])[0];
+function optGrpUI(){
+  let cur = S.optGrp; if(!cur){ try{ cur = localStorage.getItem('optGrp'); }catch(_){} }
+  if(!OPT_GROUPS.some(g=>g[0]===cur)) cur = 'sales'; S.optGrp = cur;
+  $('opt-groups').innerHTML = OPT_GROUPS.map(([k,t,cats])=>{
+    const n = k==='ms' ? (S.msDefs ? S.msDefs.length : '') : k==='sales' ? '' : cats.length;
+    return `<button class="${k===cur?'on':''} keep" onclick="optGrp('${k}')">${t}${n!==''?` <span class="muted">${n}</span>`:''}</button>`; }).join('');
+  document.querySelectorAll('#opt-cards > .card').forEach(c=>c.classList.toggle('hidden', (c.dataset.grp||'sales') !== cur));
+}
+function optGrp(k){ S.optGrp = k; try{ localStorage.setItem('optGrp', k); }catch(_){} optGrpUI(); }
+// ---------- 專案重要時程設定（v0.92）：不提供刪除，只能停用
+async function renderMsDefs(){
+  let m; try{ m = await api('/api/admin/milestones'); }catch(e){ return toast(e.message,1); }
+  S.msDefs = m.items; S.msMeta = m;
+  const box = $('ms-card'); if(!box) return;
+  const L = m.items, ed = !!S.optEdit, fold = !!S.msFold;
+  const REQ = m.reqs, srcOpts = ['全部', ...m.srcs];
+  box.innerHTML = `<h3 style="display:flex;align-items:center;gap:8px">專案重要時程設定（${L.length} 項）<span class="sp" style="flex:1"></span>
+      <button class="keep sm" onclick="S.msFold=!S.msFold; renderMsDefs()">${fold?'展開':'收合'}</button></h3>
+    <div class="note" style="margin:-4px 0 8px">設定專案「基本資料 → 重要時程」顯示的日期欄位及填寫要求。「全部」＝不限案件來源；未分類的專案只顯示「全部」的項目。不提供刪除，不再使用請停用（既有專案日期保留）。</div>` +
+    (fold ? '' : `<div class="tw"><table><thead><tr><th style="width:60px">排序</th><th>時程項目名稱</th><th>生命週期階段</th><th>適用案件來源</th><th>填寫要求</th><th>狀態</th><th class="n">已填專案</th>${ed?'<th style="width:250px"></th>':''}</tr></thead><tbody>` +
+      L.map((x,i)=>`<tr class="${x.active?'':'muted'}"><td class="muted">${i+1}</td>
+        <td>${esc(x.name)}${x.field?` <span class="muted" style="font-size:12px" title="與專案既有欄位共用同一個日期">共用既有欄位</span>`:''}</td><td>${esc(x.phase||'')}</td><td>${esc(x.src||'全部')}</td>
+        <td>${esc(REQ[x.req]||x.req||'')}</td><td>${x.active?'<span class="tag ok">啟用</span>':'<span class="tag gray">停用</span>'}</td><td class="n">${x.usage||'<span class="muted">0</span>'}</td>
+        ${ed?`<td style="text-align:right;white-space:nowrap"><button class="sm" ${i?'':'disabled'} onclick="msMove(${i},-1)" title="向上">↑</button><button class="sm" ${i<L.length-1?'':'disabled'} onclick="msMove(${i},1)" title="向下">↓</button>
+          <button class="sm" onclick="msEdit(${x.id})">編輯</button><button class="sm ${x.active?'danger':''}" onclick="msToggle(${x.id})">${x.active?'停用':'啟用'}</button></td>`:''}</tr>`).join('') +
+      `</tbody></table></div>` +
+      (ed ? `<div class="bar" style="margin:12px 0 0;gap:6px;flex-wrap:wrap"><input id="ms-new-name" placeholder="時程項目名稱" style="flex:1;min-width:180px" maxlength="40">
+        <select id="ms-new-phase"><option value="">— 生命週期階段 —</option>${m.phases.map(x=>`<option>${esc(x)}</option>`).join('')}</select>
+        <select id="ms-new-src">${srcOpts.map(x=>`<option>${esc(x)}</option>`).join('')}</select>
+        <select id="ms-new-req">${Object.entries(REQ).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select>
+        <button class="pri" onclick="msAdd()">新增</button></div>` : ''));
+  optGrpUI();
+}
+async function msAdd(){
+  const b = {name:$('ms-new-name').value.trim(), phase:$('ms-new-phase').value, src:$('ms-new-src').value, req:$('ms-new-req').value};
+  if(!b.name) return toast('請填寫時程項目名稱',1); if(!b.phase) return toast('請選擇生命週期階段',1);
+  try{ await send('/api/admin/milestones','POST',b); toast(`已新增「${b.name}」`); renderMsDefs(); }catch(e){ toast(e.message,1); }
+}
+async function msMove(i, dir){
+  const ids = S.msDefs.map(x=>x.id), j = i+dir; [ids[i], ids[j]] = [ids[j], ids[i]];
+  try{ await send('/api/admin/milestones/order','PUT',{ids}); renderMsDefs(); }catch(e){ toast(e.message,1); }
+}
+async function msToggle(id){
+  const x = S.msDefs.find(y=>y.id===id);
+  if(x.active && !confirm(`停用「${x.name}」？\n停用後專案不再提供填寫，已填寫的 ${x.usage||0} 個專案日期會保留並可查閱。`)) return;
+  try{ await send(`/api/admin/milestones/${id}/status`,'PUT',{active:!x.active}); toast(x.active?`已停用「${x.name}」`:`已啟用「${x.name}」`); renderMsDefs(); }catch(e){ toast(e.message,1); }
+}
+function msEdit(id){
+  const x = S.msDefs.find(y=>y.id===id), m = S.msMeta;
+  openModal('編輯時程項目', fld('時程項目名稱', inp('name', x.name, 'text', 'maxlength="40"'), 1) +
+    fld('生命週期階段', sel('phase', m.phases, x.phase)) + fld('適用案件來源', sel('src', ['全部', ...m.srcs], x.src||'全部', '全部').replace('<option value="">全部</option>','')) +
+    fld('填寫要求', `<select name="req">${Object.entries(m.reqs).map(([k,v])=>`<option value="${k}" ${k===x.req?'selected':''}>${esc(v)}</option>`).join('')}</select>`) +
+    `<div class="f full note">永久代碼：${esc(x.code)}（不會變更）。修改名稱、階段、來源不影響已填寫的專案日期。${x.field?'此項目與專案既有日期欄位共用。':''}</div>`,
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="msSave(${id})">儲存</button>`);
+}
+async function msSave(id){
+  const d = formData();
+  try{ await send(`/api/admin/milestones/${id}`,'PUT',d); closeModal(); toast('已更新'); renderMsDefs(); }catch(e){ toast(e.message,1); }
+}
 function optSetEdit(on){
   S.optEdit = !!on; optModeUI();
+  if($('ms-card')) renderMsDefs();
   if(S.dyt) renderDY();
   if($('ct-card')) renderCaseTypes();
 }

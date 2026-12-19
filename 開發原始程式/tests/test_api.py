@@ -1041,6 +1041,101 @@ def run(log):
     run_v087(log)
     run_v089(log)
     run_v091(log)
+    run_v092(log)
+
+
+def run_v092(log):
+    """v0.92：專案重要時程（後台設定 18 項、專案填寫、共用既有日期、停用保留、權限、稽核、回收桶）"""
+    A = ADMIN_OP[0]
+    s, r = call(A, "GET", "/api/admin/milestones")
+    L = r["items"] if s == 200 else []
+    check("重要時程：初始 18 項（AC-01）", len(L) == 18 and L[0]["name"] == "預計招標日期" and L[0]["src"] == "標案" and all(x["active"] for x in L)
+          and [x["sort"] for x in L] == list(range(1, 19)), [x.get("name") for x in L])
+    by = {x["code"]: x for x in L}
+    check("重要時程：共用既有欄位 4 項", {k: by[k]["field"] for k in ("contract_end_date", "project_close_date", "warranty_start_date", "warranty_end_date")} ==
+          {"contract_end_date": "complete_date", "project_close_date": "closed_date", "warranty_start_date": "warranty_start", "warranty_end_date": "warranty_end"})
+    check("重要時程：不提供刪除", call(A, "DELETE", "/api/admin/milestones/%d" % L[0]["id"])[0] == 405)
+    check("重要時程：新增驗證（名稱、階段、填寫要求）", call(A, "POST", "/api/admin/milestones", {"name": "", "phase": "保固", "req": "cond"})[0] == 400
+          and call(A, "POST", "/api/admin/milestones", {"name": "x", "phase": "亂寫", "req": "cond"})[0] == 400
+          and call(A, "POST", "/api/admin/milestones", {"name": "x", "phase": "保固", "req": "亂寫"})[0] == 400
+          and call(A, "POST", "/api/admin/milestones", {"name": "預計招標日期", "phase": "保固", "req": "cond"})[0] == 400)
+    s, r = call(A, "POST", "/api/admin/milestones", {"name": "保固責任解除日期", "phase": "保固", "src": "全部", "req": "cond"})
+    check("重要時程：新增自訂項目（AC-05）", s == 200, r)
+    nid = r.get("id")
+    L = call(A, "GET", "/api/admin/milestones")[1]["items"]
+    nd = [x for x in L if x["id"] == nid][0]
+    check("重要時程：自訂項目自動產生永久代碼、排最後、預設啟用", nd["code"].startswith("custom_") and L[-1]["id"] == nid and nd["active"] == 1 and nd["src"] == "", nd)
+    # 專案：民間案不顯示標案專用項目
+    pid = call(A, "POST", "/api/pm/projects", {"name": "時程測試專案", "src": "民間案", "status": "執行"})[1]["id"]
+    m = call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]
+    codes = [x["code"] for x in m["items"]]
+    check("重要時程：民間案不顯示標案專用 5 項（AC-09）", len(codes) == 14 and "award_date" not in codes and "contract_start_date" in codes, codes)
+    check("重要時程：依專案狀態提示待填寫，不自動補日期（AC-10）", all(x["value"] is None for x in m["items"]) and
+          [x["code"] for x in m["items"] if x["hint"] == "待填寫"] == ["contract_start_date", "contract_end_date"], [(x["code"], x["hint"]) for x in m["items"]])
+    ids = {x["code"]: x["id"] for x in m["items"]}
+    check("重要時程：起始日晚於截止日阻擋（AC-12）", call(A, "PUT", "/api/pm/projects/%d/milestones" % pid,
+          {"values": {ids["contract_start_date"]: "2026-12-31", ids["contract_end_date"]: "2026-01-01"}})[0] == 400)
+    check("重要時程：日期格式錯誤阻擋", call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {ids["contract_start_date"]: "2026-13-45"}})[0] == 400)
+    check("重要時程：未知項目阻擋", call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {"999999": "2026-01-01"}})[0] == 400)
+    check("重要時程：標案專用項目不可填在民間案", call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {by["award_date"]["id"]: "2026-01-01"}})[0] == 400)
+    s, r = call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {ids["contract_start_date"]: "2026/1/5", ids["contract_end_date"]: "2026-12-31",
+                                                                              ids["approved_extended_end_date"]: "2027-02-28", ids["warranty_end_date"]: "2028-12-31",
+                                                                              str(nid): "2029-01-31"}, "reason": "核定展延 59 日"})
+    check("重要時程：儲存", s == 200 and r["changed"] == 5, r)
+    pj = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    mm = {x["code"]: x["value"] for x in pj["milestones"]["items"]}
+    check("重要時程：共用欄位寫入既有欄位、展延與原訂截止日分別保存（AC-11）", pj["complete_date"] == "2026-12-31" and pj["warranty_end"] == "2028-12-31"
+          and mm["contract_end_date"] == "2026-12-31" and mm["approved_extended_end_date"] == "2027-02-28" and mm["contract_start_date"] == "2026-01-05", (pj, mm))
+    check("重要時程：保固起始日晚於截止日阻擋", call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {ids["warranty_start_date"]: "2029-01-01"}})[0] == 400)
+    # 修改專案基本資料（表單不含共用日期）不會清掉日期
+    pj2 = {k: v for k, v in pj.items() if k not in ("complete_date", "warranty_start", "warranty_end", "closed_date", "milestones")}
+    pj2["note"] = "改備註"
+    _r = call(A, "PUT", "/api/pm/projects/%d" % pid, pj2)
+    check("重要時程：修改專案基本資料不影響共用日期", _r[0] == 200 and
+          call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]["complete_date"] == "2026-12-31")
+    h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]
+    check("重要時程：更新歷程記錄前後值與原因（AC-14）", any(x["action"] == "修改重要時程" and any(c["label"] == "核定展延後履約截止日期" and c["new"] == "2027-02-28" for c in x["changes"])
+          and any(c["label"] == "異動原因" for c in x["changes"]) for x in h), [x["action"] for x in h])
+    # 修改名稱、排序：日期仍對應原項目（AC-06）
+    call(A, "PUT", "/api/admin/milestones/%d" % ids["approved_extended_end_date"], {"name": "展延後履約截止日", "phase": "履約", "src": "", "req": "cond"})
+    L = call(A, "GET", "/api/admin/milestones")[1]["items"]
+    order = [x["id"] for x in L]; order.remove(nid); order.insert(0, nid)
+    check("重要時程：調整排序", call(A, "PUT", "/api/admin/milestones/order", {"ids": order})[0] == 200 and
+          call(A, "GET", "/api/admin/milestones")[1]["items"][0]["id"] == nid)
+    check("重要時程：排序資料不一致拒絕", call(A, "PUT", "/api/admin/milestones/order", {"ids": order[:3]})[0] == 400)
+    mm = {x["id"]: x for x in call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]["items"]}
+    check("重要時程：改名、排序後日期仍關聯原項目", mm[ids["approved_extended_end_date"]]["name"] == "展延後履約截止日" and mm[ids["approved_extended_end_date"]]["value"] == "2027-02-28"
+          and list(mm)[0] == nid)
+    # 停用：不再提供填寫、歷史值保留（AC-07、AC-08）
+    check("重要時程：停用", call(A, "PUT", "/api/admin/milestones/%d/status" % nid, {"active": False})[0] == 200)
+    mm = {x["id"]: x for x in call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]["items"]}
+    check("重要時程：停用後歷史日期保留且唯讀", mm[nid]["value"] == "2029-01-31" and mm[nid]["hist"] and not mm[nid]["editable"], mm.get(nid))
+    check("重要時程：停用的項目不可修改", call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {str(nid): "2029-02-01"}})[0] == 400)
+    check("重要時程：重新啟用後恢復填寫、日期保留", call(A, "PUT", "/api/admin/milestones/%d/status" % nid, {"active": True})[0] == 200 and
+          call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {str(nid): "2029-02-01"}})[0] == 200)
+    # 案件來源改為標案：標案項目出現；改回民間案：已填的標案日期以歷史資料保留（AC-18）
+    pj = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    call(A, "PUT", "/api/pm/projects/%d" % pid, dict({k: v for k, v in pj.items() if k != "milestones"}, src="標案", crole="主標商", customer="測試機關"))
+    check("重要時程：標案可填決標日期", call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {by["award_date"]["id"]: "2025-12-20"}})[0] == 200)
+    pj = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    call(A, "PUT", "/api/pm/projects/%d" % pid, dict({k: v for k, v in pj.items() if k != "milestones"}, src="民間案", crole=None, parties={}))
+    mm = {x["code"]: x for x in call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]["items"]}
+    check("重要時程：改變案件來源後歷史日期仍可查閱", mm.get("award_date", {}).get("value") == "2025-12-20" and mm["award_date"]["hist"]
+          and "tender_announcement_date" not in mm, list(mm))
+    # 權限（AC-13）
+    call(A, "POST", "/api/admin/users", {"email": "msv@corp.com.tw", "name": "時程檢視", "password": "Init1234", "must_change": False,
+                                         "perms": {"pm_projects": {"view": True}}})
+    V = client(); call(V, "POST", "/api/auth/login", {"email": "msv@corp.com.tw", "password": "Init1234"})
+    check("重要時程：無權限不可修改設定與專案時程", call(V, "POST", "/api/admin/milestones", {"name": "y", "phase": "保固", "req": "cond"})[0] == 403
+          and call(V, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {str(nid): "2030-01-01"}})[0] in (403, 404))
+    # 回收桶：刪除專案連同時程日期，還原後保留
+    call(A, "DELETE", "/api/pm/projects/%d" % pid)
+    t = [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["kind"] == "pm_projects" and "時程測試專案" in (x["label"] or "")]
+    call(A, "POST", "/api/trash/%d/restore" % t[0]["id"])
+    mm = {x["code"]: x["value"] for x in call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]["items"]}
+    check("重要時程：刪除後還原，時程日期保留", mm.get("approved_extended_end_date") == "2027-02-28" and mm.get(nd["code"]) == "2029-02-01", mm)
+    call(A, "DELETE", "/api/pm/projects/%d" % pid)
+    call(A, "PUT", "/api/admin/milestones/%d/status" % nid, {"active": False})
 
 
 def run_v091(log):

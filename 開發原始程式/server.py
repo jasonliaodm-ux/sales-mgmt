@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.91"
+APP_VERSION = "v0.92"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -111,7 +111,7 @@ PAGES = {
 ADMIN_PAGES = ("adm_users", "adm_roles", "adm_staff", "adm_options", "adm_prob", "adm_config")
 # /api/admin/<資源> → 所屬管理頁面（GET 需「檢視」、其他需「編輯」）
 ADMIN_RES = {"users": "adm_users", "roles": "adm_roles", "staff": "adm_staff", "options": "adm_options",
-             "domain-years": "adm_options", "prob-levels": "adm_prob", "config": "adm_config"}
+             "domain-years": "adm_options", "milestones": "adm_options", "prob-levels": "adm_prob", "config": "adm_config"}
 ROLE_ADMIN, ROLE_EDITOR, ROLE_VIEWER = "系統管理者", "編輯者", "檢視者"
 TRASH_DAYS = 90                         # 回收桶保留天數，到期自動永久刪除
 
@@ -717,7 +717,7 @@ def set_setting(c, key, value):
 
 ACCOUNT_ACTS = {"登入", "登出", "登入失敗", "變更密碼", "重設密碼", "申請重設密碼", "申請帳號", "完成 Email 驗證", "初始設定", "閒置自動登出"}
 ADMIN_ACTS = {"新增人員", "修改人員", "刪除人員", "設定帳號", "授權開通", "刪除帳號", "重設他人密碼", "取消密碼重設申請", "解除鎖定", "修改寄信設定", "修改允許申請網域", "修改閒置自動登出",
-              "新增帳號", "新增選單項目", "修改選單項目", "刪除選單項目", "調整選單順序", "重新分類", "轉為第2階", "設定預設值", "設定年度應用領域", "取消年度應用領域設定", "建立年度應用領域", "移動第2階", "設定成案機率等級",
+              "新增帳號", "新增選單項目", "修改選單項目", "新增重要時程設定", "修改重要時程設定", "啟用重要時程設定", "停用重要時程設定", "調整重要時程排序", "刪除選單項目", "調整選單順序", "重新分類", "轉為第2階", "設定預設值", "設定年度應用領域", "取消年度應用領域設定", "建立年度應用領域", "移動第2階", "設定成案機率等級",
               "新增角色", "修改角色", "刪除角色", "新增生命週期範本", "修改生命週期範本", "刪除生命週期範本"}
 # 由管理後台「選單管理」維護的選單：類別 → (名稱, 使用此欄位的資料表欄位)
 ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已簽約訂單"), ("opportunities", "order_type", "機會案源")]),
@@ -726,7 +726,7 @@ ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已�
                  "site_location": ("案場位置", [("opportunities", "site_location", "機會案源")]),
                  "pm_role": ("專案角色", [("pm_members", "role", "專案成員"), ("pm_checks", "role", "專案查核點"), ("pm_tpl_checks", "role", "範本查核點")]),
                  "pm_type": ("專案性質", [("pm_projects", "ptype", "專案"), ("pm_templates", "ptype", "生命週期範本")]),
-                 "pm_src": ("案件來源", [("pm_projects", "src", "專案"), ("pm_templates", "src", "生命週期範本")]),
+                 "pm_src": ("案件來源", [("pm_projects", "src", "專案"), ("pm_templates", "src", "生命週期範本"), ("pm_ms_defs", "src", "重要時程設定")]),
                  "pm_sys_type": ("系統類型", [("pm_projects", "sys_type", "專案")]),
                  "pm_status": ("專案狀態", [("pm_projects", "status", "專案")]),
                  "pm_check_status": ("查核點狀態", [("pm_checks", "status", "專案查核點")]),
@@ -3168,6 +3168,7 @@ def pm_tables(c):
     if get_setting(c, "pm_init") is None:
         pm_seed(c)
     ct_tables(c)                                       # v0.89：合約
+    ms_tables(c)                                       # v0.92：專案重要時程
     have = [r["name"] for r in c.execute("PRAGMA table_info(pm_projects)")]
     for col, typ in PM_NEW_COLS:
         if col not in have:
@@ -3503,6 +3504,10 @@ def pm_clean_project(c, d, old=None):
         raise ApiError("請填寫專案名稱")
     for k in ("open_date", "due_date", "closed_date", "exp_award_date", "award_date", "complete_date", "warranty_start", "warranty_end"):
         o[k] = pm_date(d.get(k), PM_LABELS[k])
+    if old:                                     # v0.92：與重要時程共用的日期改在重要時程填寫；表單未送出時保留原值
+        for k in MS_FIELD.values():
+            if k not in d:
+                o[k] = old[k]
     if o["open_date"] and o["due_date"] and o["due_date"] < o["open_date"]:
         raise ApiError("預計結案不可早於立案日期")
     if o["warranty_start"] and o["warranty_end"] and o["warranty_end"] < o["warranty_start"]:
@@ -4139,6 +4144,176 @@ CT_ALIAS = {"我方窗口": "our_contact", "對方窗口": "client_contact", "�
             "案件ID": "project", "合約類型": "ctype", "進度": "status"}
 
 
+# ---------- 專案重要時程（v0.92，依《專案重要時程設定 需求書》v1.0）
+MS_PHASES = ["標前規劃", "招標", "評選決標", "簽約", "履約", "報竣", "驗收", "結案", "保固", "維運"]
+MS_GROUPS = [("標前及招標", ["標前規劃", "招標", "評選決標"]), ("契約及履約", ["簽約", "履約"]), ("報竣及驗收", ["報竣", "驗收"]),
+             ("結案", ["結案"]), ("保固及維運", ["保固", "維運"])]
+MS_REQ = {"optional": "選填", "stage": "階段必填", "cond": "條件式"}
+MS_ALL = "全部"                                   # 適用案件來源：空白＝全部
+# 與專案既有日期欄位共用（使用者決定 2026-12-19：共用 4 項；決標日期與成案日期分開）
+MS_FIELD = {"contract_end_date": "complete_date", "project_close_date": "closed_date",
+            "warranty_start_date": "warranty_start", "warranty_end_date": "warranty_end"}
+MS_SEED = [("expected_tender_date", "預計招標日期", "標前規劃", "標案", "optional"),
+           ("tender_announcement_date", "招標公告日期", "招標", "標案", "stage"),
+           ("bid_deadline", "投標截止日期", "招標", "標案", "stage"),
+           ("evaluation_date", "評選日期", "評選決標", "標案", "cond"),
+           ("award_date", "決標日期", "評選決標", "標案", "stage"),
+           ("contract_sign_date", "契約簽訂日期", "簽約", "", "cond"),
+           ("contract_start_date", "契約履約起始日期", "履約", "", "stage"),
+           ("contract_end_date", "契約履約截止日期", "履約", "", "stage"),
+           ("approved_extended_end_date", "核定展延後履約截止日期", "履約", "", "cond"),
+           ("completion_report_date", "實際報竣日期", "報竣", "", "cond"),
+           ("expected_acceptance_date", "預計驗收日期", "驗收", "", "optional"),
+           ("acceptance_pass_date", "驗收合格日期", "驗收", "", "cond"),
+           ("final_payment_received_date", "尾款入帳日期", "結案", "", "cond"),
+           ("project_close_date", "專案結案日期", "結案", "", "stage"),
+           ("warranty_start_date", "保固起始日期", "保固", "", "cond"),
+           ("warranty_end_date", "保固截止日期", "保固", "", "cond"),
+           ("maintenance_start_date", "維運起始日期", "維運", "", "cond"),
+           ("maintenance_end_date", "維運截止日期", "維運", "", "cond")]
+MS_PAIRS = [("tender_announcement_date", "bid_deadline"), ("contract_start_date", "contract_end_date"),
+            ("contract_start_date", "approved_extended_end_date"),
+            ("warranty_start_date", "warranty_end_date"), ("maintenance_start_date", "maintenance_end_date")]
+# 專案狀態 → 已到達的時程階段（初版只用來提示「待填寫」，不阻擋任何操作；使用者決定 2026-12-19）
+MS_REACHED = {"立案": ["標前規劃"], "成案": ["標前規劃", "招標", "評選決標"],
+              "執行": ["標前規劃", "招標", "評選決標", "簽約", "履約"],
+              "驗收": ["標前規劃", "招標", "評選決標", "簽約", "履約", "報竣", "驗收"],
+              "保固": ["標前規劃", "招標", "評選決標", "簽約", "履約", "報竣", "驗收", "保固"],
+              "結案": ["標前規劃", "招標", "評選決標", "簽約", "履約", "報竣", "驗收", "結案", "保固"]}
+
+
+def ms_tables(c):
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS pm_ms_defs(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, phase TEXT,
+        src TEXT, req TEXT, sort INTEGER DEFAULT 0, active INTEGER DEFAULT 1, field TEXT,
+        created_at TEXT, created_by TEXT, updated_at TEXT, updated_by TEXT);
+    CREATE TABLE IF NOT EXISTS pm_ms_vals(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, def_id INTEGER NOT NULL, date_value TEXT,
+        created_at TEXT, created_by TEXT, updated_at TEXT, updated_by TEXT, UNIQUE(project_id, def_id));
+    CREATE INDEX IF NOT EXISTS ix_pm_ms_vals ON pm_ms_vals(project_id);
+    """)
+    # 初始 18 項：以永久代碼冪等建立；已存在的代碼不重建、不覆寫管理者的修改
+    have = {r["code"] for r in c.execute("SELECT code FROM pm_ms_defs")}
+    srt = (c.execute("SELECT MAX(sort) FROM pm_ms_defs").fetchone()[0] or 0)
+    for code, name, phase, src, req in MS_SEED:
+        if code in have:
+            continue
+        srt += 1
+        c.execute("INSERT INTO pm_ms_defs(code,name,phase,src,req,sort,active,field,created_at,created_by,updated_at,updated_by) VALUES(?,?,?,?,?,?,1,?,?,?,?,?)",
+                  (code, name, phase, src, req, srt, MS_FIELD.get(code), now(), "系統", now(), "系統"))
+
+
+def ms_defs(c):
+    return rows(c.execute("SELECT * FROM pm_ms_defs ORDER BY sort, id"))
+
+
+def ms_def_show(d):
+    return "%s｜%s｜%s｜%s" % (d["name"], d.get("phase") or "", d.get("src") or MS_ALL, MS_REQ.get(d.get("req"), d.get("req") or ""))
+
+
+def ms_applicable(d, p):
+    """啟用中且適用專案的案件來源（未分類＝只適用「全部」）"""
+    return bool(d["active"]) and (not d.get("src") or d["src"] == p["src"])
+
+
+def ms_values(c, p, defs=None):
+    defs = defs if defs is not None else ms_defs(c)
+    vals = {r["def_id"]: r["date_value"] for r in c.execute("SELECT def_id, date_value FROM pm_ms_vals WHERE project_id=?", (p["id"],))}
+    return {d["id"]: (p[d["field"]] if d.get("field") else vals.get(d["id"])) for d in defs}
+
+
+def ms_project(c, p):
+    """專案的重要時程：適用的項目＋曾有值的歷史項目（唯讀）；依生命週期分組"""
+    defs = ms_defs(c)
+    vals = ms_values(c, p, defs)
+    reached = set(MS_REACHED.get(p["status"] or "", []))
+    items = []
+    for d in defs:
+        v, ok = vals.get(d["id"]), ms_applicable(d, p)
+        if not ok and not v:
+            continue
+        hint = ""
+        if ok and not v:
+            hint = "待填寫" if d["req"] == "stage" and d["phase"] in reached else ("依情境" if d["req"] == "cond" else "")
+        items.append({"id": d["id"], "code": d["code"], "name": d["name"], "phase": d["phase"], "src": d.get("src") or "",
+                      "req": d["req"], "value": v, "editable": ok, "hist": not ok, "hint": hint,
+                      "shared": PM_LABELS.get(d["field"]) if d.get("field") else None})
+    return {"groups": [{"name": g, "phases": ph} for g, ph in MS_GROUPS], "items": items,
+            "todo": sum(1 for x in items if x["hint"] == "待填寫")}
+
+
+def ms_check_pairs(c, defs, vals):
+    by = {d["code"]: d for d in defs}
+    for a, b in MS_PAIRS:
+        da, db = by.get(a), by.get(b)
+        if da and db and vals.get(da["id"]) and vals.get(db["id"]) and vals[da["id"]] > vals[db["id"]]:
+            raise ApiError("「%s」不可晚於「%s」" % (da["name"], db["name"]))
+
+
+def ms_save(c, user, p, d):
+    """更新專案重要時程（逐項日期）；停用或不適用的項目不可修改；回傳異動清單"""
+    defs = ms_defs(c)
+    byid = {x["id"]: x for x in defs}
+    cur = ms_values(c, p, defs)
+    new = dict(cur)
+    inp = d.get("values") if isinstance(d.get("values"), dict) else {}
+    for k, v in inp.items():
+        if not str(k).isdigit() or int(k) not in byid:
+            raise ApiError("時程項目不存在（可能已被調整），請重新整理後再試")
+        df = byid[int(k)]
+        nv = pm_date(v, df["name"])
+        if nv:
+            try:
+                datetime.date.fromisoformat(nv)
+            except ValueError:
+                raise ApiError("「%s」不是有效的日期：%s" % (df["name"], nv))
+        if (nv or None) == (cur.get(df["id"]) or None):
+            continue
+        if not ms_applicable(df, p):
+            raise ApiError("「%s」已停用或不適用此專案，只能查閱不能修改" % df["name"])
+        new[df["id"]] = nv
+    ms_check_pairs(c, defs, new)
+    pw = {"warranty_start": new.get(next((x["id"] for x in defs if x.get("field") == "warranty_start"), -1)),
+          "warranty_end": new.get(next((x["id"] for x in defs if x.get("field") == "warranty_end"), -1))}
+    if pw["warranty_start"] and pw["warranty_end"] and pw["warranty_end"] < pw["warranty_start"]:
+        raise ApiError("保固截止日期不可早於保固起始日期")
+    ch = []
+    for df in defs:
+        a, b = new.get(df["id"]) or None, cur.get(df["id"]) or None
+        if a == b:
+            continue
+        ch.append({"label": df["name"], "old": b or "", "new": a or ""})
+        if df.get("field"):
+            c.execute("UPDATE pm_projects SET %s=?, updated_at=? WHERE id=?" % df["field"], (a, now(), p["id"]))
+        elif a is None:
+            c.execute("DELETE FROM pm_ms_vals WHERE project_id=? AND def_id=?", (p["id"], df["id"]))
+        elif c.execute("SELECT 1 FROM pm_ms_vals WHERE project_id=? AND def_id=?", (p["id"], df["id"])).fetchone():
+            c.execute("UPDATE pm_ms_vals SET date_value=?, updated_at=?, updated_by=? WHERE project_id=? AND def_id=?",
+                      (a, now(), user["email"], p["id"], df["id"]))
+        else:
+            c.execute("INSERT INTO pm_ms_vals(project_id,def_id,date_value,created_at,created_by,updated_at,updated_by) VALUES(?,?,?,?,?,?,?)",
+                      (p["id"], df["id"], a, now(), user["email"], now(), user["email"]))
+    return ch
+
+
+def ms_clean_def(c, d, old=None):
+    o = {"name": txt(d.get("name")), "phase": txt(d.get("phase")), "src": txt(d.get("src")) or "", "req": txt(d.get("req"))}
+    if not o["name"]:
+        raise ApiError("請填寫時程項目名稱")
+    if len(o["name"]) > 40:
+        raise ApiError("時程項目名稱不超過 40 字")
+    if o["src"] == MS_ALL:
+        o["src"] = ""
+    if o["phase"] not in MS_PHASES:
+        raise ApiError("請選擇生命週期階段")
+    if o["src"] and o["src"] not in opt_list(c, "pm_src") and not (old and o["src"] == old.get("src")):
+        raise ApiError("案件來源「%s」不在選單中" % o["src"])
+    if o["req"] not in MS_REQ:
+        raise ApiError("請選擇填寫要求")
+    if c.execute("SELECT 1 FROM pm_ms_defs WHERE name=? AND id<>?", (o["name"], old["id"] if old else -1)).fetchone():
+        raise ApiError("時程項目「%s」已存在" % o["name"])
+    return o
+
+
 def ct_tables(c):
     c.executescript("""
     CREATE TABLE IF NOT EXISTS pm_contracts(id INTEGER PRIMARY KEY AUTOINCREMENT, review_no TEXT, formal_no TEXT, status TEXT, ctype TEXT,
@@ -4465,6 +4640,7 @@ def pm_project_full(c, pid):
         k["files"] = files.get(k["id"], [])
     mb = rows(c.execute("SELECT * FROM pm_members WHERE project_id=? ORDER BY id", (pid,)))
     p["parties"] = pm_parties_get(c, pid)
+    p["milestones"] = ms_project(c, p)
     if p["order_id"]:
         o = c.execute("SELECT project_no, amount, customer, project_name FROM orders WHERE id=?", (p["order_id"],)).fetchone()
         p["order"] = dict(o) if o else None
@@ -4980,16 +5156,30 @@ class Handler(BaseHTTPRequestHandler):
                         "files": rows(c.execute("SELECT * FROM pm_files WHERE project_id=?", (pid,))),
                         "parties": rows(c.execute("SELECT * FROM pm_parties WHERE project_id=?", (pid,))),
                         "gnodes": rows(c.execute("SELECT * FROM pm_gnodes WHERE project_id=?", (pid,))),
-                        "gedges": rows(c.execute("SELECT * FROM pm_gedges WHERE project_id=?", (pid,)))}
+                        "gedges": rows(c.execute("SELECT * FROM pm_gedges WHERE project_id=?", (pid,))),
+                        "ms_vals": rows(c.execute("SELECT * FROM pm_ms_vals WHERE project_id=?", (pid,)))}
                 trash_put(c, user, "pm_projects", pid, pm_label(p), "階段 %d；查核點 %d；成員 %d；附件 %d" % (
                     len(data["phases"]), len(data["checks"]), len(data["members"]), len(data["files"])), data,
                     p["domain"], p["sub_domain"], p["open_date"])
-                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members", "pm_parties", "pm_gnodes", "pm_gedges"):
+                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members", "pm_parties", "pm_gnodes", "pm_gedges", "pm_ms_vals"):
                     c.execute("DELETE FROM %s WHERE project_id=?" % t, (pid,))
                 c.execute("DELETE FROM pm_projects WHERE id=?", (pid,))
                 audit(c, user, "刪除專案", pm_label(p), "移到回收桶", rec=("pm_projects", pid))
                 return self.send_json({"ok": True})
             # 轉成案（v0.63）：立案 → 成案；記成案日期、金額、合約竣工日、保固起訖；可建立新訂單、對應既有訂單或不建立
+            # 重要時程（v0.92）：GET 查詢、PUT 更新（需專案編輯權限）
+            if pid and sub == "milestones" and method in ("GET", "PUT"):
+                p = get_project(pid, "edit" if method == "PUT" else "view")
+                if method == "GET":
+                    return self.send_json(ms_project(c, p))
+                d = self.jbody()
+                ch = ms_save(c, user, p, d)
+                if ch:
+                    why = txt(d.get("reason"))
+                    audit(c, user, "修改重要時程", pm_label(p), "；".join("%s：%s → %s" % (x["label"], x["old"] or "（空白）", x["new"] or "（空白）") for x in ch)
+                          + ("；原因：" + why if why else ""), rec=("pm_projects", pid),
+                          changes=ch + ([{"label": "異動原因", "old": "", "new": why}] if why else []))
+                return self.send_json({"ok": True, "changed": len(ch)})
             # 專案關係圖（v0.79）：檢視＝可看到專案；編修＝專案編輯權限或專案經理（PJM 主責），與「成員」相同
             if pid and sub == "graph" and method in ("GET", "PUT"):
                 p = get_project(pid)
@@ -5539,7 +5729,7 @@ class Handler(BaseHTTPRequestHandler):
             if c.execute("SELECT 1 FROM pm_projects WHERE case_id=?", (row["case_id"],)).fetchone():
                 raise ApiError("已有案件ID「%s」的專案，無法還原（請先改掉其中一個的案件ID）" % row["case_id"])
             row_insert(c, "pm_projects", row)
-            for t2 in ("phases", "checks", "members", "files", "parties", "gnodes", "gedges"):
+            for t2 in ("phases", "checks", "members", "files", "parties", "gnodes", "gedges", "ms_vals"):
                 for x in data.get(t2) or []:
                     row_insert(c, "pm_" + t2, x)
             if c.execute("SELECT 1 FROM pm_gnodes WHERE project_id=? AND scope IS NULL", (row["id"],)).fetchone():
@@ -6278,6 +6468,50 @@ class Handler(BaseHTTPRequestHandler):
 
         if res == "options" and len(parts) > 1 and parts[1] == "case_type":
             return self.admin_case_type(c, user, parts, method)
+
+        # ---------- 專案重要時程設定（v0.92）：不提供刪除，只能停用
+        if res == "milestones":
+            if method == "GET" and len(parts) == 1:
+                defs = ms_defs(c)
+                cnt = collections.Counter(r["def_id"] for r in c.execute("SELECT def_id FROM pm_ms_vals WHERE date_value IS NOT NULL"))
+                for d in defs:
+                    d["usage"] = (c.execute("SELECT COUNT(*) FROM pm_projects WHERE %s IS NOT NULL AND %s<>''" % (d["field"], d["field"])).fetchone()[0]
+                                  if d.get("field") else cnt.get(d["id"], 0))
+                return self.send_json({"items": defs, "phases": MS_PHASES, "reqs": MS_REQ, "srcs": opt_list(c, "pm_src")})
+            d = self.jbody() if method in ("POST", "PUT") else {}
+            if method == "POST" and len(parts) == 1:
+                o = ms_clean_def(c, d)
+                code = "custom_" + secrets.token_hex(4)
+                srt = (c.execute("SELECT MAX(sort) FROM pm_ms_defs").fetchone()[0] or 0) + 1
+                nid = c.execute("INSERT INTO pm_ms_defs(code,name,phase,src,req,sort,active,created_at,created_by,updated_at,updated_by) VALUES(?,?,?,?,?,?,1,?,?,?,?)",
+                                (code, o["name"], o["phase"], o["src"], o["req"], srt, now(), user["email"], now(), user["email"])).lastrowid
+                audit(c, user, "新增重要時程設定", o["name"], ms_def_show(o))
+                return self.send_json({"ok": True, "id": nid})
+            if method == "PUT" and len(parts) == 2 and parts[1] == "order":
+                ids = [int(x) for x in (d.get("ids") or []) if str(x).isdigit()]
+                have = [r["id"] for r in c.execute("SELECT id FROM pm_ms_defs")]
+                if sorted(ids) != sorted(have):
+                    raise ApiError("排序資料與目前設定不一致，請重新整理後再試")
+                for i, x in enumerate(ids):
+                    c.execute("UPDATE pm_ms_defs SET sort=? WHERE id=?", (i + 1, x))
+                audit(c, user, "調整重要時程排序", "專案重要時程設定", "、".join(r["name"] for r in ms_defs(c)))
+                return self.send_json({"ok": True})
+            old = c.execute("SELECT * FROM pm_ms_defs WHERE id=?", (rid,)).fetchone() if rid else None
+            if not old:
+                raise ApiError("時程項目不存在", 404)
+            old = dict(old)
+            if method == "PUT" and sub == "status":
+                act = 1 if d.get("active") else 0
+                c.execute("UPDATE pm_ms_defs SET active=?, updated_at=?, updated_by=? WHERE id=?", (act, now(), user["email"], rid))
+                audit(c, user, "啟用重要時程設定" if act else "停用重要時程設定", old["name"], "既有專案日期保留")
+                return self.send_json({"ok": True})
+            if method == "PUT" and not sub:
+                o = ms_clean_def(c, d, old)
+                c.execute("UPDATE pm_ms_defs SET name=?, phase=?, src=?, req=?, updated_at=?, updated_by=? WHERE id=?",
+                          (o["name"], o["phase"], o["src"], o["req"], now(), user["email"], rid))
+                audit(c, user, "修改重要時程設定", old["name"], "%s → %s" % (ms_def_show(old), ms_def_show(o)))
+                return self.send_json({"ok": True})
+            raise ApiError("不支援的操作（重要時程設定不提供刪除，請改用停用）", 405)
 
         if res == "options":
             cat = parts[1] if len(parts) > 1 else ""
