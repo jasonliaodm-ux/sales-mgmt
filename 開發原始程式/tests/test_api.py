@@ -1045,6 +1045,7 @@ def run(log):
     run_v092(log)
     run_v093(log)
     run_v094(log)
+    run_v097(log)
 
 
 def make_pdf(pages):
@@ -1082,6 +1083,42 @@ def make_pdf(pages):
     for i, o in enumerate(objs, 1):
         out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
     return out + b"trailer\n<< /Root %d 0 R >>\n%%%%EOF" % cat
+
+
+def run_v097(log):
+    """v0.97：招標文件資料夾改名、移動文件與資料夾"""
+    A = ADMIN_OP[0]
+    pid = call(A, "POST", "/api/pm/projects", {"name": "招標文件移動測試", "src": "標案", "crole": "主標商", "customer": "測試機關"})[1].get("id")
+    up = lambda path, b: call(A, "POST", "/api/pm/projects/%d/tdocs" % pid, raw=b, headers={"X-Path": urllib.parse.quote(path)})
+    up("案件/須知/投標須知_1150424.pdf", b"n1")
+    up("案件/須知/附件A.pdf", b"a1")
+    up("案件/規範/附件A.pdf", b"a2")
+    up("單檔.pdf", b"s1")
+    L = lambda: call(A, "GET", "/api/pm/projects/%d/tdocs" % pid)[1]["docs"]
+    byt = lambda t, fd=None: [x for x in L() if x["title"] == t and (fd is None or x["folder"] == fd)]
+    mv = lambda d: call(A, "PUT", "/api/pm/projects/%d/tdocs/move" % pid, d)
+    rn = lambda d: call(A, "PUT", "/api/pm/projects/%d/tdocs/rename" % pid, d)
+    s, r = rn({"folder": "案件", "name": "臺北路燈案"})
+    check("招標文件：資料夾改名（子資料夾一起改）", s == 200 and r.get("moved") == 3 and all(x["folder"].startswith("臺北路燈案") for x in L() if x["folder"]), (s, r))
+    f = byt("投標須知_1150424.pdf")[0]
+    check("招標文件：改名後各版本相對路徑更新", f["files"][0]["rel_path"] == "臺北路燈案/須知/投標須知_1150424.pdf", f)
+    check("招標文件：改名後仍以新路徑比對版本", up("臺北路燈案/須知/投標須知_1150518.pdf", b"n2")[1].get("status") == "version")
+    check("招標文件：同層已有同名資料夾不可改名", rn({"folder": "臺北路燈案/須知", "name": "規範"})[0] == 409)
+    check("招標文件：未分資料夾不可改名、名稱不可空白", rn({"folder": "", "name": "x"})[0] == 400 and rn({"folder": "臺北路燈案", "name": " / "})[0] == 400)
+    a1 = byt("附件A.pdf", "臺北路燈案/須知")[0]
+    s, r = mv({"docs": [a1["id"]], "to": "臺北路燈案/規範"})
+    check("招標文件：目的地有同名文件時拒絕移動", s == 409 and "附件A" in r.get("error", ""), (s, r))
+    sd = byt("單檔.pdf")[0]
+    s, r = mv({"docs": [sd["id"]], "to": "臺北路燈案/須知"})
+    check("招標文件：移動文件到資料夾", s == 200 and byt("單檔.pdf")[0]["folder"] == "臺北路燈案/須知", (s, r))
+    s, r = mv({"folders": ["臺北路燈案/規範"], "to": ""})
+    check("招標文件：資料夾移到最上層", s == 200 and byt("附件A.pdf", "規範"), (s, r, L()))
+    check("招標文件：資料夾不能移到自己的子資料夾", mv({"folders": ["臺北路燈案"], "to": "臺北路燈案/須知"})[0] == 400)
+    s, r = mv({"folders": ["規範"], "to": "臺北路燈案"})
+    check("招標文件：資料夾移入其他資料夾", s == 200 and byt("附件A.pdf", "臺北路燈案/規範"), (s, r))
+    h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]
+    check("招標文件：移動與改名寫入更新歷程", "招標文件位置" in json.dumps(h, ensure_ascii=False), h[:2])
+    call(A, "DELETE", "/api/pm/projects/%d" % pid)
 
 
 def run_v094(log):

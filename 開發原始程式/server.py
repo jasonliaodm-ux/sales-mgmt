@@ -40,7 +40,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.96"
+APP_VERSION = "v0.97"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -4523,6 +4523,107 @@ def td_add(c, user, p, rel, b, kind=None):
     return {"status": st, "doc_id": did, "file_id": fid, "ver": ver, "name": name}
 
 
+def td_seg(x):
+    """資料夾名稱（單一層）：去除不可用字元，最多 150 字"""
+    x = re.sub(r'[\\/:*?"<>|\r\n]+', "_", unicodedata.normalize("NFC", txt(x) or "")).strip()
+    if x in ("", ".", ".."):
+        raise ApiError("資料夾名稱不可空白")
+    return x[:150]
+
+
+def td_folder(x):
+    """資料夾路徑（多層，以 / 分隔；空白＝未分資料夾）"""
+    parts = [y for y in re.split(r"[\\/]+", txt(x) or "") if y.strip() not in ("", ".", "..")]
+    return "/".join(td_seg(y) for y in parts)
+
+
+def td_under(folder, top):
+    return folder == top or folder.startswith(top + "/")
+
+
+def td_relocate(c, user, p, plan, action):
+    """plan：{doc_id: 新資料夾}；重算版本比對鍵、各版本的相對路徑；與其他文件同鍵時整批拒絕（v0.97）"""
+    docs = {r["id"]: dict(r) for r in c.execute("SELECT * FROM pm_tdocs WHERE project_id=?", (p["id"],))}
+    plan = {k: v for k, v in plan.items() if k in docs and (docs[k]["folder"] or "") != v}
+    if not plan:
+        return 0
+    newkey = {}
+    for did, nf in plan.items():
+        tail = (docs[did]["doc_key"] or "").split("|", 1)[-1]
+        newkey[did] = "/".join(td_norm(x) for x in nf.split("/") if x) + "|" + tail
+    keep = {d["doc_key"]: d for k, d in docs.items() if k not in plan}
+    seen, clash = {}, []
+    for did, k in newkey.items():
+        o = keep.get(k) or seen.get(k)
+        if o:
+            clash.append("%s（%s）" % (docs[did]["title"], plan[did] or "未分資料夾"))
+        seen[k] = docs[did]
+    if clash:
+        raise ApiError("目的地已有同名文件（檔名去掉日期後相同），不能移入：" + "、".join(clash[:8]) + ("…等 %d 份" % len(clash) if len(clash) > 8 else "")
+                       + "。請先改名或刪除其中一份。", 409)
+    ch = []
+    for did, nf in plan.items():
+        c.execute("UPDATE pm_tdocs SET folder=?, doc_key=?, updated_at=?, updated_by=? WHERE id=?", (nf, newkey[did], now(), user["email"], did))
+        for f in c.execute("SELECT id, name FROM pm_tdoc_files WHERE doc_id=?", (did,)).fetchall():
+            c.execute("UPDATE pm_tdoc_files SET rel_path=? WHERE id=?", ((nf + "/" if nf else "") + f["name"], f["id"]))
+        ch.append({"label": "招標文件位置", "old": "%s/%s" % (docs[did]["folder"] or "（未分資料夾）", docs[did]["title"]),
+                   "new": "%s/%s" % (nf or "（未分資料夾）", docs[did]["title"])})
+    audit(c, user, action, pm_label(p), "；".join("%s → %s" % (x["old"], x["new"]) for x in ch[:20]) + ("…共 %d 份" % len(ch) if len(ch) > 20 else ""),
+          rec=("pm_projects", p["id"]), changes=ch[:50])
+    return len(ch)
+
+
+def td_move(c, user, p, d):
+    """移動文件與資料夾到目的資料夾（空白＝未分資料夾）；資料夾連同子資料夾一起移動"""
+    to = td_folder(d.get("to"))
+    docs = rows(c.execute("SELECT id, folder FROM pm_tdocs WHERE project_id=?", (p["id"],)))
+    plan = {}
+    for fd in d.get("folders") or []:
+        fd = td_folder(fd)
+        if not fd:
+            continue
+        if td_under(to, fd):
+            raise ApiError("不能把資料夾移到它自己或它的子資料夾內")
+        base = to + "/" + fd.split("/")[-1] if to else fd.split("/")[-1]
+        for x in docs:
+            f = x["folder"] or ""
+            if td_under(f, fd):
+                plan[x["id"]] = base + f[len(fd):]
+    ids = {x["id"] for x in docs}
+    for did in d.get("docs") or []:
+        try:
+            did = int(did)
+        except (TypeError, ValueError):
+            raise ApiError("文件編號不正確")
+        if did not in ids:
+            raise ApiError("找不到文件", 404)
+        plan.setdefault(did, to)
+    return td_relocate(c, user, p, plan, "移動招標文件")
+
+
+def td_rename(c, user, p, d):
+    """資料夾改名（只改最後一層，子資料夾與文件一併更新）"""
+    fd = td_folder(d.get("folder"))
+    if not fd:
+        raise ApiError("「未分資料夾」不能改名")
+    if re.search(r"[\\/]", txt(d.get("name")) or ""):
+        raise ApiError("資料夾名稱不可含 / 或 \\（要移到其他資料夾請用拖拉）")
+    name = td_seg(d.get("name"))
+    nf = "/".join(fd.split("/")[:-1] + [name])
+    if nf == fd:
+        return 0
+    plan = {}
+    for x in c.execute("SELECT id, folder FROM pm_tdocs WHERE project_id=?", (p["id"],)):
+        f = x["folder"] or ""
+        if td_under(f, fd):
+            plan[x["id"]] = nf + f[len(fd):]
+        elif td_under(f, nf):
+            raise ApiError("同一層已有資料夾「%s」" % name, 409)
+    if not plan:
+        raise ApiError("找不到資料夾", 404)
+    return td_relocate(c, user, p, plan, "招標文件資料夾改名")
+
+
 # ---------- PDF 文字擷取（純標準函式庫；支援一般文字型 PDF，例如政府電子採購網「友善列印」另存的 PDF；不支援掃描影像）
 PDF_TOK = re.compile(rb'\s*(?:(\[)|(\])|(<<)|(>>)|<([0-9A-Fa-f\s]*)>|\(((?:\\.|[^\\)])*)\)|(/[^\s/\[\]<>()]+)|([-+]?\d*\.?\d+)|([A-Za-z\x27\x22\*]+[0-9]?))', re.S)
 
@@ -5930,6 +6031,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True})
             # 轉成案（v0.63）：立案 → 成案；記成案日期、金額、合約竣工日、保固起訖；可建立新訂單、對應既有訂單或不建立
             # 招標文件（v0.93）：清單、上傳（資料夾匯入逐檔上傳，X-Path＝相對路徑）
+            # 招標文件移動、資料夾改名（v0.97）
+            if pid and sub == "tdocs" and method == "PUT" and len(parts) > 4 and parts[4] in ("move", "rename"):
+                p = get_project(pid, "edit")
+                n = (td_move if parts[4] == "move" else td_rename)(c, user, p, self.jbody())
+                return self.send_json({"ok": True, "moved": n})
             if pid and sub == "tdocs" and method in ("GET", "POST"):
                 p = get_project(pid, "edit" if method == "POST" else "view")
                 if method == "GET":

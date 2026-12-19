@@ -378,6 +378,11 @@ button .bs{display:none}
   html,body{max-width:100%;overflow-x:clip}
   main,#app{max-width:100vw;overflow-x:clip}
   main img,main svg,main canvas{max-width:100%}
+  /* 招標文件拖拉（v0.97） */
+  tr.td-drop>td{background:#dbeafe !important;outline:2px dashed #2563eb;outline-offset:-2px}
+  tr.td-dragging{opacity:.45}
+  tr.td-doc[draggable=true]{cursor:grab}
+  .td-grip{color:#9aa4b2;margin-right:6px;cursor:grab}
   /* 明細頁：基本資料表固定版面、長字（Email、網址）換行，卡片與內容不超出螢幕 */
   table.kv{width:100%;table-layout:fixed}table.kv th{width:36% !important;white-space:normal}
   .card{min-width:0;max-width:100%}
@@ -4524,20 +4529,37 @@ async function pmTabTdocs(){
   let r; try{ r = await api(`/api/pm/projects/${p.id}/tdocs`); }catch(e){ $('pm-tab').innerHTML = `<div class="card muted">${esc(e.message)}</div>`; return; }
   if(S.pmTab !== 'tdocs') return;
   S.tdocs = r.docs; const ed = r.can_edit, open = S.tdOpen || (S.tdOpen = new Set());
-  const groups = {}; r.docs.forEach(d=>(groups[d.folder||''] = groups[d.folder||''] || []).push(d));
   const nf = r.docs.reduce((a,d)=>a+d.files.length, 0);
-  // 資料夾收合（v0.95）：記在瀏覽器，依專案分開
-  const fds = Object.keys(groups).sort((a,b)=>a.localeCompare(b,'zh-Hant',{numeric:true})), fold = tdFoldGet(p.id);
-  S.tdFds = fds;
-  const verRow = (d, f, i) => `<tr class="td-ver"><td style="padding-left:44px" class="muted">V${f.ver}${i===0?' <span class="tag ok">最新</span>':''}</td>
-      <td><a href="/api/pm/tdoc-files/${f.id}" download title="下載這個版本">📎 ${esc(f.name)}</a></td><td>${esc(f.file_date||'')}</td><td class="n">${tdSize(f.size)}</td>
-      <td class="muted">${esc(ctWho ? ctWho(f.uploaded_by) : f.uploaded_by)}・${esc((f.uploaded_at||'').slice(0,16))}</td>
+  // 資料夾樹（v0.97）：依路徑建立各層（沒有文件的上層也列出）；收合狀態記在瀏覽器（v0.95）
+  const cmp = (a,b)=>a.localeCompare(b,'zh-Hant',{numeric:true});
+  const T = {'':{path:'', name:'（未分資料夾）', depth:0, kids:new Set(), docs:[]}};
+  const node = path => { if(T[path]) return T[path]; const seg = path.split('/'), par = seg.slice(0,-1).join('/');
+    const n = T[path] = {path, name:seg[seg.length-1], depth:seg.length-1, kids:new Set(), docs:[]}; if(par) node(par).kids.add(path); return n; };
+  r.docs.forEach(d=>node(d.folder||'').docs.push(d));
+  const tops = Object.keys(T).filter(k=>k && !k.includes('/')).sort(cmp);
+  const cnt = n => n.docs.length + [...n.kids].reduce((a,k)=>a+cnt(T[k]),0);
+  const fds = []; const fold = tdFoldGet(p.id);
+  const who = f => esc(ctWho ? ctWho(f.uploaded_by) : f.uploaded_by);
+  const verRow = (d, f, i, dp) => `<tr class="td-ver"><td style="padding-left:${44+dp*20}px" class="muted">V${f.ver}${i===0?' <span class="tag ok">最新</span>':''}</td>
+      <td><a href="/api/pm/tdoc-files/${f.id}" download draggable="false" title="下載這個版本">📎 ${esc(f.name)}</a></td><td>${esc(f.file_date||'')}</td><td class="n">${tdSize(f.size)}</td>
+      <td class="muted">${who(f)}・${esc((f.uploaded_at||'').slice(0,16))}</td>
       <td style="text-align:right">${ed ? `<button class="sm danger" onclick="tdDel(${f.id})">刪除</button>` : ''}</td></tr>`;
-  const docRow = d => { const f = d.files[0], many = d.files.length > 1, op = open.has(d.id);
-    return `<tr><td style="padding-left:24px"><b>V${f.ver}</b>${many ? ` <a href="javascript:void 0" onclick="tdToggle(${d.id})" title="${op?'收合':'展開'}各版本">${op?'▾':'▸'} 共 ${d.files.length} 版</a>` : ''}</td>
-      <td><a href="/api/pm/tdoc-files/${f.id}" download title="下載最新版本">📎 ${esc(d.title)}</a> ${d.kind ? `<span class="tag ok">${esc(d.kind)}</span>` : ''}</td>
-      <td>${esc(f.file_date||'')}</td><td class="n">${tdSize(f.size)}</td><td class="muted">${esc(ctWho ? ctWho(f.uploaded_by) : f.uploaded_by)}・${esc((f.uploaded_at||'').slice(0,16))}</td>
-      <td style="text-align:right">${ed && !many ? `<button class="sm danger" onclick="tdDel(${f.id})">刪除</button>` : ''}</td></tr>` + (op ? d.files.map((x,i)=>verRow(d, x, i)).join('') : ''); };
+  const docRow = (d, dp) => { const f = d.files[0], many = d.files.length > 1, op = open.has(d.id);
+    return `<tr class="td-doc" ${ed?`draggable="true" ondragstart="tdDrag(event,'d',${d.id})" ondragend="tdDragEnd()" title="拖拉到其他資料夾可移動"`:''}><td style="padding-left:${24+dp*20}px">${ed?'<span class="td-grip">⠿</span>':''}<b>V${f.ver}</b>${many ? ` <a href="javascript:void 0" draggable="false" onclick="tdToggle(${d.id})" title="${op?'收合':'展開'}各版本">${op?'▾':'▸'} 共 ${d.files.length} 版</a>` : ''}</td>
+      <td><a href="/api/pm/tdoc-files/${f.id}" download draggable="false" title="下載最新版本">📎 ${esc(d.title)}</a> ${d.kind ? `<span class="tag ok">${esc(d.kind)}</span>` : ''}</td>
+      <td>${esc(f.file_date||'')}</td><td class="n">${tdSize(f.size)}</td><td class="muted">${who(f)}・${esc((f.uploaded_at||'').slice(0,16))}</td>
+      <td style="text-align:right">${ed && !many ? `<button class="sm danger" onclick="tdDel(${f.id})">刪除</button>` : ''}</td></tr>` + (op ? d.files.map((x,i)=>verRow(d, x, i, dp)).join('') : ''); };
+  const fdRow = n => { const i = fds.push(n.path) - 1, cl = fold.has(n.path), c = cnt(n), root = !n.path;
+    return `<tr class="td-fd" data-i="${i}" ${ed && !root ? `draggable="true" ondragstart="tdDrag(event,'f',${i})" ondragend="tdDragEnd()"` : ''}
+      ${ed ? `ondragover="tdOver(event,${i})" ondragleave="tdLeave(event)" ondrop="tdDrop(event,${i})"` : ''} style="cursor:pointer" onclick="tdFoldOne(${i})" title="${root?'':esc(n.path)+'\n'}${cl?'點一下展開':'點一下收合'}${ed?(root?'；可把文件或資料夾拖到這裡移到最上層':'；可拖拉到其他資料夾'):''}">
+      <td colspan="5" style="background:#f4f6fa;font-weight:600;padding-left:${10+n.depth*20}px"><span style="display:inline-block;width:16px">${cl?'▸':'▾'}</span>${cl?'📁':'📂'} ${esc(n.name)} <span class="muted" style="font-weight:400">${c} 份</span></td>
+      <td style="background:#f4f6fa;text-align:right">${ed && !root ? `<button class="sm" onclick="event.stopPropagation(); tdRename(${i})" title="修改資料夾名稱">✎ 改名</button>` : ''}</td></tr>`; };
+  const walk = n => { let h = fdRow(n); if(fold.has(n.path)) return h;
+    [...n.kids].sort(cmp).forEach(k=>h += walk(T[k]));
+    return h + n.docs.sort((a,b)=>cmp(a.title,b.title)).map(d=>docRow(d, n.path ? n.depth+1 : 0)).join(''); };
+  const rootH = T[''].docs.length || (ed && tops.length) ? walk(T['']) : '';
+  const body = rootH + tops.map(k=>walk(T[k])).join('');
+  S.tdFds = fds;
   $('pm-tab').innerHTML = `<div class="bar" style="flex-wrap:wrap;gap:6px">
       ${ed ? `<button class="pri" onclick="$('td-dir').click()" title="選擇資料夾，一次匯入資料夾及子資料夾內所有檔案">📁 匯入資料夾</button>
       <button onclick="$('td-files').click()">＋ 匯入檔案</button>
@@ -4546,13 +4568,36 @@ async function pmTabTdocs(){
       <input type="file" id="td-dir" webkitdirectory directory multiple hidden onchange="tdUpload(this.files); this.value=''">
       <input type="file" id="td-files" multiple hidden onchange="tdUpload(this.files); this.value=''">
       <input type="file" id="td-notice" accept=".pdf,application/pdf" hidden onchange="tdNotice(this.files[0]); this.value=''">` : ''}
-      <span class="sp"></span>${fds.length > 1 ? `<button class="sm" onclick="tdFoldAll(0)" title="展開所有資料夾">▾ 全部展開</button><button class="sm" onclick="tdFoldAll(1)" title="收合所有資料夾">▸ 全部收合</button>` : ''}<span class="muted">${r.docs.length} 份文件、${nf} 個檔案</span></div>
-    <div class="note" style="margin:6px 0 10px">同一資料夾中檔名去掉日期後相同的檔案視為同一份文件的不同版本（例：招標公告_1150424 → V1、招標公告_1150518 → V2）；內容完全相同的檔案不會重複建立。每個檔案上限 30 MB。</div>
-    ${r.docs.length ? `<div class="tw"><table><thead><tr><th style="width:150px">版本</th><th>文件</th><th style="width:110px">檔名日期</th><th class="n" style="width:90px">大小</th><th style="width:240px">上傳</th><th style="width:70px"></th></tr></thead><tbody>` +
-      fds.map((fd,i)=>{ const cl = fold.has(fd), nv = groups[fd].reduce((a,d)=>a+d.files.length,0);
-        return `<tr class="td-fd" style="cursor:pointer" onclick="tdFoldOne(${i})" title="${cl?'展開':'收合'}資料夾"><td colspan="6" style="background:#f4f6fa;font-weight:600"><span style="display:inline-block;width:16px">${cl?'▸':'▾'}</span>${cl?'📁':'📂'} ${esc(fd || '（未分資料夾）')} <span class="muted" style="font-weight:400">${groups[fd].length} 份${nv>groups[fd].length?`、${nv} 個檔案`:''}</span></td></tr>` +
-        (cl ? '' : groups[fd].sort((a,b)=>a.title.localeCompare(b.title,'zh-Hant',{numeric:true})).map(docRow).join('')); }).join('') + `</tbody></table></div>`
+      <span class="sp"></span>${tops.length ? `<button class="sm" onclick="tdFoldAll(0)" title="展開所有資料夾">▾ 全部展開</button><button class="sm" onclick="tdFoldAll(1)" title="收合所有資料夾">▸ 全部收合</button>` : ''}<span class="muted">${r.docs.length} 份文件、${nf} 個檔案</span></div>
+    <div class="note" style="margin:6px 0 10px">同一資料夾中檔名去掉日期後相同的檔案視為同一份文件的不同版本（例：招標公告_1150424 → V1、招標公告_1150518 → V2）；內容完全相同的檔案不會重複建立。每個檔案上限 30 MB。${ed ? '<br>用滑鼠把文件（⠿）或資料夾拖到另一個資料夾即可移動；拖到「（未分資料夾）」＝移到最上層；按「✎ 改名」修改資料夾名稱。' : ''}</div>
+    ${r.docs.length ? `<div class="tw"><table id="td-table"><thead><tr><th style="width:150px">版本</th><th>文件</th><th style="width:110px">檔名日期</th><th class="n" style="width:90px">大小</th><th style="width:240px">上傳</th><th style="width:80px"></th></tr></thead><tbody>${body}</tbody></table></div>`
       : `<div class="card muted" style="text-align:center;padding:30px">尚未匯入招標文件${ed ? '；可按「📁 匯入資料夾」一次匯入整個資料夾' : ''}</div>`}`;
+}
+// 拖拉移動與資料夾改名（v0.97）
+function tdDrag(e, t, v){ S.tdDragItem = {t, v}; e.dataTransfer.effectAllowed = 'move'; try{ e.dataTransfer.setData('text/plain', t+':'+v); }catch(_){} e.currentTarget.classList.add('td-dragging'); e.stopPropagation(); }
+function tdDragEnd(){ S.tdDragItem = null; document.querySelectorAll('.td-dragging,.td-drop').forEach(x=>x.classList.remove('td-dragging','td-drop')); }
+function tdOkTarget(i){ const it = S.tdDragItem, to = (S.tdFds||[])[i]; if(!it || to==null) return false;
+  if(it.t === 'd'){ const d = (S.tdocs||[]).find(x=>x.id===it.v); return !!d && (d.folder||'') !== to; }
+  const fd = S.tdFds[it.v], par = fd.split('/').slice(0,-1).join('/');
+  return to !== par && to !== fd && !to.startsWith(fd + '/'); }
+function tdOver(e, i){ if(!tdOkTarget(i)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; e.currentTarget.classList.add('td-drop'); }
+function tdLeave(e){ if(!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove('td-drop'); }
+async function tdDrop(e, i){
+  e.preventDefault(); const it = S.tdDragItem; if(!tdOkTarget(i)){ tdDragEnd(); return; }
+  const to = S.tdFds[i], body = it.t === 'd' ? {docs:[it.v], to} : {folders:[S.tdFds[it.v]], to};
+  const what = it.t === 'd' ? `「${((S.tdocs||[]).find(x=>x.id===it.v)||{}).title||''}」` : `資料夾「${S.tdFds[it.v].split('/').pop()}」`;
+  tdDragEnd();
+  try{ const r = await send(`/api/pm/projects/${S.pmD.project.id}/tdocs/move`, 'PUT', body);
+    const s = tdFoldGet(S.pmD.project.id); if(s.delete(to)) tdFoldSave(S.pmD.project.id);
+    toast(`已把${what}移到「${to || '（未分資料夾）'}」${r.moved>1?`（${r.moved} 份文件）`:''}`); }catch(err){ toast(err.message,1); }
+  pmTabTdocs();
+}
+async function tdRename(i){
+  const fd = (S.tdFds||[])[i]; if(!fd) return;
+  const old = fd.split('/').pop(), name = prompt(`資料夾「${fd}」的新名稱：`, old);
+  if(name==null || !name.trim() || name.trim()===old) return;
+  try{ await send(`/api/pm/projects/${S.pmD.project.id}/tdocs/rename`, 'PUT', {folder:fd, name:name.trim()}); toast('資料夾已改名'); }catch(err){ toast(err.message,1); }
+  pmTabTdocs();
 }
 function tdFoldGet(pid){
   S.tdFold = S.tdFold || {};
