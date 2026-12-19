@@ -39,7 +39,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.90"
+APP_VERSION = "v0.91"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +64,7 @@ DEFAULT_OPTIONS = {
     "pm_role": ["業務（Sales）", "售前（Pre-sales）", "產品經理（PDM）", "專案經理（PJM）", "專案執行", "RD PM", "RD", "維運（PE）", "專案助理"],
     "pm_type": ["建置專案", "維運專案", "售前", "產品開發", "內部/行政"],
     "pm_src": ["標案", "民間案"],
+    "pm_sys_type": [],                       # v0.91：系統類型，由使用者在選單管理自行定義
     "pm_status": ["立案", "成案", "執行", "驗收", "保固", "結案", "暫停", "取消"],
     "pm_check_status": ["未開始", "進行中", "已完成", "不適用"],
     "pm_org_role": ["業主機關", "上包", "我方", "平行包", "下包", "監造／顧問", "其他"],
@@ -726,6 +727,7 @@ ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已�
                  "pm_role": ("專案角色", [("pm_members", "role", "專案成員"), ("pm_checks", "role", "專案查核點"), ("pm_tpl_checks", "role", "範本查核點")]),
                  "pm_type": ("專案性質", [("pm_projects", "ptype", "專案"), ("pm_templates", "ptype", "生命週期範本")]),
                  "pm_src": ("案件來源", [("pm_projects", "src", "專案"), ("pm_templates", "src", "生命週期範本")]),
+                 "pm_sys_type": ("系統類型", [("pm_projects", "sys_type", "專案")]),
                  "pm_status": ("專案狀態", [("pm_projects", "status", "專案")]),
                  "pm_check_status": ("查核點狀態", [("pm_checks", "status", "專案查核點")]),
                  "pm_org_role": ("組織角色（專案關係圖）", [("pm_gnodes", "role", "關係圖組織")]),
@@ -3111,9 +3113,10 @@ PM_FILE_MAX = 20 * 1024 * 1024
 PM_PROJ_FIELDS = ["case_id", "project_no", "name", "customer", "ptype", "status", "domain", "sub_domain", "open_date",
                   "due_date", "closed_date", "order_id", "opp_id", "note",
                   "budget", "exp_award_date", "award_date", "award_amount", "complete_date", "warranty_start", "warranty_end",
-                  "src", "crole", "case_type"]
+                  "src", "crole", "case_type", "sys_type", "sys_url"]
 PM_NEW_COLS = (("budget", "INTEGER"), ("exp_award_date", "TEXT"), ("award_date", "TEXT"), ("award_amount", "INTEGER"),
-               ("complete_date", "TEXT"), ("warranty_start", "TEXT"), ("warranty_end", "TEXT"), ("src", "TEXT"), ("crole", "TEXT"), ("case_type", "TEXT"))
+               ("complete_date", "TEXT"), ("warranty_start", "TEXT"), ("warranty_end", "TEXT"), ("src", "TEXT"), ("crole", "TEXT"), ("case_type", "TEXT"),
+               ("sys_type", "TEXT"), ("sys_url", "TEXT"))
 PM_TENDER = "標案"                              # 案件來源「標案」才有承攬角色（固定項目）
 PM_CROLES = ("主標商", "共同投標", "分包商")
 PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專案名稱", "customer": "客戶", "ptype": "專案性質",
@@ -3121,7 +3124,7 @@ PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專�
              "closed_date": "實際結案", "order_id": "對應訂單", "opp_id": "對應案源", "note": "備註",
              "budget": "預計預算金額", "exp_award_date": "預計成案日期", "award_date": "成案日期", "award_amount": "成案金額",
              "complete_date": "合約竣工日", "warranty_start": "保固起日", "warranty_end": "保固迄日",
-             "src": "案件來源", "crole": "承攬角色", "case_type": "案件類型",
+             "src": "案件來源", "crole": "承攬角色", "case_type": "案件類型", "sys_type": "系統類型", "sys_url": "系統網址",
              "owner": "負責人", "due_date_c": "預計完成日", "done_date": "完成日期", "role": "負責角色", "kind": "類型",
              "staff": "人員", "pct": "參與%", "phase": "階段"}
 PM_CHECK_EDIT = ["status", "owner", "due_date", "done_date", "note"]
@@ -3480,6 +3483,20 @@ def pm_next_case_id(c, project_no=None, ptype=None):
     return "%s%02d" % (pre, n + 1)
 
 
+def pm_url(v):
+    """系統網址（v0.91）：選填；未寫通訊協定時補 https://；只接受 http／https"""
+    v = txt(v)
+    if not v:
+        return None
+    if len(v) > 500:
+        raise ApiError("系統網址不超過 500 字")
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", v):
+        v = "https://" + v
+    if not re.match(r"^https?://[^\s/?#]+\.?[^\s]*$", v, re.I) or re.search(r"\s", v):
+        raise ApiError("系統網址格式不正確（例：https://example.com）")
+    return v
+
+
 def pm_clean_project(c, d, old=None):
     o = {k: txt(d.get(k)) for k in PM_PROJ_FIELDS}
     if not o["name"]:
@@ -3500,6 +3517,9 @@ def pm_clean_project(c, d, old=None):
         raise ApiError("對應的案源不存在")
     if not o["status"]:
         o["status"] = (opt_list(c, "pm_status") or [""])[0] or None
+    if o["sys_type"] and o["sys_type"] != (old["sys_type"] if old else None) and o["sys_type"] not in opt_list(c, "pm_sys_type"):
+        raise ApiError("系統類型「%s」不在選單中（請到 管理後台 → 選單管理 新增）" % o["sys_type"])
+    o["sys_url"] = pm_url(o["sys_url"])
     if not o["case_id"]:
         o["case_id"] = old["case_id"] if old else pm_next_case_id(c, o["project_no"], o["ptype"])
     if len(o["case_id"]) > 40:

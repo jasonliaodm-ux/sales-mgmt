@@ -1040,6 +1040,32 @@ def run(log):
     run_v084(log)
     run_v087(log)
     run_v089(log)
+    run_v091(log)
+
+
+def run_v091(log):
+    """v0.91：專案的系統類型（選單管理自訂）與系統網址"""
+    A = ADMIN_OP[0]
+    s, r = call(A, "GET", "/api/admin/options/pm_sys_type")
+    check("系統類型：選單管理有此類別、預設沒有項目", s == 200 and r["items"] == [], r)
+    check("系統類型：不在選單中不可儲存", call(A, "POST", "/api/pm/projects", {"name": "系統類型測試", "sys_type": "管理平台"})[0] == 400)
+    check("系統類型：選單管理新增", call(A, "POST", "/api/admin/options/pm_sys_type", {"value": "管理平台"})[0] == 200)
+    s, r = call(A, "POST", "/api/pm/projects", {"name": "系統類型測試", "sys_type": "管理平台", "sys_url": "demo.example.com/login"})
+    check("系統類型與系統網址：新增專案（網址自動補 https://）", s == 200, r)
+    pid = r["id"]
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    check("系統網址：儲存後為 https://demo.example.com/login", p["sys_type"] == "管理平台" and p["sys_url"] == "https://demo.example.com/login", p)
+    check("系統網址：格式不正確拒絕", call(A, "PUT", "/api/pm/projects/%d" % pid, dict(p, sys_url="ftp://x.com"))[0] == 400 and
+          call(A, "PUT", "/api/pm/projects/%d" % pid, dict(p, sys_url="https://a b.com"))[0] == 400)
+    s, r = call(A, "PUT", "/api/admin/options/pm_sys_type", {"old": "管理平台", "value": "智慧管理平台", "cascade": True})
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    check("系統類型：改名同步更新專案", s == 200 and p["sys_type"] == "智慧管理平台", (s, r, p.get("sys_type")))
+    check("系統網址：可清空", call(A, "PUT", "/api/pm/projects/%d" % pid, dict(p, sys_url=""))[0] == 200 and
+          call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]["sys_url"] is None)
+    h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]
+    check("系統類型與系統網址：記入更新歷程", "系統網址" in json.dumps(h, ensure_ascii=False), h)
+    call(A, "DELETE", "/api/pm/projects/%d" % pid)
+    call(A, "DELETE", "/api/admin/options/pm_sys_type", {"value": "智慧管理平台", "replace": ""})
 
 
 def run_v089(log):

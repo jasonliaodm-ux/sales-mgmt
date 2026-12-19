@@ -4376,11 +4376,12 @@ function renderPmProjects(){
   const okST = pmStTyMsel('pmp-status', 'pmp-type', renderPmProjects, S.pmF); S.pmF = null;
   const q = $('pmp-q').value.trim().toLowerCase(), mine = $('pmp-mine').checked;
   const list = (S.pmP?.rows||[]).filter(p=>okST(p) && (!mine || p.mine) &&
-    (!q || [p.case_id, p.project_no, p.name, p.customer, p.note, p.party_txt, p.case_type].some(v=>(v||'').toLowerCase().includes(q))));
+    (!q || [p.case_id, p.project_no, p.name, p.customer, p.note, p.party_txt, p.case_type, p.sys_type, p.sys_url].some(v=>(v||'').toLowerCase().includes(q))));
   const lr = pmLeadRole();
   grid('pmp-table', [
     {k:'case_id', t:'案件ID'}, {k:'project_no', t:'專案代號'}, {k:'name', t:'專案名稱', w:1, h:p=>`<b>${esc(p.name)}</b>`}, {k:'customer', t:'客戶'},
-    {k:'ptype', t:'性質'}, {k:'case_type', t:'案件類型'}, {k:'src', t:'案件來源', v:p=>p.src||'未分類'},
+    {k:'ptype', t:'性質'}, {k:'case_type', t:'案件類型'}, {k:'sys_type', t:'系統類型'}, {k:'sys_url', t:'系統網址', h:p=>pmUrlLink(p.sys_url, 1)},
+    {k:'src', t:'案件來源', v:p=>p.src||'未分類'},
     {k:'crole', t:'承攬角色', v:p=>p.src===PM_TENDER ? (p.crole||'未設定') : p.src ? '不適用' : '', h:p=>p.src===PM_TENDER ? esc(p.crole||'未設定') + (p.crole==='共同投標'&&p.jv_lead?` <span class="muted">主導：${esc(p.jv_lead)}</span>`:'') : `<span class="muted">${p.src?'不適用':''}</span>`},
     {k:'status', t:'狀態', h:p=>pmStatusTag(p.status)}, {k:'dom', t:'應用領域', v:p=>[p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP)},
     {k:'open_date', t:'立案日期'}, {k:'due_date', t:'預計結案'}, {k:'tpl_name', t:'生命週期'}, {k:'cur_phase', t:'目前階段'},
@@ -4392,6 +4393,10 @@ function renderPmProjects(){
   ], list, {sort:'open_date', dir:-1, filters:1, click:'pmOpen', rerender:renderPmProjects, empty:'沒有符合的專案'});
 }
 ['pmp-q','pmp-mine'].forEach(id=>$(id).oninput=renderPmProjects);
+// 系統網址（v0.91）：只把 http／https 顯示成連結，另開新分頁
+function pmUrlLink(u, short){ if(!u) return ''; if(!/^https?:\/\//i.test(u)) return esc(u);
+  const t = short ? u.replace(/^https?:\/\//i,'').replace(/\/$/,'') : u;
+  return `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" title="${esc(u)}（另開新分頁）">${esc(t)}</a>`; }
 function pmOpen(id){ S.pmCur = id; S.pmTab = S.pmTab || 'checks'; renderPmProjects(); }
 function pmBack(){ if(S.pmTab==='graph' && !pmgLeaveOk()) return; S.pmCur = null; renderPmProjects(); }
 
@@ -4500,7 +4505,7 @@ async function pmAdvance(to){
 function pmTabInfo(){
   const p = S.pmD.project, row = (l,v) => `<tr><th style="width:140px;text-align:left">${l}</th><td>${v||'<span class="muted">—</span>'}</td></tr>`;
   $('pm-tab').innerHTML = `<div class="card"><table class="kv">` + row('案件ID', esc(p.case_id)) + row('專案代號', esc(p.project_no)) + row('專案名稱', esc(p.name)) +
-    row(p.src===PM_TENDER ? '招標機關／終端業主' : '客戶', esc(p.customer)) + row('專案性質', esc(p.ptype)) + row('案件類型', esc(p.case_type)) + row('案件來源', esc(p.src||'未分類')) +
+    row(p.src===PM_TENDER ? '招標機關／終端業主' : '客戶', esc(p.customer)) + row('專案性質', esc(p.ptype)) + row('案件類型', esc(p.case_type)) + row('系統類型', esc(p.sys_type)) + row('系統網址', pmUrlLink(p.sys_url)) + row('案件來源', esc(p.src||'未分類')) +
     (p.src===PM_TENDER ? row('我方承攬角色', esc(p.crole||'未設定')) : '') + row('專案狀態', pmStatusTag(p.status)) + row('應用領域', esc([p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP))) +
     row('立案日期', esc(p.open_date)) + row('預計結案', esc(p.due_date)) + row('實際結案', esc(p.closed_date)) + row('生命週期', esc(p.tpl_name)) +
     row('預計預算金額', p.budget!=null ? fmt(p.budget)+' 元（未稅）' : '') + row('預計成案日期', esc(p.exp_award_date)) +
@@ -5415,7 +5420,9 @@ function pmEditProject(id, preset){
     fld('專案性質', sel('ptype', S.options.pm_type, p.ptype)) + fld('專案狀態', sel('status', S.options.pm_status, p.status)) +
     fld('案件來源', sel('src', S.options.pm_src, p.src, '— 未分類 —')) + g('tender', fld('我方承攬角色', sel('crole', PM_CROLES, p.crole), 0, 1)) +
     g('tender', `<div class="f full"><label>承攬關係</label><div id="pm-pt"></div><datalist id="pm-cos"></datalist></div>`) +
-    domFields(p) + fld('案件類型（依應用領域）', `<select name="case_type">${caseTypeOpts(p.domain, p.case_type)}</select>`) + fld('立案日期', inp('open_date', p.open_date, 'date')) + fld('預計結案', inp('due_date', p.due_date, 'date')) +
+    domFields(p) + fld('案件類型（依應用領域）', `<select name="case_type">${caseTypeOpts(p.domain, p.case_type)}</select>`) +
+    fld('系統類型', sel('sys_type', S.options.pm_sys_type, p.sys_type, (S.options.pm_sys_type||[]).length ? '— 未設定 —' : '（尚未定義，請到 管理後台 → 選單管理 新增）')) +
+    fld('系統網址', inp('sys_url', p.sys_url, 'text', 'placeholder="例：https://example.com" inputmode="url" autocomplete="off" maxlength="500"')) + fld('立案日期', inp('open_date', p.open_date, 'date')) + fld('預計結案', inp('due_date', p.due_date, 'date')) +
     (id ? fld('實際結案', inp('closed_date', p.closed_date, 'date')) : '') +
     g('pre', `<div class="f full note" style="margin:4px 0 -4px"><b>未成案資訊</b>（狀態為「${PM_OPEN}」時填寫；成案後請在專案頁按「轉成案」）</div>`) +
     g('pre', fld('預計預算金額（未稅）', money('budget', p.budget, 'placeholder="例：1,200,000"'))) +
@@ -5926,7 +5933,7 @@ async function delStaff(id){
 }
 
 // ======================================================= 管理後台：選單管理
-const OPT_CATS = ['order_type','case_status','site_location','pm_src','pm_type','pm_status','pm_role','pm_check_status','pm_org_role','pm_rel','pm_ct_status','pm_ct_type','pm_ct_src'];
+const OPT_CATS = ['order_type','case_status','site_location','pm_src','pm_type','pm_sys_type','pm_status','pm_role','pm_check_status','pm_org_role','pm_rel','pm_ct_status','pm_ct_type','pm_ct_src'];
 // ---------- 拖拉排序（選單管理、案件類型）：列需有 data-di＝索引；放在目標列上半部＝之前、下半部＝之後
 // ---------- 拖拉時自動捲動：游標靠近捲動區（對話視窗、表格區或整個網頁）上下邊緣時自動往上／往下捲，越靠近越快；
 // 游標移出視窗外時持續捲動，放開或取消拖拉即停止。所有拖拉排序（選單管理、年度設定、欄位設定）共用
