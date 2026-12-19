@@ -4513,7 +4513,7 @@ function pmTabInfo(){
     row('成案日期', esc(p.award_date)) + row('成案金額', p.award_amount!=null ? fmt(p.award_amount)+' 元（未稅）' : '') +
     row('對應訂單', p.order ? `${esc(p.order.project_no)}｜${esc(p.order.customer||'')}｜${esc(p.order.project_name||'')}｜${fmt(p.order.amount)} 元（未稅）` : '') +
     row('對應案源', p.opp ? `${esc(p.opp.customer||'')}｜${esc(p.opp.content||'')}｜預估 ${fmt(p.opp.est_amount)} 元` : '') +
-    row('備註', esc(p.note)) + row('建立', `${esc(p.created_at||'')} ${esc(p.created_by||'')}`) + `</table></div>` + pmMsView(p) + pmPartiesView(p);
+    row('備註', esc(p.note)) + row('建立', `${esc(p.created_at||'')} ${esc(p.created_by||'')}`) + `</table></div>` + pmTenderView(p) + pmMsView(p) + pmPartiesView(p);
 }
 // ---------- 招標文件（v0.93）：資料夾匯入、版本管理；招標／決標公告辨識時程
 const TD_MAX = 30*1024*1024;
@@ -4593,20 +4593,74 @@ async function tdNotice(file){
       (r.items.length ? r.items.map((x,i)=>`<tr><td><input type="checkbox" data-ti="${i}" ${x.checked?'checked':''} ${!x.editable||x.status==='same'?'disabled':''}></td>
         <td>${esc(x.name)}${x.note?`<div class="note" style="margin:2px 0 0">${esc(x.note)}</div>`:''}</td><td><b>${esc(x.value)}</b></td><td>${st(x)}</td></tr>`).join('')
         : '<tr><td colspan="4" class="empty">沒有辨識到可帶入的時程</td></tr>') + `</tbody></table></div>` +
+    (r.fields.length ? `<div class="f full"><label>標案資訊（勾選的項目會寫入「基本資料 → 標案資訊」）</label><table><thead><tr><th style="width:40px"></th><th style="width:130px">欄位</th><th>公告內容</th><th style="width:200px">目前</th></tr></thead><tbody>` +
+      r.fields.map((x,i)=>`<tr><td><input type="checkbox" data-tf="${i}" ${x.checked?'checked':''} ${x.status==='same'?'disabled':''}></td><td>${esc(x.label)}</td>
+        <td class="wrap">${x.key==='tender_budget' ? fmt(x.value)+' 元' : esc(String(x.value)).slice(0,x.long?400:200)}</td>
+        <td class="wrap">${x.status==='same' ? '<span class="tag gray">相同</span>' : x.status==='conflict' ? `<span class="tag warn">目前：${esc(x.key==='tender_budget'?fmt(x.current):String(x.current).slice(0,60))}</span>` : '<span class="muted">尚未填寫</span>'}</td></tr>`).join('') + `</tbody></table></div>` : '') +
+    (r.tender_items.rows.length ? `<div class="f full"><label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="td-titems" ${r.tender_items.checked?'checked':''} style="width:16px;height:16px">
+        以公告的招標品項（${r.tender_items.rows.length} 項）${r.tender_items.current.length ? `取代目前的 ${r.tender_items.current.length} 項` : '寫入招標品項'}</label>
+      <div class="note">${r.tender_items.rows.map(x=>`${esc(x.item_no)}. ${esc(x.name)}${x.budget!=null?'（'+fmt(x.budget)+' 元）':''}`).join('<br>')}</div></div>` : '') +
     `<div class="f full"><label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="td-keep" checked style="width:16px;height:16px"> 同時把這份公告存到「招標文件」（同名公告自動成為新版本）</label></div>`,
     `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="tdNoticeApply()">確定</button>`);
 }
 async function tdNoticeApply(){
   const {file, kind, r} = S.tdN, p = S.pmD.project, values = {};
   document.querySelectorAll('#m-body input[data-ti]').forEach(cb=>{ if(cb.checked && !cb.disabled){ const x = r.items[+cb.dataset.ti]; values[x.def_id] = x.value; } });
+  const fields = {}; document.querySelectorAll('#m-body input[data-tf]').forEach(cb=>{ if(cb.checked && !cb.disabled){ const x = r.fields[+cb.dataset.tf]; fields[x.key] = x.value; } });
+  const ti = $('td-titems') && $('td-titems').checked ? r.tender_items.rows : null;
   const keep = $('td-keep').checked; let n = 0, saved = null;
   try{
-    if(Object.keys(values).length){ const j = await send(`/api/pm/projects/${p.id}/milestones`, 'PUT', {values, reason:`依${kind}「${file.name}」帶入`}); n = j.changed; }
+    if(Object.keys(fields).length || ti){ const j = await send(`/api/pm/projects/${p.id}/tender`, 'PUT', {fields, ...(ti ? {items:ti} : {}), reason:`依${kind}「${file.name}」帶入`}); n += j.changed; }
+    if(Object.keys(values).length){ const j = await send(`/api/pm/projects/${p.id}/milestones`, 'PUT', {values, reason:`依${kind}「${file.name}」帶入`}); n += j.changed; }
     if(keep) saved = await tdPost(p.id, file, file.name, kind);
   }catch(e){ return toast(e.message,1); }
   closeModal();
-  toast([n ? `已帶入 ${n} 項重要時程` : '未帶入時程', saved ? (saved.status==='dup' ? '公告與既有版本相同，未重複保存' : `公告已存為 V${saved.ver}`) : ''].filter(Boolean).join('；'));
+  toast([n ? `已帶入 ${n} 項` : '未帶入任何欄位', saved ? (saved.status==='dup' ? '公告與既有版本相同，未重複保存' : `公告已存為 V${saved.ver}`) : ''].filter(Boolean).join('；'));
   await pmDetail(p.id);
+}
+// ---------- 標案資訊（v0.94）：標案專案顯示；可手動編輯或由招標公告帶入
+const TENDER_F = [['tender_no','標案案號'],['tender_name','標案名稱'],['tender_method','招標方式'],['award_method','決標方式'],['tender_budget','標案預算金額'],
+  ['ext_option','後續擴充'],['ext_note','後續擴充說明'],['bid_bond','押標金'],['perf_bond','履約保證金'],['agency_unit','機關單位名稱'],['agency_contact','機關聯絡人'],
+  ['agency_phone','機關聯絡電話'],['agency_fax','機關傳真'],['agency_email','機關電子郵件'],['perf_place','履約地點'],['perf_term','履約期限']];
+const TENDER_LONG = ['ext_note','bid_bond','perf_bond','perf_term'];
+function pmTenderView(p){
+  const has = TENDER_F.some(([k])=>p[k]!=null && p[k]!=='') || (p.tender_items||[]).length;
+  if(p.src!==PM_TENDER && !has) return '';
+  const v = k => k==='tender_budget' ? (p[k]!=null ? fmt(p[k])+' 元' : '') : k==='agency_email' && p[k] ? `<a href="mailto:${esc(p[k])}">${esc(p[k])}</a>` : esc(p[k]||'').replace(/\n/g,'<br>');
+  const row = (l,x) => `<tr><th style="width:140px;text-align:left">${l}</th><td>${x||'<span class="muted">—</span>'}</td></tr>`;
+  const it = p.tender_items||[];
+  return `<div class="card" id="pm-tender"><h3 class="h3x" style="display:flex;align-items:center;gap:10px">標案資訊<span class="sp" style="flex:1"></span>
+      ${p.can_edit ? `<button onclick="pmTenderEdit()">✎ 編輯標案資訊</button>` : ''}</h3>
+    ${p.src!==PM_TENDER ? '<div class="note" style="margin:-4px 0 8px">此專案的案件來源已不是「標案」，以下為保留的資料。</div>' : ''}
+    <table class="kv">${TENDER_F.map(([k,l])=>row(l, v(k))).join('')}</table>
+    <div style="margin-top:10px"><b>招標品項</b>${it.length ? `<div class="tw"><table><thead><tr><th style="width:70px">編號</th><th>品項名稱</th><th class="n" style="width:150px">預算金額</th><th style="width:90px">我方參與</th><th>備註</th></tr></thead><tbody>` +
+      it.map(x=>`<tr><td>${esc(x.item_no||'')}</td><td>${esc(x.name)}</td><td class="n">${x.budget!=null?fmt(x.budget):''}</td><td>${x.ours?'<span class="tag ok">參與</span>':''}</td><td>${esc(x.note||'')}</td></tr>`).join('') + `</tbody></table></div>`
+      : ' <span class="muted">尚未設定</span>'}</div></div>`;
+}
+function pmTenderEdit(){
+  const p = S.pmD.project; S.tdIt = (p.tender_items||[]).map(x=>({...x, budget: x.budget!=null ? fmt(x.budget) : ''}));
+  const f = ([k,l]) => k==='tender_method' ? fld(l, sel(k, S.options.pm_tender_method, p[k], '— 未設定 —')) : k==='award_method' ? fld(l, sel(k, S.options.pm_award_method, p[k], '— 未設定 —'))
+    : k==='ext_option' ? fld(l, sel(k, ['是','否'], p[k], '— 未設定 —')) : k==='tender_budget' ? fld(l, money(k, p[k]))
+    : TENDER_LONG.includes(k) ? fld(l, `<textarea name="${k}" rows="3" maxlength="3000">${esc(p[k]||'')}</textarea>`, 1) : fld(l, inp(k, p[k], 'text', 'maxlength="300"'), k==='tender_name');
+  openModal('編輯標案資訊：' + p.case_id, TENDER_F.map(f).join('') + `<div class="f full"><label>招標品項</label><div id="td-items"></div></div>`,
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="pmTenderSave()">儲存</button>`);
+  tdItemsUI();
+}
+function tdItemsUI(){
+  const L = S.tdIt;
+  $('td-items').innerHTML = `<table class="ptbl"><thead><tr><th style="width:70px">編號</th><th>品項名稱 <em>*</em></th><th style="width:150px" class="n">預算金額</th><th style="width:70px">我方參與</th><th>備註</th><th style="width:40px"></th></tr></thead><tbody>` +
+    L.map((x,i)=>`<tr><td><input data-ti="${i}" data-k="item_no" value="${esc(x.item_no||'')}" maxlength="20"></td><td><input data-ti="${i}" data-k="name" value="${esc(x.name||'')}" maxlength="300"></td>
+      <td><input data-ti="${i}" data-k="budget" value="${esc(x.budget||'')}" inputmode="numeric" autocomplete="off" data-money></td><td style="text-align:center"><input type="checkbox" data-ti="${i}" data-k="ours" ${x.ours?'checked':''}></td>
+      <td><input data-ti="${i}" data-k="note" value="${esc(x.note||'')}" maxlength="300"></td><td><button type="button" class="sm" onclick="S.tdIt.splice(${i},1); tdItemsUI()">✕</button></td></tr>`).join('') +
+    `</tbody></table><button type="button" class="sm" style="margin-top:6px" onclick="S.tdIt.push({item_no:String(S.tdIt.length+1)}); tdItemsUI()">＋ 新增品項</button>`;
+  $('td-items').querySelectorAll('input[data-ti]').forEach(e=>e.addEventListener('input', ()=>{ S.tdIt[+e.dataset.ti][e.dataset.k] = e.type==='checkbox' ? e.checked : e.value; }));
+  $('td-items').querySelectorAll('input[type=checkbox][data-ti]').forEach(e=>e.addEventListener('change', ()=>{ S.tdIt[+e.dataset.ti].ours = e.checked; }));
+}
+async function pmTenderSave(){
+  const p = S.pmD.project, d = formData(), fields = {};
+  TENDER_F.forEach(([k])=>{ fields[k] = d[k] ?? ''; });
+  const items = S.tdIt.map(x=>({...x, budget:String(x.budget||'').replace(/[,，\s]/g,'')}));
+  try{ const r = await send(`/api/pm/projects/${p.id}/tender`, 'PUT', {fields, items}); closeModal(); toast(r.changed ? '標案資訊已儲存' : '沒有變更'); S.pmTab='info'; await pmDetail(p.id); }catch(e){ toast(e.message,1); }
 }
 // ---------- 重要時程（v0.92）：依生命週期分組；停用或不適用但曾有值者唯讀顯示
 const MS_REQ_T = {optional:'選填', stage:'階段必填', cond:'條件式'};
@@ -4628,7 +4682,7 @@ function pmMsView(p){
 function pmMsEdit(){
   const p = S.pmD.project, M = p.milestones;
   const one = x => fld(esc(x.name) + (x.req==='stage' ? ' <span class="muted" style="font-weight:400">（階段必填）</span>' : x.req==='cond' ? ' <span class="muted" style="font-weight:400">（條件式）</span>' : ''),
-    inp('ms_'+x.id, x.value||'', 'date', x.hist ? 'disabled title="已停用或不適用，僅供查閱"' : '') + (x.hist ? '<div class="note" style="margin-top:2px">歷史資料，僅供查閱</div>' : ''));
+    inp('ms_'+x.id, x.has_time ? (x.value||'').replace(' ','T') : (x.value||'').slice(0,10), x.has_time ? 'datetime-local' : 'date', x.hist ? 'disabled title="已停用或不適用，僅供查閱"' : '') + (x.hist ? '<div class="note" style="margin-top:2px">歷史資料，僅供查閱</div>' : ''));
   openModal('編輯重要時程：' + p.case_id,
     M.groups.map(g=>{ const L = M.items.filter(x=>g.phases.includes(x.phase)); return L.length ? `<div class="f full note" style="margin:6px 0 -4px"><b>${esc(g.name)}</b></div>` + L.map(one).join('') : ''; }).join('') +
     fld('異動原因（選填，契約期限等關鍵日期變更建議填寫）', inp('_reason', '', 'text', 'maxlength="200" placeholder="例：依 115/12/10 函核定展延 30 日"'), 1),
@@ -4636,7 +4690,7 @@ function pmMsEdit(){
 }
 async function pmMsSave(){
   const p = S.pmD.project, M = p.milestones, d = formData(), values = {};
-  M.items.filter(x=>!x.hist).forEach(x=>{ const v = d['ms_'+x.id] || ''; if(v !== (x.value||'')) values[x.id] = v; });
+  M.items.filter(x=>!x.hist).forEach(x=>{ const v = (d['ms_'+x.id] || '').replace('T',' '); if(v !== (x.value||'')) values[x.id] = v; });
   if(!Object.keys(values).length){ closeModal(); return toast('沒有變更'); }
   const by = c => M.items.find(x=>x.code===c), val = x => x ? (x.id in values ? values[x.id] : x.value||'') : '';
   const ext = by('approved_extended_end_date'), end = by('contract_end_date');
@@ -5534,13 +5588,33 @@ function gxClose(){
 // ---------- 新增／編輯專案
 function pmTplSel(cur){ return `<select name="tpl_id"><option value="">— 不套用 —</option>${(S.pmMeta?.templates||[]).map(t=>`<option value="${t.id}" ${t.id===cur?'selected':''}>${esc(t.name)}${t.ptype||t.src?'（'+esc([t.src,t.ptype].filter(Boolean).join('／'))+'）':''}</option>`).join('')}</select>`; }
 function pmProjSel(name, exclude){ return `<select name="${name}"><option value="">— 請選擇專案 —</option>${(S.pmP?.rows||[]).filter(x=>x.id!==exclude && x.phases.length).map(x=>`<option value="${x.id}">${esc(x.case_id)}｜${esc(x.name)}（${x.phases.length} 個階段）</option>`).join('')}</select>`; }
+async function pmNewNotice(file){
+  if(!file) return;
+  const kind = S.pmNoticeKind, kn = kind==='tender' ? '招標公告' : '決標公告';
+  let r; try{ r = await apiRaw(`/api/pm/notice-parse?kind=${kind}`, {method:'POST', body:file}); }catch(e){ return toast(e.message,1); }
+  const b = $('m-body'), set = (k,v) => { const e = b.querySelector(`[name=${k}]`); if(e && v!=null && v!==''){ e.value = v; e.dispatchEvent(new Event('change', {bubbles:true})); e.dispatchEvent(new Event('input', {bubbles:true})); } };
+  const f = r.fields || {};
+  set('name', f.tender_name); set('customer', f.customer);
+  if((S.options.pm_src||[]).includes(PM_TENDER)) set('src', PM_TENDER);
+  S.pmNew = {file, kind:kn, r};
+  const nf = Object.keys(f).filter(k=>k!=='customer').length;
+  $('pm-notice-res').innerHTML = (r.warnings||[]).map(w=>`<div style="color:#b9770e">${esc(w)}</div>`).join('') +
+    `<b>已辨識「${esc(file.name)}」</b>：已帶入專案名稱、招標機關、案件來源（標案）。建立專案時會一併寫入：標案資訊 ${nf} 項、招標品項 ${(r.items||[]).length} 項、重要時程 ${(r.ms||[]).length} 項（${(r.ms||[]).map(x=>esc(x.name)+' '+esc(x.value)).join('、')}），並把公告存進招標文件。` +
+    `<div class="muted" style="margin-top:4px">請記得選擇「我方承攬角色」；我方為分包商時，不會帶入決標公告的履約起迄日期。</div>`;
+}
 function pmEditProject(id, preset){
   const p = id ? S.pmD.project : (preset || {status:PM_OPEN, open_date:today()});
   const g = (k, html) => html.replace('<div class="f', `<div data-g="${k}" class="f`);
   const src = !id ? `<div class="f full"><label>專案來源</label><div class="seg">
       <label><input type="radio" name="_src" value="manual" checked> 手動建立</label>
       ${can('orders')||can('payments') ? '<label><input type="radio" name="_src" value="order"> 由已簽約訂單建立</label>' : ''}
-      ${can('opps') ? '<label><input type="radio" name="_src" value="opp"> 由機會案源建立（售前）</label>' : ''}</div></div>
+      ${can('opps') ? '<label><input type="radio" name="_src" value="opp"> 由機會案源建立（售前）</label>' : ''}
+      <label><input type="radio" name="_src" value="notice"> 由招標／決標公告建立</label></div></div>
+      <div class="f full hidden" id="pm-src-notice"><div class="bar" style="gap:6px;margin:0">
+        <button type="button" onclick="S.pmNoticeKind='tender'; $('pm-notice-file').click()">選擇招標公告 PDF</button>
+        <button type="button" onclick="S.pmNoticeKind='award'; $('pm-notice-file').click()">選擇決標公告 PDF</button>
+        <input type="file" id="pm-notice-file" accept=".pdf,application/pdf" hidden onchange="pmNewNotice(this.files[0]); this.value=''"></div>
+        <div id="pm-notice-res" class="note" style="margin-top:6px">政府電子採購網公告「友善列印」存成的 PDF；辨識後自動帶入專案名稱、招標機關、案件來源，建立專案時一併寫入標案資訊、招標品項與重要時程，並把公告存進招標文件。</div></div>
       <div class="f full hidden" id="pm-src-order">${`<select id="pm-order"><option value="">— 請選擇訂單 —</option>${(S.olist||[]).map(o=>`<option value="${o.id}">${esc(o.project_no)}｜${esc(o.customer||'')}｜${esc(o.project_name||'')}</option>`).join('')}</select>`}</div>
       <div class="f full hidden" id="pm-src-opp">${`<select id="pm-opp"><option value="">— 請選擇案源 —</option>${(S.opps||[]).map(o=>`<option value="${o.id}">${esc(o.customer||'')}｜${esc(o.content||'')}</option>`).join('')}</select>`}</div>` : '';
   openModal(id ? '編輯專案：'+p.case_id : '新增專案', src +
@@ -5576,7 +5650,8 @@ function pmEditProject(id, preset){
   if(id) return;
   const b = $('m-body'), set = (k,v) => { const e = b.querySelector(`[name=${k}]`); if(e && v!=null){ e.value = v; e.dispatchEvent(new Event('change', {bubbles:true})); } };
   b.querySelectorAll('[name=_src]').forEach(r=>r.onchange=()=>{ const v = b.querySelector('[name=_src]:checked').value;
-    $('pm-src-order').classList.toggle('hidden', v!=='order'); $('pm-src-opp').classList.toggle('hidden', v!=='opp');
+    $('pm-src-order').classList.toggle('hidden', v!=='order'); $('pm-src-opp').classList.toggle('hidden', v!=='opp'); $('pm-src-notice').classList.toggle('hidden', v!=='notice');
+    if(v!=='notice') S.pmNew = null;
     if(v!=='order') set('order_id',''); if(v!=='opp') set('opp_id',''); });
   b.querySelectorAll('[name=_lc]').forEach(r=>r.onchange=()=>{ const v = b.querySelector('[name=_lc]:checked').value;
     $('pm-lc-tpl').classList.toggle('hidden', v!=='tpl'); $('pm-lc-proj').classList.toggle('hidden', v!=='proj'); });
@@ -5649,11 +5724,22 @@ async function pmSaveProject(id){
   const d = formData();
   if(!d.name) return toast('請填寫專案名稱',1);
   if(!id){ if(d._lc==='proj') d.tpl_id = ''; else d.src_project_id = ''; }
+  const nw = !id && d._src==='notice' ? S.pmNew : null;
+  if(!id && d._src==='notice' && !nw) return toast('請先選擇招標公告或決標公告 PDF',1);
   delete d._src; delete d._lc;
   const pe = pmPtCollect(d); if(pe){ if(pe!=='-') toast(pe,1); return; }
   try{
     const r = await send('/api/pm/projects' + (id ? '/'+id : ''), id ? 'PUT' : 'POST', d);
-    closeModal(); toast(id ? '專案已儲存' : `已建立專案 ${r.case_id}`); await pmLoad();
+    const errs = [];
+    if(nw){                                                   // 由公告建立：寫入標案資訊、招標品項、重要時程，並保存公告
+      const why = `依${nw.kind}「${nw.file.name}」建立`, f = {...(nw.r.fields||{})}; delete f.customer;
+      const vals = {}; (nw.r.ms||[]).forEach(x=>{ if(!(d.crole==='分包商' && /^contract_(start|end)_date$/.test(x.code))) vals[x.def_id] = x.value; });
+      try{ await send(`/api/pm/projects/${r.id}/tender`, 'PUT', {fields:f, ...((nw.r.items||[]).length ? {items:nw.r.items} : {}), reason:why}); }catch(e){ errs.push('標案資訊：'+e.message); }
+      if(Object.keys(vals).length){ try{ await send(`/api/pm/projects/${r.id}/milestones`, 'PUT', {values:vals, reason:why}); }catch(e){ errs.push('重要時程：'+e.message); } }
+      try{ await tdPost(r.id, nw.file, nw.file.name, nw.kind); }catch(e){ errs.push('保存公告：'+e.message); }
+      S.pmNew = null;
+    }
+    closeModal(); toast(!nw ? (id ? '專案已儲存' : `已建立專案 ${r.case_id}`) : errs.length ? `專案 ${r.case_id} 已建立，但有部分資料未帶入：${errs.join('；')}` : `已由${nw.kind}建立專案 ${r.case_id}`, errs.length ? 1 : 0); await pmLoad();
     S.pmCur = id || r.id; S.pmTab = 'checks'; if(page()==='pm_projects') pmDetail(S.pmCur); else location.hash = 'pm_projects';
   }catch(e){ toast(e.message,1); }
 }
@@ -6061,7 +6147,7 @@ async function delStaff(id){
 }
 
 // ======================================================= 管理後台：選單管理
-const OPT_CATS = ['order_type','case_status','site_location','pm_src','pm_type','pm_sys_type','pm_status','pm_role','pm_check_status','pm_org_role','pm_rel','pm_ct_status','pm_ct_type','pm_ct_src'];
+const OPT_CATS = ['order_type','case_status','site_location','pm_src','pm_type','pm_sys_type','pm_tender_method','pm_award_method','pm_status','pm_role','pm_check_status','pm_org_role','pm_rel','pm_ct_status','pm_ct_type','pm_ct_src'];
 // ---------- 拖拉排序（選單管理、案件類型）：列需有 data-di＝索引；放在目標列上半部＝之前、下半部＝之後
 // ---------- 拖拉時自動捲動：游標靠近捲動區（對話視窗、表格區或整個網頁）上下邊緣時自動往上／往下捲，越靠近越快；
 // 游標移出視窗外時持續捲動，放開或取消拖拉即停止。所有拖拉排序（選單管理、年度設定、欄位設定）共用
@@ -6277,7 +6363,7 @@ async function setCaseDefault(v){
 // ---------- 選單管理：檢視／編輯模式（預設檢視；編輯模式中每項操作確認後立即生效）
 // ---------- 選單管理分頁（v0.92）：依用途分類，同類選單放在同一頁
 const OPT_GROUPS = [['sales','業績管理',['domain','case_type','order_type','case_status','site_location']],
-  ['pmb','專案基本',['pm_src','pm_type','pm_status','pm_sys_type']], ['ms','重要時程',['ms']],
+  ['pmb','專案基本',['pm_src','pm_type','pm_status','pm_sys_type','pm_tender_method','pm_award_method']], ['ms','重要時程',['ms']],
   ['pmx','專案執行',['pm_role','pm_check_status']], ['graph','關係圖',['pm_org_role','pm_rel']],
   ['ct','合約',['pm_ct_status','pm_ct_type','pm_ct_src']]];
 const optGrpOf = cat => (OPT_GROUPS.find(g=>g[2].includes(cat))||OPT_GROUPS[0])[0];
@@ -6302,7 +6388,7 @@ async function renderMsDefs(){
     <div class="note" style="margin:-4px 0 8px">設定專案「基本資料 → 重要時程」顯示的日期欄位及填寫要求。「全部」＝不限案件來源；未分類的專案只顯示「全部」的項目。不提供刪除，不再使用請停用（既有專案日期保留）。</div>` +
     (fold ? '' : `<div class="tw"><table><thead><tr><th style="width:60px">排序</th><th>時程項目名稱</th><th>生命週期階段</th><th>適用案件來源</th><th>填寫要求</th><th>狀態</th><th class="n">已填專案</th>${ed?'<th style="width:250px"></th>':''}</tr></thead><tbody>` +
       L.map((x,i)=>`<tr class="${x.active?'':'muted'}"><td class="muted">${i+1}</td>
-        <td>${esc(x.name)}${x.field?` <span class="muted" style="font-size:12px" title="與專案既有欄位共用同一個日期">共用既有欄位</span>`:''}</td><td>${esc(x.phase||'')}</td><td>${esc(x.src||'全部')}</td>
+        <td>${esc(x.name)}${x.has_time?' <span class="tag gray" title="可填日期＋時間">含時間</span>':''}${x.field?` <span class="muted" style="font-size:12px" title="與專案既有欄位共用同一個日期">共用既有欄位</span>`:''}</td><td>${esc(x.phase||'')}</td><td>${esc(x.src||'全部')}</td>
         <td>${esc(REQ[x.req]||x.req||'')}</td><td>${x.active?'<span class="tag ok">啟用</span>':'<span class="tag gray">停用</span>'}</td><td class="n">${x.usage||'<span class="muted">0</span>'}</td>
         ${ed?`<td style="text-align:right;white-space:nowrap"><button class="sm" ${i?'':'disabled'} onclick="msMove(${i},-1)" title="向上">↑</button><button class="sm" ${i<L.length-1?'':'disabled'} onclick="msMove(${i},1)" title="向下">↓</button>
           <button class="sm" onclick="msEdit(${x.id})">編輯</button><button class="sm ${x.active?'danger':''}" onclick="msToggle(${x.id})">${x.active?'停用':'啟用'}</button></td>`:''}</tr>`).join('') +
@@ -6311,11 +6397,12 @@ async function renderMsDefs(){
         <select id="ms-new-phase"><option value="">— 生命週期階段 —</option>${m.phases.map(x=>`<option>${esc(x)}</option>`).join('')}</select>
         <select id="ms-new-src">${srcOpts.map(x=>`<option>${esc(x)}</option>`).join('')}</select>
         <select id="ms-new-req">${Object.entries(REQ).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select>
+        <select id="ms-new-time"><option value="0">只填日期</option><option value="1">日期＋時間</option></select>
         <button class="pri" onclick="msAdd()">新增</button></div>` : ''));
   optGrpUI();
 }
 async function msAdd(){
-  const b = {name:$('ms-new-name').value.trim(), phase:$('ms-new-phase').value, src:$('ms-new-src').value, req:$('ms-new-req').value};
+  const b = {name:$('ms-new-name').value.trim(), phase:$('ms-new-phase').value, src:$('ms-new-src').value, req:$('ms-new-req').value, has_time:$('ms-new-time').value};
   if(!b.name) return toast('請填寫時程項目名稱',1); if(!b.phase) return toast('請選擇生命週期階段',1);
   try{ await send('/api/admin/milestones','POST',b); toast(`已新增「${b.name}」`); renderMsDefs(); }catch(e){ toast(e.message,1); }
 }
@@ -6333,6 +6420,7 @@ function msEdit(id){
   openModal('編輯時程項目', fld('時程項目名稱', inp('name', x.name, 'text', 'maxlength="40"'), 1) +
     fld('生命週期階段', sel('phase', m.phases, x.phase)) + fld('適用案件來源', sel('src', ['全部', ...m.srcs], x.src||'全部', '全部').replace('<option value="">全部</option>','')) +
     fld('填寫要求', `<select name="req">${Object.entries(m.reqs).map(([k,v])=>`<option value="${k}" ${k===x.req?'selected':''}>${esc(v)}</option>`).join('')}</select>`) +
+    fld('日期格式', `<select name="has_time" ${x.field?'disabled title="與專案既有欄位共用，只能填日期"':''}><option value="0">只填日期</option><option value="1" ${x.has_time?'selected':''}>日期＋時間</option></select>`) +
     `<div class="f full note">永久代碼：${esc(x.code)}（不會變更）。修改名稱、階段、來源不影響已填寫的專案日期。${x.field?'此項目與專案既有日期欄位共用。':''}</div>`,
     `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="msSave(${id})">儲存</button>`);
 }

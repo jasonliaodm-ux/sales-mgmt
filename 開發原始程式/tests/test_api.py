@@ -1044,6 +1044,7 @@ def run(log):
     run_v091(log)
     run_v092(log)
     run_v093(log)
+    run_v094(log)
 
 
 def make_pdf(pages):
@@ -1083,6 +1084,61 @@ def make_pdf(pages):
     return out + b"trailer\n<< /Root %d 0 R >>\n%%%%EOF" % cat
 
 
+def run_v094(log):
+    """v0.94：標案資訊、招標品項、公告帶入標案資訊、投標截止與開標含時間、由公告建立專案"""
+    A = ADMIN_OP[0]
+    pid = call(A, "POST", "/api/pm/projects", {"name": "標案資訊測試", "src": "標案", "crole": "主標商", "customer": "測試機關"})[1].get("id")
+    tender = make_pdf([[["公開招標 公告"], ["公告日：115/04/24"], ["標案案號", "115C014"], ["標案名稱", "測試路燈案"], ["機關名稱", "測試機關處"],
+                        ["單位名稱", "路燈工程隊"], ["聯絡人", "何先生"], ["聯絡電話", "(02) 2381"], ["電子郵件信箱", "a@gov.taipei"],
+                        ["預算金額", "2,129,490,954元"], ["後續擴充", "是"], ["依政府採購法第22條第1項第7款,須敘明後續擴充之期間、金額或數量:"], ["", "履約滿5年後可擴充"],
+                        ["是否受機關補助", "否"], ["招標方式", "公開招標"], ["決標方式", "最有利標"]],
+                       [["截止投標", "115/05/19 09:20"], ["開標時間", "115/05/19 10:00"], ["押標金額度:A項:2,500萬元"], ["機關押標金指定收款機關單位:秘書室"],
+                        ["履約地點", "臺北市"], ["履約期限", "至126年12月31日"], ["是否刊登公報", "是"],
+                        ["其他", "疑義期限為115年4月30日以前,本處疑義釋疑期限為115年5月11日以前"],
+                        ["品項編號", "1"], ["品項名稱", "北區"], ["預算金額", "1,117,840,477元"], ["品項編號", "2"], ["品項名稱", "南區"], ["預算金額", "1,011,650,477元"]]])
+    s, r = call(A, "POST", "/api/pm/projects/%d/notice?kind=tender" % pid, raw=tender)
+    fl = {x["key"]: x for x in r.get("fields", [])} if s == 200 else {}
+    it = {x["code"]: x for x in r.get("items", [])} if s == 200 else {}
+    check("標案資訊：公告辨識欄位", s == 200 and fl["tender_no"]["value"] == "115C014" and fl["tender_budget"]["value"] == 2129490954
+          and fl["tender_method"]["value"] == "公開招標" and fl["award_method"]["value"] == "最有利標" and fl["ext_option"]["value"] == "是"
+          and fl["ext_note"]["value"] == "履約滿5年後可擴充" and fl["bid_bond"]["value"].startswith("A項:2,500萬元") and fl["agency_unit"]["value"] == "路燈工程隊"
+          and fl["perf_term"]["value"] == "至126年12月31日" and fl["customer"]["status"] == "conflict" and not fl["customer"]["checked"]
+          and r["tender_items"]["checked"] and len(r["tender_items"]["rows"]) == 2 and r["tender_items"]["rows"][1]["budget"] == 1011650477, r.get("fields"))
+    check("重要時程：投標截止、開標含時間；疑義、釋疑期限", it["bid_deadline"]["value"] == "2026-05-19 09:20" and it["inquiry_deadline"]["value"] == "2026-04-30"
+          and it["clarify_deadline"]["value"] == "2026-05-11", it)
+    f = {k: v["value"] for k, v in fl.items() if v["checked"]}
+    s, r2 = call(A, "PUT", "/api/pm/projects/%d/tender" % pid, {"fields": f, "items": r["tender_items"]["rows"], "reason": "依招標公告帶入"})
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    check("標案資訊：寫入欄位與招標品項", s == 200 and p["tender_no"] == "115C014" and p["tender_budget"] == 2129490954 and p["customer"] == "測試機關"
+          and [x["name"] for x in p["tender_items"]] == ["北區", "南區"], (r2, p.get("tender_items")))
+    check("標案資訊：驗證（後續擴充、Email、品項名稱、不明欄位）", call(A, "PUT", "/api/pm/projects/%d/tender" % pid, {"fields": {"ext_option": "也許"}})[0] == 400
+          and call(A, "PUT", "/api/pm/projects/%d/tender" % pid, {"fields": {"agency_email": "abc"}})[0] == 400
+          and call(A, "PUT", "/api/pm/projects/%d/tender" % pid, {"items": [{"item_no": "1", "budget": "100"}]})[0] == 400
+          and call(A, "PUT", "/api/pm/projects/%d/tender" % pid, {"fields": {"name": "x"}})[0] == 400)
+    check("標案資訊：新的招標方式自動加入選單", call(A, "PUT", "/api/pm/projects/%d/tender" % pid, {"fields": {"tender_method": "限制性招標(經公開評選)"}})[0] == 200
+          and "限制性招標(經公開評選)" in [x["value"] for x in call(A, "GET", "/api/admin/options/pm_tender_method")[1]["items"]])
+    call(A, "PUT", "/api/pm/projects/%d/tender" % pid, {"items": [{"item_no": "1", "name": "北區", "budget": "1,117,840,477", "ours": True}]})
+    p = call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]
+    pj2 = {k: v for k, v in p.items() if k not in ["milestones", "tender_items"] + list(server.PM_TENDER_FIELDS)}
+    pj2["note"] = "改備註"
+    check("標案資訊：修改專案基本資料不影響標案資訊", call(A, "PUT", "/api/pm/projects/%d" % pid, pj2)[0] == 200 and
+          call(A, "GET", "/api/pm/projects/%d" % pid)[1]["project"]["tender_no"] == "115C014" and p["tender_items"][0]["ours"] == 1)
+    h = call(A, "GET", "/api/history/pm_projects/%d" % pid)[1]["rows"]
+    check("標案資訊：更新歷程", any(x["action"] == "修改標案資訊" and any(c["label"] == "標案案號" for c in x["changes"]) for x in h))
+    ms = {x["code"]: x for x in call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]["items"]}
+    check("重要時程：含時間的項目可存時間、只填日期的項目不可", call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {ms["bid_open_date"]["id"]: "2026-05-19T10:00"}})[0] == 200
+          and call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]["items"][[x["code"] for x in call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]["items"]].index("bid_open_date")]["value"] == "2026-05-19 10:00"
+          and call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {ms["award_date"]["id"]: "2026-06-18 10:00"}})[0] == 400
+          and call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {ms["bid_open_date"]["id"]: "2026-05-19 25:00"}})[0] == 400)
+    check("重要時程設定：已有時間的項目不能改為只填日期", call(A, "PUT", "/api/admin/milestones/%d" % ms["bid_open_date"]["id"],
+          {"name": "開標日期", "phase": "招標", "src": "標案", "req": "optional", "has_time": 0})[0] == 400)
+    # 新增專案時由公告辨識
+    s, r = call(A, "POST", "/api/pm/notice-parse?kind=tender", raw=tender)
+    check("由公告建立專案：辨識（不需要專案）", s == 200 and r["fields"]["tender_name"] == "測試路燈案" and r["fields"]["customer"] == "測試機關處"
+          and any(x["code"] == "bid_deadline" and x["value"] == "2026-05-19 09:20" for x in r["ms"]) and len(r["items"]) == 2, r)
+    call(A, "DELETE", "/api/pm/projects/%d" % pid)
+
+
 def run_v093(log):
     """v0.93：招標文件（資料夾匯入、版本管理）、招標／決標公告辨識時程"""
     A = ADMIN_OP[0]
@@ -1120,15 +1176,15 @@ def run_v093(log):
     s, r = call(A, "POST", "/api/pm/projects/%d/notice?kind=tender" % pid, raw=tender)
     it = {x["code"]: x for x in r.get("items", [])} if s == 200 else {}
     check("招標公告：辨識公告日（更正公告取原公告日）、截止投標、開標", s == 200 and r["kind"] == "招標公告" and it["tender_announcement_date"]["value"] == "2026-04-24"
-          and it["bid_deadline"]["value"] == "2026-05-26" and it["bid_open_date"]["value"] == "2026-05-26" and r["info"]["標案案號"] == "115C014"
-          and r["info"]["疑義期限"] == "2026-05-19" and all(x["checked"] for x in it.values()), r)
+          and it["bid_deadline"]["value"] == "2026-05-26 09:20" and it["bid_open_date"]["value"] == "2026-05-26 10:00" and r["info"]["標案案號"] == "115C014"
+          and it["inquiry_deadline"]["value"] == "2026-05-19" and all(x["checked"] for x in it.values()), r)
     check("招標公告：只預覽不寫入", not [x for x in call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]["items"] if x["value"]])
     check("招標公告：選錯種類提示", any("不是「決標公告」" in w for w in call(A, "POST", "/api/pm/projects/%d/notice?kind=award" % pid, raw=tender)[1]["warnings"]))
     check("招標公告：非 PDF 拒絕", call(A, "POST", "/api/pm/projects/%d/notice?kind=tender" % pid, raw=b"hello")[0] == 400)
-    call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {str(it["bid_deadline"]["def_id"]): "2026-05-19"}})
+    call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {str(it["bid_deadline"]["def_id"]): "2026-05-19 09:20"}})
     it = {x["code"]: x for x in call(A, "POST", "/api/pm/projects/%d/notice?kind=tender" % pid, raw=tender)[1]["items"]}
-    check("招標公告：已有不同日期時顯示新舊值、預設不勾", it["bid_deadline"]["status"] == "conflict" and it["bid_deadline"]["current"] == "2026-05-19"
-          and not it["bid_deadline"]["checked"], it["bid_deadline"])
+    check("更正公告：已有不同日期時顯示新舊值、預設勾選（以更正後為準）", it["bid_deadline"]["status"] == "conflict" and it["bid_deadline"]["current"] == "2026-05-19 09:20"
+          and it["bid_deadline"]["checked"], it["bid_deadline"])
     # 決標公告
     award = make_pdf([[["決標公告"], ["決標資料類別", "決標公告"], ["標案案號", "115C014"], ["開標時間", "115/05/26 10:00"]],
                       [["廠商名稱", "甲公司"], ["是否得標", "是"], ["履約起迄日期", "115/06/18 － 126/08/31 (預估)"], ["得標廠商", "甲公司"]],
@@ -1163,8 +1219,10 @@ def run_v092(log):
     A = ADMIN_OP[0]
     s, r = call(A, "GET", "/api/admin/milestones")
     L = r["items"] if s == 200 else []
-    check("重要時程：初始 18 項＋開標日期（AC-01，v0.93 新增開標日期排在投標截止日期後）", len(L) == 19 and L[0]["name"] == "預計招標日期" and L[0]["src"] == "標案"
-          and all(x["active"] for x in L) and [x["sort"] for x in L] == list(range(1, 20)) and L[3]["code"] == "bid_open_date", [x.get("name") for x in L])
+    check("重要時程：初始 18 項＋開標日期、疑義截止、機關釋疑期限（AC-01；v0.93、v0.94 新增項目依序插入）", len(L) == 21 and L[0]["name"] == "預計招標日期"
+          and L[0]["src"] == "標案" and all(x["active"] for x in L) and [x["sort"] for x in L] == list(range(1, 22))
+          and [x["code"] for x in L[1:6]] == ["tender_announcement_date", "inquiry_deadline", "clarify_deadline", "bid_deadline", "bid_open_date"]
+          and [x["code"] for x in L if x["has_time"]] == ["bid_deadline", "bid_open_date"], [x.get("code") for x in L])
     by = {x["code"]: x for x in L}
     check("重要時程：共用既有欄位 4 項", {k: by[k]["field"] for k in ("contract_end_date", "project_close_date", "warranty_start_date", "warranty_end_date")} ==
           {"contract_end_date": "complete_date", "project_close_date": "closed_date", "warranty_start_date": "warranty_start", "warranty_end_date": "warranty_end"})
