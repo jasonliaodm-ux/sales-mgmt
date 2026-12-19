@@ -11,6 +11,7 @@ import http.cookiejar
 import io
 import json
 import urllib.parse
+import zlib
 import os
 import re
 import subprocess
@@ -1042,6 +1043,119 @@ def run(log):
     run_v089(log)
     run_v091(log)
     run_v092(log)
+    run_v093(log)
+
+
+def make_pdf(pages):
+    """測試用：產生含 Type0 字型與 ToUnicode 的文字型 PDF（每頁為多行，每行可分左右兩欄）"""
+    chars = sorted({ch for pg in pages for ln in pg for part in ln for ch in part})
+    cid = {ch: i + 1 for i, ch in enumerate(chars)}
+    objs = []
+
+    def add(b):
+        objs.append(b)
+        return len(objs)
+    cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+    for i in range(0, len(chars), 100):
+        blk = chars[i:i + 100]
+        cmap += "%d beginbfchar\n" % len(blk) + "".join("<%04X> <%s>\n" % (cid[ch], ch.encode("utf-16-be").hex().upper()) for ch in blk) + "endbfchar\n"
+    cmap += "endcmap CMapName currentdict /CMap defineresource pop end end"
+    cm = zlib.compress(cmap.encode())
+    tu = add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(cm) + cm + b"\nendstream")
+    fnt = add(b"<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H /DescendantFonts [] /ToUnicode %d 0 R >>" % tu)
+    kids = []
+    pages_id = len(objs) + 1 + 2 * len(pages)
+    for pg in pages:
+        cs = "1 0 0 -1 0 842 cm\n"
+        y = 40
+        for ln in pg:
+            for k, part in enumerate(ln):
+                cs += "BT /F1 10 Tf 1 0 0 -1 %d %d Tm <%s> Tj ET\n" % (50 if k == 0 else 170, y, "".join("%04X" % cid[ch] for ch in part))
+            y += 20
+        z = zlib.compress(cs.encode())
+        c_id = add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(z) + z + b"\nendstream")
+        kids.append(add(b"<< /Type /Page /Parent %d 0 R /Resources << /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>" % (pages_id, fnt, c_id)))
+    pid = add(b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % k for k in kids), len(kids)))
+    cat = add(b"<< /Type /Catalog /Pages %d 0 R >>" % pid)
+    out = b"%PDF-1.4\n"
+    for i, o in enumerate(objs, 1):
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    return out + b"trailer\n<< /Root %d 0 R >>\n%%%%EOF" % cat
+
+
+def run_v093(log):
+    """v0.93：招標文件（資料夾匯入、版本管理）、招標／決標公告辨識時程"""
+    A = ADMIN_OP[0]
+    pid = call(A, "POST", "/api/pm/projects", {"name": "招標文件測試", "src": "標案", "crole": "分包商", "customer": "測試機關",
+                                               "parties": {"sub": [{"name": "上包公司", "is_prime": 1}]}})[1].get("id")
+    check("招標文件：建立標案專案", bool(pid))
+    up = lambda path, b, kind=None: call(A, "POST", "/api/pm/projects/%d/tdocs" % pid, raw=b, headers=dict(
+        {"X-Path": urllib.parse.quote(path)}, **({"X-Kind": urllib.parse.quote(kind)} if kind else {})))
+    s1, r1 = up("招標文件/招標公告_1150424.pdf", b"%PDF v1")
+    s2, r2 = up("招標文件/招標公告_1150518.pdf", b"%PDF v2")
+    s3, r3 = up("招標文件/招標公告_1150518.pdf", b"%PDF v2")
+    check("招標文件：檔名去掉日期後相同＝新版本、內容相同略過", r1.get("status") == "new" and r2.get("status") == "version" and r2.get("ver") == 2
+          and r3.get("status") == "dup", (r1, r2, r3))
+    s, r = up("招標文件/5-(維護共用文件)特定條款-1150507更正/附件04-02.pdf", b"a1")
+    s, r4 = up("招標文件/5-(維護共用文件)特定條款-1150518更正/附件04-02.pdf", b"a2")
+    check("招標文件：資料夾名稱的日期也忽略（更正資料夾內的同名附件成為新版本）", r4.get("status") == "version" and r4.get("ver") == 2, r4)
+    up("招標文件/投標須知.docx", b"doc")
+    check("招標文件：路徑不可跳出", up("../../etc/passwd", b"x")[0] == 200 and
+          not any(".." in (d["folder"] or "") for d in call(A, "GET", "/api/pm/projects/%d/tdocs" % pid)[1]["docs"]))
+    check("招標文件：空白檔案拒絕", up("x.pdf", b"")[0] == 400)
+    d = call(A, "GET", "/api/pm/projects/%d/tdocs" % pid)[1]["docs"]
+    tg = [x for x in d if x["title"] == "招標公告_1150518.pdf"]
+    check("招標文件：檔名含招標公告自動標示種類", tg and tg[0]["kind"] == "招標公告", tg)
+    check("招標文件：清單依資料夾、文件、版本（新到舊）", tg and [f["ver"] for f in tg[0]["files"]] == [2, 1] and tg[0]["files"][1]["file_date"] == "2026-04-24"
+          and tg[0]["folder"] == "招標文件", d)
+    fid = tg[0]["files"][1]["id"]
+    s, b = call(A, "GET", "/api/pm/tdoc-files/%d" % fid)
+    check("招標文件：可下載舊版本", s == 200 and b == b"%PDF v1")
+    check("招標文件：刪除版本", call(A, "DELETE", "/api/pm/tdoc-files/%d" % fid)[0] == 200 and
+          [f["ver"] for f in [x for x in call(A, "GET", "/api/pm/projects/%d/tdocs" % pid)[1]["docs"] if x["title"] == "招標公告_1150518.pdf"][0]["files"]] == [2])
+    # 招標公告（更正公告）辨識
+    tender = make_pdf([[["公開招標 更正公告"], ["公告日：115/05/18"], ["標案案號", "115C014"], ["標案名稱", "測試路燈案"], ["機關名稱", "測試機關"],
+                        ["預算金額", "2,129,490,954元"], ["更正序號", "02"], ["公告日", "115/05/18"], ["原公告日", "115/04/24"]],
+                       [["截止投標", "115/05/26 09:20"], ["開標時間", "115/05/26 10:00"], ["其他", "廠商對招標文件內容提出疑義期限為115年5月19日以前"]]])
+    s, r = call(A, "POST", "/api/pm/projects/%d/notice?kind=tender" % pid, raw=tender)
+    it = {x["code"]: x for x in r.get("items", [])} if s == 200 else {}
+    check("招標公告：辨識公告日（更正公告取原公告日）、截止投標、開標", s == 200 and r["kind"] == "招標公告" and it["tender_announcement_date"]["value"] == "2026-04-24"
+          and it["bid_deadline"]["value"] == "2026-05-26" and it["bid_open_date"]["value"] == "2026-05-26" and r["info"]["標案案號"] == "115C014"
+          and r["info"]["疑義期限"] == "2026-05-19" and all(x["checked"] for x in it.values()), r)
+    check("招標公告：只預覽不寫入", not [x for x in call(A, "GET", "/api/pm/projects/%d/milestones" % pid)[1]["items"] if x["value"]])
+    check("招標公告：選錯種類提示", any("不是「決標公告」" in w for w in call(A, "POST", "/api/pm/projects/%d/notice?kind=award" % pid, raw=tender)[1]["warnings"]))
+    check("招標公告：非 PDF 拒絕", call(A, "POST", "/api/pm/projects/%d/notice?kind=tender" % pid, raw=b"hello")[0] == 400)
+    call(A, "PUT", "/api/pm/projects/%d/milestones" % pid, {"values": {str(it["bid_deadline"]["def_id"]): "2026-05-19"}})
+    it = {x["code"]: x for x in call(A, "POST", "/api/pm/projects/%d/notice?kind=tender" % pid, raw=tender)[1]["items"]}
+    check("招標公告：已有不同日期時顯示新舊值、預設不勾", it["bid_deadline"]["status"] == "conflict" and it["bid_deadline"]["current"] == "2026-05-19"
+          and not it["bid_deadline"]["checked"], it["bid_deadline"])
+    # 決標公告
+    award = make_pdf([[["決標公告"], ["決標資料類別", "決標公告"], ["標案案號", "115C014"], ["開標時間", "115/05/26 10:00"]],
+                      [["廠商名稱", "甲公司"], ["是否得標", "是"], ["履約起迄日期", "115/06/18 － 126/08/31 (預估)"], ["得標廠商", "甲公司"]],
+                      [["決標公告序號", "001"], ["決標日期", "115/06/18"], ["決標公告日期", "115/07/02"], ["執行現況", "全案已決標"]]])
+    s, r = call(A, "POST", "/api/pm/projects/%d/notice?kind=award" % pid, raw=award)
+    it = {x["code"]: x for x in r.get("items", [])} if s == 200 else {}
+    check("決標公告：辨識決標日期、履約起迄（分包商預設不勾）", s == 200 and r["kind"] == "決標公告" and it["award_date"]["value"] == "2026-06-18" and it["award_date"]["checked"]
+          and it["contract_start_date"]["value"] == "2026-06-18" and it["contract_end_date"]["value"] == "2037-08-31"
+          and not it["contract_start_date"]["checked"] and r["info"]["得標廠商"] == "甲公司" and r["info"]["決標公告日期"] == "2026-07-02", r)
+    s, r6 = up("招標公告_1150601.pdf", b"%PDF v2", "招標公告")
+    check("招標公告：存入時若資料夾中已有同名文件，視為同一文件（內容相同略過）", r6.get("status") == "dup" and r6.get("doc_id") == r2.get("doc_id"), (r6, r2))
+    s, r5 = up("決標公告_1150702.pdf", award, "決標公告")
+    d = [x for x in call(A, "GET", "/api/pm/projects/%d/tdocs" % pid)[1]["docs"] if x["kind"] == "決標公告"]
+    check("決標公告：可存入招標文件並標示種類", r5.get("status") == "new" and d and d[0]["folder"] == "", d)
+    # 權限、回收桶
+    call(A, "POST", "/api/admin/users", {"email": "tdv@corp.com.tw", "name": "招標檢視", "password": "Init1234", "must_change": False, "perms": {"pm_projects": {"view": True}}})
+    V = client(); call(V, "POST", "/api/auth/login", {"email": "tdv@corp.com.tw", "password": "Init1234"})
+    check("招標文件：無編輯權限不可上傳、刪除、辨識", call(V, "POST", "/api/pm/projects/%d/tdocs" % pid, raw=b"x", headers={"X-Path": "a.pdf"})[0] in (403, 404)
+          and call(V, "POST", "/api/pm/projects/%d/notice?kind=tender" % pid, raw=tender)[0] in (403, 404))
+    n0 = sum(len(x["files"]) for x in call(A, "GET", "/api/pm/projects/%d/tdocs" % pid)[1]["docs"])
+    call(A, "DELETE", "/api/pm/projects/%d" % pid)
+    t = [x for x in call(A, "GET", "/api/trash")[1]["rows"] if x["kind"] == "pm_projects" and "招標文件測試" in (x["label"] or "")]
+    call(A, "POST", "/api/trash/%d/restore" % t[0]["id"])
+    dd = call(A, "GET", "/api/pm/projects/%d/tdocs" % pid)[1]["docs"]
+    check("招標文件：刪除專案後還原，文件與版本保留可下載", sum(len(x["files"]) for x in dd) == n0 and
+          call(A, "GET", "/api/pm/tdoc-files/%d" % dd[0]["files"][0]["id"])[0] == 200, dd)
+    call(A, "DELETE", "/api/pm/projects/%d" % pid)
 
 
 def run_v092(log):
@@ -1049,8 +1163,8 @@ def run_v092(log):
     A = ADMIN_OP[0]
     s, r = call(A, "GET", "/api/admin/milestones")
     L = r["items"] if s == 200 else []
-    check("重要時程：初始 18 項（AC-01）", len(L) == 18 and L[0]["name"] == "預計招標日期" and L[0]["src"] == "標案" and all(x["active"] for x in L)
-          and [x["sort"] for x in L] == list(range(1, 19)), [x.get("name") for x in L])
+    check("重要時程：初始 18 項＋開標日期（AC-01，v0.93 新增開標日期排在投標截止日期後）", len(L) == 19 and L[0]["name"] == "預計招標日期" and L[0]["src"] == "標案"
+          and all(x["active"] for x in L) and [x["sort"] for x in L] == list(range(1, 20)) and L[3]["code"] == "bid_open_date", [x.get("name") for x in L])
     by = {x["code"]: x for x in L}
     check("重要時程：共用既有欄位 4 項", {k: by[k]["field"] for k in ("contract_end_date", "project_close_date", "warranty_start_date", "warranty_end_date")} ==
           {"contract_end_date": "complete_date", "project_close_date": "closed_date", "warranty_start_date": "warranty_start", "warranty_end_date": "warranty_end"})

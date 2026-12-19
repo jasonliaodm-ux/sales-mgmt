@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import unicodedata
+import zlib
 import webbrowser
 import zipfile
 import xml.etree.ElementTree as ET
@@ -39,7 +40,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.92"
+APP_VERSION = "v0.93"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -1273,6 +1274,8 @@ def trash_files_cleanup(t, c=None):
     if t["kind"] == "pm_projects":
         for f in json.loads(t["data"] or "{}").get("files") or []:
             pm_file_remove(f, c)
+        for f in json.loads(t["data"] or "{}").get("tdoc_files") or []:
+            td_file_remove(f, c)
     if t["kind"] == "pm_contracts":
         for f in json.loads(t["data"] or "{}").get("files") or []:
             ct_file_remove(f, c)
@@ -3169,6 +3172,7 @@ def pm_tables(c):
         pm_seed(c)
     ct_tables(c)                                       # v0.89：合約
     ms_tables(c)                                       # v0.92：專案重要時程
+    td_tables(c)                                       # v0.93：招標文件
     have = [r["name"] for r in c.execute("PRAGMA table_info(pm_projects)")]
     for col, typ in PM_NEW_COLS:
         if col not in have:
@@ -4156,6 +4160,7 @@ MS_FIELD = {"contract_end_date": "complete_date", "project_close_date": "closed_
 MS_SEED = [("expected_tender_date", "預計招標日期", "標前規劃", "標案", "optional"),
            ("tender_announcement_date", "招標公告日期", "招標", "標案", "stage"),
            ("bid_deadline", "投標截止日期", "招標", "標案", "stage"),
+           ("bid_open_date", "開標日期", "招標", "標案", "optional"),          # v0.93：招標／決標公告匯入用（使用者決定 2026-12-19）
            ("evaluation_date", "評選日期", "評選決標", "標案", "cond"),
            ("award_date", "決標日期", "評選決標", "標案", "stage"),
            ("contract_sign_date", "契約簽訂日期", "簽約", "", "cond"),
@@ -4192,12 +4197,20 @@ def ms_tables(c):
     CREATE INDEX IF NOT EXISTS ix_pm_ms_vals ON pm_ms_vals(project_id);
     """)
     # 初始 18 項：以永久代碼冪等建立；已存在的代碼不重建、不覆寫管理者的修改
-    have = {r["code"] for r in c.execute("SELECT code FROM pm_ms_defs")}
-    srt = (c.execute("SELECT MAX(sort) FROM pm_ms_defs").fetchone()[0] or 0)
+    have = {r["code"]: r["sort"] for r in c.execute("SELECT code, sort FROM pm_ms_defs")}
+    prev = 0
     for code, name, phase, src, req in MS_SEED:
         if code in have:
+            prev = have[code] or prev
             continue
-        srt += 1
+        # 新增的預設項目排在前一個預設項目之後（之後的項目往後移），不打亂管理者已調整的順序
+        c.execute("UPDATE pm_ms_defs SET sort=sort+1 WHERE sort>?", (prev,))
+        for k in have:
+            if (have[k] or 0) > prev:
+                have[k] += 1
+        srt = prev + 1
+        have[code] = srt
+        prev = srt
         c.execute("INSERT INTO pm_ms_defs(code,name,phase,src,req,sort,active,field,created_at,created_by,updated_at,updated_by) VALUES(?,?,?,?,?,?,1,?,?,?,?,?)",
                   (code, name, phase, src, req, srt, MS_FIELD.get(code), now(), "系統", now(), "系統"))
 
@@ -4312,6 +4325,488 @@ def ms_clean_def(c, d, old=None):
     if c.execute("SELECT 1 FROM pm_ms_defs WHERE name=? AND id<>?", (o["name"], old["id"] if old else -1)).fetchone():
         raise ApiError("時程項目「%s」已存在" % o["name"])
     return o
+
+
+# ---------- 招標文件（v0.93）：資料夾匯入、版本管理；招標／決標公告辨識時程
+TD_MAX = 30 * 1024 * 1024
+TD_KINDS = ("招標公告", "決標公告")
+TD_DATE_TAIL = re.compile(r"[\s_\-－—．.]*[\(（]?(\d{7}|\d{8}|\d{3}[./-]\d{1,2}[./-]\d{1,2}|\d{4}[./-]\d{1,2}[./-]\d{1,2})[\)）]?(更正|修正|版)?$")
+
+
+def td_tables(c):
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS pm_tdocs(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, folder TEXT, doc_key TEXT, title TEXT,
+        kind TEXT, ver_seq INTEGER DEFAULT 0, created_at TEXT, created_by TEXT, updated_at TEXT, updated_by TEXT);
+    CREATE INDEX IF NOT EXISTS ix_pm_tdocs ON pm_tdocs(project_id);
+    CREATE TABLE IF NOT EXISTS pm_tdoc_files(id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id INTEGER NOT NULL, project_id INTEGER NOT NULL, ver INTEGER,
+        name TEXT, rel_path TEXT, size INTEGER, sha TEXT, file_date TEXT, path TEXT, uploaded_by TEXT, uploaded_at TEXT);
+    CREATE INDEX IF NOT EXISTS ix_pm_tdoc_files ON pm_tdoc_files(doc_id);
+    CREATE TABLE IF NOT EXISTS pm_tdoc_blobs(file_id INTEGER PRIMARY KEY, data BLOB);
+    """)
+
+
+def td_date_of(s):
+    """檔名或資料夾名稱結尾的日期（1150424、20260424、115.04.24…）→ YYYY-MM-DD；沒有回傳 None"""
+    m = TD_DATE_TAIL.search(s or "")
+    if not m:
+        return None
+    v = re.sub(r"[./-]", "/", m.group(1))
+    try:
+        if "/" in v:
+            y, mo, d = [int(x) for x in v.split("/")]
+        elif len(v) == 7:
+            y, mo, d = int(v[:3]), int(v[3:5]), int(v[5:])
+        else:
+            y, mo, d = int(v[:4]), int(v[4:6]), int(v[6:])
+        if y < 1000:
+            y += 1911
+        return datetime.date(y, mo, d).isoformat()
+    except ValueError:
+        return None
+
+
+def td_norm(s):
+    """版本比對用：去掉結尾日期（含「更正」等字）、統一全半形與大小寫"""
+    s = unicodedata.normalize("NFKC", s or "").strip()
+    t = TD_DATE_TAIL.sub("", s).strip(" _-") if td_date_of(s) else s
+    return (t or s).lower()
+
+
+def td_split(rel):
+    """相對路徑 → (資料夾, 檔名, 版本比對鍵)；同一資料夾（資料夾名稱也去除日期）且檔名去除日期後相同＝同一文件"""
+    parts = [x for x in re.split(r"[\\/]+", rel or "") if x not in ("", ".", "..")]
+    if not parts:
+        raise ApiError("沒有檔名")
+    parts = [re.sub(r'[:*?"<>|\r\n]+', "_", x).strip()[:150] or "_" for x in parts]
+    name = parts[-1]
+    folder = "/".join(parts[:-1])
+    stem, ext = os.path.splitext(name)
+    key = "/".join(td_norm(x) for x in parts[:-1]) + "|" + td_norm(stem) + ext.lower()
+    return folder, name, key
+
+
+def td_file_dir(pid):
+    return os.path.join(os.path.dirname(DB_PATH), "附件", "招標文件", str(pid))
+
+
+def td_file_save(c, fid, pid, name, b):
+    if PG:
+        c.execute("INSERT INTO pm_tdoc_blobs(file_id, data) VALUES(?,?)", (fid, b))
+        return "db:%d" % fid
+    folder = td_file_dir(pid)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "%d_%s" % (fid, name[:150]))
+    with open(path, "wb") as fh:
+        fh.write(b)
+    return path
+
+
+def td_file_read(c, f):
+    if PG:
+        r = c.execute("SELECT data FROM pm_tdoc_blobs WHERE file_id=?", (f["id"],)).fetchone()
+        if not r:
+            raise ApiError("檔案不存在", 404)
+        return bytes(r[0])
+    try:
+        with open(f["path"], "rb") as fh:
+            return fh.read()
+    except (OSError, TypeError):
+        raise ApiError("檔案不存在", 404)
+
+
+def td_file_remove(f, c=None):
+    if PG:
+        if c is not None:
+            c.execute("DELETE FROM pm_tdoc_blobs WHERE file_id=?", (f["id"],))
+        return
+    try:
+        os.remove(f["path"])
+    except (OSError, TypeError):
+        pass
+
+
+def td_list(c, pid):
+    docs = rows(c.execute("SELECT * FROM pm_tdocs WHERE project_id=? ORDER BY folder, title", (pid,)))
+    fs = collections.defaultdict(list)
+    for f in c.execute("""SELECT id, doc_id, ver, name, rel_path, size, file_date, uploaded_by, uploaded_at FROM pm_tdoc_files
+                          WHERE project_id=? ORDER BY ver DESC, id DESC""", (pid,)):
+        fs[f["doc_id"]].append(dict(f))
+    for d in docs:
+        d["files"] = fs.get(d["id"], [])
+    return [d for d in docs if d["files"]]
+
+
+def td_add(c, user, p, rel, b, kind=None):
+    """新增一個檔案：同一文件且內容相同→略過；同一文件不同內容→新版本；否則新文件"""
+    if not b:
+        raise ApiError("沒有收到檔案（或檔案是空的）")
+    if len(b) > TD_MAX:
+        raise ApiError("檔案不可超過 %d MB" % (TD_MAX // 1024 // 1024))
+    folder, name, key = td_split(rel)
+    sha = hashlib.sha256(b).hexdigest()
+    kind = kind or next((k for k in TD_KINDS if k in name), None)        # 檔名含「招標公告」「決標公告」自動標示種類
+    doc = c.execute("SELECT * FROM pm_tdocs WHERE project_id=? AND doc_key=?", (p["id"], key)).fetchone()
+    if not doc and not folder:
+        # 從「匯入招標／決標公告」存入的單一檔案：若其他資料夾已有同名（去日期）文件，成為該文件的新版本
+        tail = key.split("|", 1)[1]
+        doc = next((r for r in c.execute("SELECT * FROM pm_tdocs WHERE project_id=? ORDER BY updated_at DESC, id DESC", (p["id"],)).fetchall()
+                    if (r["doc_key"] or "").split("|", 1)[-1] == tail), None)
+        if doc:
+            folder = doc["folder"] or ""
+    if doc:
+        dup = c.execute("SELECT ver FROM pm_tdoc_files WHERE doc_id=? AND sha=?", (doc["id"], sha)).fetchone()
+        if dup:
+            return {"status": "dup", "doc_id": doc["id"], "ver": dup["ver"], "name": name}
+        did = doc["id"]
+        ver = max(doc["ver_seq"] or 0, c.execute("SELECT MAX(ver) FROM pm_tdoc_files WHERE doc_id=?", (did,)).fetchone()[0] or 0) + 1
+        c.execute("UPDATE pm_tdocs SET title=?, folder=?, ver_seq=?, kind=COALESCE(?, kind), updated_at=?, updated_by=? WHERE id=?",
+                  (name, folder, ver, kind, now(), user["email"], did))
+        st = "version"
+    else:
+        ver = 1
+        did = c.execute("INSERT INTO pm_tdocs(project_id, folder, doc_key, title, kind, ver_seq, created_at, created_by, updated_at, updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (p["id"], folder, key, name, kind, 1, now(), user["email"], now(), user["email"])).lastrowid
+        st = "new"
+    fid = c.execute("""INSERT INTO pm_tdoc_files(doc_id, project_id, ver, name, rel_path, size, sha, file_date, uploaded_by, uploaded_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""", (did, p["id"], ver, name, (folder + "/" if folder else "") + name, len(b), sha,
+                                                         td_date_of(os.path.splitext(name)[0]), user["email"], now())).lastrowid
+    c.execute("UPDATE pm_tdoc_files SET path=? WHERE id=?", (td_file_save(c, fid, p["id"], name, b), fid))
+    return {"status": st, "doc_id": did, "file_id": fid, "ver": ver, "name": name}
+
+
+# ---------- PDF 文字擷取（純標準函式庫；支援一般文字型 PDF，例如政府電子採購網「友善列印」另存的 PDF；不支援掃描影像）
+PDF_TOK = re.compile(rb'\s*(?:(\[)|(\])|(<<)|(>>)|<([0-9A-Fa-f\s]*)>|\(((?:\\.|[^\\)])*)\)|(/[^\s/\[\]<>()]+)|([-+]?\d*\.?\d+)|([A-Za-z\x27\x22\*]+[0-9]?))', re.S)
+
+
+def pdf_fragments(data):
+    objs = {int(m.group(1)): m.group(2) for m in re.finditer(rb'(\d+)\s+\d+\s+obj(.*?)endobj', data, re.S)}
+    if b"/Encrypt" in data[-4000:] or re.search(rb"/Encrypt\s+\d+\s+\d+\s+R", data):
+        raise ApiError("這個 PDF 有加密保護，無法讀取文字")
+
+    def stream(o):
+        m = re.search(rb'stream\r?\n(.*?)\r?\nendstream', o, re.S)
+        if not m:
+            return b""
+        raw = m.group(1)
+        if b"FlateDecode" in o.split(b"stream")[0]:
+            try:
+                return zlib.decompressobj().decompress(raw)
+            except zlib.error:
+                return b""
+        return raw
+    cmaps = {}
+
+    def cmap(fid):
+        if fid in cmaps:
+            return cmaps[fid]
+        o = objs.get(fid, b"")
+        m = re.search(rb'/ToUnicode\s+(\d+)\s+\d+\s+R', o)
+        mp, two = {}, (b"Identity-H" in o or b"Type0" in o)
+        if m:
+            s = stream(objs.get(int(m.group(1)), b""))
+            for blk in re.findall(rb'beginbfchar(.*?)endbfchar', s, re.S):
+                for a, b in re.findall(rb'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', blk):
+                    mp[int(a, 16)] = bytes.fromhex(b.decode()).decode("utf-16-be", "replace")
+            for blk in re.findall(rb'beginbfrange(.*?)endbfrange', s, re.S):
+                for a, b, cc in re.findall(rb'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\]]*\])', blk):
+                    lo, hi = int(a, 16), int(b, 16)
+                    if cc.startswith(b"["):
+                        for i, h in enumerate(re.findall(rb'<([0-9A-Fa-f]+)>', cc)):
+                            mp[lo + i] = bytes.fromhex(h.decode()).decode("utf-16-be", "replace")
+                    else:
+                        base = int(cc[1:-1], 16)
+                        for i in range(min(hi - lo + 1, 65536)):
+                            try:
+                                mp[lo + i] = chr(base + i)
+                            except ValueError:
+                                pass
+        cmaps[fid] = (mp, two)
+        return cmaps[fid]
+
+    def decode(bs, fid):
+        mp, two = cmap(fid)
+        if two:
+            return "".join(mp.get(int.from_bytes(bs[i:i + 2], "big"), "") for i in range(0, len(bs) - 1, 2))
+        return "".join(mp.get(x, chr(x)) for x in bs)
+
+    def unesc(s):
+        out, i = bytearray(), 0
+        while i < len(s):
+            ch = s[i]
+            if ch == 0x5c and i + 1 < len(s):
+                n = s[i + 1]
+                i += 2
+                if 48 <= n <= 55:
+                    o = n - 48
+                    for _ in range(2):
+                        if i < len(s) and 48 <= s[i] <= 55:
+                            o = o * 8 + s[i] - 48
+                            i += 1
+                    out.append(o & 255)
+                else:
+                    out.append({110: 10, 114: 13, 116: 9, 98: 8, 102: 12}.get(n, n))
+            else:
+                out.append(ch)
+                i += 1
+        return bytes(out)
+
+    def mul(a, b):
+        return [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3],
+                a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]]
+    pages = []
+
+    def walk(oid, seen):
+        if oid in seen or len(pages) > 300:
+            return
+        seen.add(oid)
+        o = objs.get(oid, b"")
+        if re.search(rb'/Type\s*/Pages\b', o):
+            m = re.search(rb'/Kids\s*\[(.*?)\]', o, re.S)
+            for k in re.findall(rb'(\d+)\s+\d+\s+R', m.group(1) if m else b""):
+                walk(int(k), seen)
+        elif re.search(rb'/Type\s*/Page\b', o):
+            pages.append(oid)
+    root = re.search(rb'/Root\s+(\d+)\s+\d+\s+R', data)
+    pm = re.search(rb'/Pages\s+(\d+)\s+\d+\s+R', objs.get(int(root.group(1)), b"") if root else b"")
+    if pm:
+        walk(int(pm.group(1)), set())
+    if not pages:
+        pages = sorted(k for k, v in objs.items() if re.search(rb'/Type\s*/Page\b', v))
+    out = []
+    for pno, pid in enumerate(pages, 1):
+        po = objs[pid]
+        fonts = {}
+        fm = re.search(rb'/Font\s*(<<.*?>>|\d+\s+\d+\s+R)', po, re.S)
+        if fm:
+            fd = fm.group(1)
+            if not fd.startswith(b"<<"):
+                r = re.match(rb'(\d+)', fd)
+                fd = objs.get(int(r.group(1)), b"")
+            for n, r in re.findall(rb'/([^\s/]+)\s+(\d+)\s+\d+\s+R', fd):
+                fonts[n.decode("latin1")] = int(r)
+        cs = re.search(rb'/Contents\s*(\[[^\]]*\]|\d+\s+\d+\s+R)', po)
+        content = b""
+        if cs:
+            for r in re.findall(rb'(\d+)\s+\d+\s+R', cs.group(1)):
+                content += stream(objs.get(int(r), b"")) + b"\n"
+        ctm, stack, tm, tlm, font, fs, lead, ops = [1, 0, 0, 1, 0, 0], [], [1, 0, 0, 1, 0, 0], [1, 0, 0, 1, 0, 0], None, 1, 0, []
+        pos, L, seq = 0, len(content), 0
+        while pos < L:
+            m = PDF_TOK.match(content, pos)
+            if not m:
+                pos += 1
+                continue
+            pos = m.end()
+            if m.group(1):
+                ops.append("[")
+                continue
+            if m.group(2):
+                arr = []
+                while ops and ops[-1] != "[":
+                    arr.append(ops.pop())
+                if ops:
+                    ops.pop()
+                ops.append(("ARR", arr[::-1]))
+                continue
+            if m.group(3) or m.group(4):
+                continue
+            if m.group(5) is not None:
+                h = re.sub(rb'\s', b"", m.group(5))
+                ops.append(("S", bytes.fromhex((h + (b"0" if len(h) % 2 else b"")).decode())))
+                continue
+            if m.group(6) is not None:
+                ops.append(("S", unesc(m.group(6))))
+                continue
+            if m.group(7):
+                ops.append(m.group(7).decode("latin1"))
+                continue
+            if m.group(8):
+                ops.append(float(m.group(8)))
+                continue
+            op, a, ops = m.group(9).decode("latin1"), ops, []
+            nums = [x for x in a if isinstance(x, float)]
+            if op == "q":
+                stack.append(ctm[:])
+            elif op == "Q":
+                ctm = stack.pop() if stack else ctm
+            elif op == "cm" and len(nums) >= 6:
+                ctm = mul(nums[-6:], ctm)
+            elif op == "BT":
+                tm, tlm = [1, 0, 0, 1, 0, 0], [1, 0, 0, 1, 0, 0]
+            elif op == "Tf":
+                if a and isinstance(a[0], str):
+                    font = fonts.get(a[0][1:])
+                if nums:
+                    fs = nums[-1]
+            elif op == "TL" and nums:
+                lead = nums[-1]
+            elif op == "Tm" and len(nums) >= 6:
+                tm, tlm = nums[-6:], nums[-6:]
+            elif op in ("Td", "TD") and len(nums) >= 2:
+                tlm = mul([1, 0, 0, 1, nums[-2], nums[-1]], tlm)
+                tm = tlm[:]
+                if op == "TD":
+                    lead = -nums[-1]
+            elif op == "T*":
+                tlm = mul([1, 0, 0, 1, 0, -lead], tlm)
+                tm = tlm[:]
+            elif op in ("Tj", "TJ", "'", '"'):
+                if op in ("'", '"'):
+                    tlm = mul([1, 0, 0, 1, 0, -lead], tlm)
+                    tm = tlm[:]
+                if op == "TJ":
+                    arr = [x for x in a if isinstance(x, tuple) and x[0] == "ARR"]
+                    t = "".join(decode(x[1], font) for x in (arr[-1][1] if arr else []) if isinstance(x, tuple))
+                else:
+                    s = [x for x in a if isinstance(x, tuple) and x[0] == "S"]
+                    t = decode(s[-1][1], font) if s else ""
+                if t:
+                    mm = mul([fs, 0, 0, fs, 0, 0], mul(tm, ctm))
+                    seq += 1
+                    out.append((pno, mm[5], mm[4], seq, t, abs(mm[3]) or abs(mm[0]) or 1))
+            elif op == "BI":
+                e = content.find(b"EI", pos)
+                pos = e + 2 if e > 0 else L
+    return out
+
+
+def pdf_lines(data, tol=3.0):
+    """依頁面與高度把文字片段組成行（左右欄之間加空白），回傳文字行清單（NFKC 正規化，修正康熙部首字）"""
+    fr = pdf_fragments(data)
+    res = []
+    for pno in sorted({f[0] for f in fr}):
+        ps = sorted([f for f in fr if f[0] == pno], key=lambda f: (-f[1], f[3]))      # 由上而下
+        grp = []
+        for f in ps:
+            if grp and abs(f[1] - grp[0][1]) > tol:
+                res.append(grp)
+                grp = []
+            grp.append(f)
+        if grp:
+            res.append(grp)
+    out = []
+    for g in res:
+        g = sorted(g, key=lambda f: (round(f[2]), f[3]))      # 同一行依水平位置排序（左欄標題在前、右欄內容在後）
+        s, end = "", None
+        for f in g:
+            if end is not None and f[2] > end + f[5] * 1.5:
+                s += " "
+            s += f[4]
+            w = sum(f[5] * (0.6 if ord(ch) < 0x2e80 else 1.0) for ch in f[4])
+            end = max(end or 0, f[2] + w) if end is not None and f[2] <= end + f[5] * 1.5 else f[2] + w
+        out.append(unicodedata.normalize("NFKC", s).strip())
+    return [x for x in out if x]
+
+
+ROC_D = r"(\d{2,3})\s*[/.年]\s*(\d{1,2})\s*[/.月]\s*(\d{1,2})\s*日?"
+
+
+def roc_iso(m, i=1):
+    try:
+        y = int(m.group(i))
+        return datetime.date(y + 1911 if y < 1000 else y, int(m.group(i + 1)), int(m.group(i + 2))).isoformat()
+    except (ValueError, TypeError, IndexError):
+        return None
+
+
+def notice_parse(data):
+    """政府電子採購網招標公告／更正公告／決標公告（友善列印 PDF）→ 種類、基本資料、時程"""
+    lines = pdf_lines(data)
+    if not lines:
+        raise ApiError("無法從這個 PDF 讀出文字（可能是掃描影像檔），請改用電子採購網「友善列印」另存的 PDF")
+    txt_all = "\n".join(lines)
+
+    def find(label, pat=ROC_D):
+        for ln in lines:
+            m = re.search(label + r"\s*[:：]?\s*" + pat, ln)
+            if m:
+                return m
+        return None
+
+    def val(label):
+        for ln in lines:
+            m = re.match(r"^\S?" + label + r"\s*[:：]?\s*(.+)$", ln)
+            if m:
+                return m.group(1).strip()
+        return None
+    kind = "決標公告" if re.search(r"決標資料類別\s*決標公告|^決標公告$|決標公告序號", txt_all, re.M) else (
+        "招標公告" if re.search(r"公開招標|限制性招標|選擇性招標|招標公告|更正公告|截止投標", txt_all) else None)
+    info = {"標案案號": val("標案案號"), "標案名稱": val("標案名稱"), "機關名稱": val("機關名稱"),
+            "預算金額": (re.search(r"預算金額\s*([\d,]+)\s*元", txt_all) or [None, None])[1]}
+    dates = {}
+    if kind == "招標公告":
+        is_fix = bool(re.search(r"更正公告|更正序號", txt_all))
+        info["公告類型"] = "更正公告（第 %s 次更正）" % int(val("更正序號")) if is_fix and (val("更正序號") or "").isdigit() else ("更正公告" if is_fix else "招標公告")
+        ann, orig = find("(?<!原)公告日"), find("原公告日")
+        if ann:
+            info["本次公告日"] = roc_iso(ann)
+        dates["tender_announcement_date"] = roc_iso(orig) if orig else (roc_iso(ann) if ann else None)
+        m = find("截止投標")
+        dates["bid_deadline"] = roc_iso(m) if m else None
+        m = find("開標時間")
+        dates["bid_open_date"] = roc_iso(m) if m else None
+        m = re.search(r"疑義期限為\s*" + ROC_D, txt_all)
+        if m:
+            info["疑義期限"] = roc_iso(m)
+        m = re.search(r"釋疑期限為\s*" + ROC_D, txt_all)
+        if m:
+            info["釋疑期限"] = roc_iso(m)
+    elif kind == "決標公告":
+        m = find("決標日期")
+        dates["award_date"] = roc_iso(m) if m else None
+        m = find("決標公告日期")
+        if m:
+            info["決標公告日期"] = roc_iso(m)
+        m = find("開標時間")
+        dates["bid_open_date"] = roc_iso(m) if m else None
+        m = re.search(r"履約起迄日期\s*" + ROC_D + r"\s*[－\-~～至]\s*" + ROC_D + r"\s*(\(預估\))?", txt_all)
+        if m:
+            dates["contract_start_date"], dates["contract_end_date"] = roc_iso(m, 1), roc_iso(m, 4)
+            info["履約起迄日期"] = "%s ～ %s%s" % (roc_iso(m, 1), roc_iso(m, 4), "（預估）" if m.group(7) else "")
+        wins = []
+        for i, ln in enumerate(lines):
+            if re.match(r"^得標廠商\s+\S", ln):
+                wins.append(re.sub(r"^得標廠商\s+", "", ln))
+        if not wins:
+            seen = []
+            for i, ln in enumerate(lines):
+                m2 = re.match(r"^廠商名稱\s+(.+)$", ln)
+                if m2:
+                    seen.append(m2.group(1))
+            info["投標廠商"] = "、".join(seen[:6]) or None
+        else:
+            info["得標廠商"] = "、".join(dict.fromkeys(wins))
+        info["執行現況"] = val("執行現況")
+    return {"kind": kind, "info": {k: v for k, v in info.items() if v}, "dates": {k: v for k, v in dates.items() if v}}
+
+
+def notice_preview(c, p, parsed, want):
+    """公告辨識結果 → 對應重要時程項目、目前值、預設是否勾選（空白才勾；分包商的履約起迄預設不勾）"""
+    defs = ms_defs(c)
+    by = {d["code"]: d for d in defs}
+    cur = ms_values(c, p, defs)
+    warn = []
+    if parsed["kind"] and parsed["kind"] != want:
+        warn.append("這份檔案看起來是「%s」，不是「%s」，請確認是否選錯檔案" % (parsed["kind"], want))
+    if not parsed["kind"]:
+        warn.append("無法判斷這份檔案是招標公告或決標公告，請確認是政府電子採購網的公告")
+    items = []
+    for d in defs:
+        v = parsed["dates"].get(d["code"])
+        if not v:
+            continue
+        ok, old = ms_applicable(d, p), cur.get(d["id"]) or None
+        st = "same" if old == v else ("conflict" if old else "empty")
+        sub = d["code"] in ("contract_start_date", "contract_end_date") and p["crole"] == "分包商"
+        items.append({"def_id": d["id"], "code": d["code"], "name": d["name"], "value": v, "current": old, "status": st,
+                      "editable": ok, "checked": ok and st == "empty" and not sub,
+                      "note": ("得標廠商的履約期間；我方為分包商時，自己的契約期間可能不同" if sub else "") or
+                              ("" if ok else "此項目已停用或不適用此專案的案件來源")})
+    if not items:
+        warn.append("沒有辨識到可帶入的時程")
+    if any(not x["editable"] for x in items) and p["src"] != PM_TENDER:
+        warn.append("專案的案件來源不是「標案」，招標相關時程無法帶入；請先把案件來源改為標案")
+    return {"kind": parsed["kind"], "info": parsed["info"], "items": items, "warnings": warn}
 
 
 def ct_tables(c):
@@ -4895,6 +5390,33 @@ class Handler(BaseHTTPRequestHandler):
             need("pm_projects")
             return self.send_json({"case_id": pm_next_case_id(c, txt(self.query.get("no")), txt(self.query.get("type")))})
 
+        # ---------- 招標文件檔案（v0.93）：下載、刪除（永久）
+        if res == "tdoc-files" and pid:
+            f = c.execute("SELECT * FROM pm_tdoc_files WHERE id=?", (pid,)).fetchone()
+            if not f:
+                raise ApiError("找不到這個檔案", 404)
+            p = get_project(f["project_id"], "edit" if method == "DELETE" else "view")
+            if method == "GET":
+                b = td_file_read(c, f)
+                self.send_response(200)
+                self.send_header("Content-Type", mimetypes.guess_type(f["name"])[0] or "application/octet-stream")
+                self.send_header("Content-Disposition", "%s; filename*=UTF-8''%s" % ("inline" if self.query.get("inline") else "attachment", quote(f["name"])))
+                self.send_header("Content-Length", str(len(b)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(b)
+                return
+            if method == "DELETE":
+                c.execute("DELETE FROM pm_tdoc_files WHERE id=?", (pid,))
+                td_file_remove(dict(f), c)
+                left = c.execute("SELECT COUNT(*) FROM pm_tdoc_files WHERE doc_id=?", (f["doc_id"],)).fetchone()[0]
+                if not left:
+                    c.execute("DELETE FROM pm_tdocs WHERE id=?", (f["doc_id"],))
+                audit(c, user, "刪除招標文件", pm_label(p), "%s（V%d）永久刪除" % (f["rel_path"], f["ver"]), rec=("pm_projects", p["id"]),
+                      changes=[{"label": "招標文件", "old": "%s（V%d）" % (f["rel_path"], f["ver"]), "new": ""}])
+                return self.send_json({"ok": True})
+            raise ApiError("not found", 404)
+
         # ---------- 合約（v0.89）：清單、明細、進度紀錄、版本檔案、匯入
         if res in ("contracts", "ct-logs", "ct-files"):
             need("pm_contracts")
@@ -5157,16 +5679,48 @@ class Handler(BaseHTTPRequestHandler):
                         "parties": rows(c.execute("SELECT * FROM pm_parties WHERE project_id=?", (pid,))),
                         "gnodes": rows(c.execute("SELECT * FROM pm_gnodes WHERE project_id=?", (pid,))),
                         "gedges": rows(c.execute("SELECT * FROM pm_gedges WHERE project_id=?", (pid,))),
-                        "ms_vals": rows(c.execute("SELECT * FROM pm_ms_vals WHERE project_id=?", (pid,)))}
+                        "ms_vals": rows(c.execute("SELECT * FROM pm_ms_vals WHERE project_id=?", (pid,))),
+                        "tdocs": rows(c.execute("SELECT * FROM pm_tdocs WHERE project_id=?", (pid,))),
+                        "tdoc_files": rows(c.execute("SELECT * FROM pm_tdoc_files WHERE project_id=?", (pid,)))}
                 trash_put(c, user, "pm_projects", pid, pm_label(p), "階段 %d；查核點 %d；成員 %d；附件 %d" % (
                     len(data["phases"]), len(data["checks"]), len(data["members"]), len(data["files"])), data,
                     p["domain"], p["sub_domain"], p["open_date"])
-                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members", "pm_parties", "pm_gnodes", "pm_gedges", "pm_ms_vals"):
+                for t in ("pm_files", "pm_checks", "pm_phases", "pm_members", "pm_parties", "pm_gnodes", "pm_gedges", "pm_ms_vals", "pm_tdocs", "pm_tdoc_files"):
                     c.execute("DELETE FROM %s WHERE project_id=?" % t, (pid,))
                 c.execute("DELETE FROM pm_projects WHERE id=?", (pid,))
                 audit(c, user, "刪除專案", pm_label(p), "移到回收桶", rec=("pm_projects", pid))
                 return self.send_json({"ok": True})
             # 轉成案（v0.63）：立案 → 成案；記成案日期、金額、合約竣工日、保固起訖；可建立新訂單、對應既有訂單或不建立
+            # 招標文件（v0.93）：清單、上傳（資料夾匯入逐檔上傳，X-Path＝相對路徑）
+            if pid and sub == "tdocs" and method in ("GET", "POST"):
+                p = get_project(pid, "edit" if method == "POST" else "view")
+                if method == "GET":
+                    return self.send_json({"docs": td_list(c, pid), "can_edit": pm_can_edit(c, user, scope, p)})
+                kind = unquote(self.headers.get("X-Kind") or "") or None
+                if kind and kind not in TD_KINDS:
+                    raise ApiError("文件種類不正確")
+                rel = unquote(self.headers.get("X-Path") or self.headers.get("X-Filename") or "")
+                r = td_add(c, user, p, rel, self.body(), kind)
+                if r["status"] != "dup":
+                    audit(c, user, "上傳招標文件", pm_label(p), "%s %s（V%d）" % ("新增" if r["status"] == "new" else "新版本", rel, r["ver"]),
+                          rec=("pm_projects", pid), changes=[{"label": "招標文件", "old": "", "new": "%s（V%d）" % (rel, r["ver"])}])
+                return self.send_json(r)
+            # 招標／決標公告辨識（v0.93）：只回傳預覽，不寫入；確認後由前端呼叫重要時程與招標文件上傳
+            if pid and sub == "notice" and method == "POST":
+                p = get_project(pid, "edit")
+                want = {"tender": "招標公告", "award": "決標公告"}.get(txt(self.query.get("kind")) or "")
+                if not want:
+                    raise ApiError("請指定公告種類")
+                b = self.body()
+                if not b.startswith(b"%PDF"):
+                    raise ApiError("請選擇 PDF 檔（政府電子採購網公告「友善列印」另存的 PDF）")
+                try:
+                    parsed = notice_parse(b)
+                except ApiError:
+                    raise
+                except Exception:
+                    raise ApiError("無法解析這個 PDF，請確認檔案是否完整")
+                return self.send_json(notice_preview(c, p, parsed, want))
             # 重要時程（v0.92）：GET 查詢、PUT 更新（需專案編輯權限）
             if pid and sub == "milestones" and method in ("GET", "PUT"):
                 p = get_project(pid, "edit" if method == "PUT" else "view")
@@ -5729,7 +6283,7 @@ class Handler(BaseHTTPRequestHandler):
             if c.execute("SELECT 1 FROM pm_projects WHERE case_id=?", (row["case_id"],)).fetchone():
                 raise ApiError("已有案件ID「%s」的專案，無法還原（請先改掉其中一個的案件ID）" % row["case_id"])
             row_insert(c, "pm_projects", row)
-            for t2 in ("phases", "checks", "members", "files", "parties", "gnodes", "gedges", "ms_vals"):
+            for t2 in ("phases", "checks", "members", "files", "parties", "gnodes", "gedges", "ms_vals", "tdocs", "tdoc_files"):
                 for x in data.get(t2) or []:
                     row_insert(c, "pm_" + t2, x)
             if c.execute("SELECT 1 FROM pm_gnodes WHERE project_id=? AND scope IS NULL", (row["id"],)).fetchone():

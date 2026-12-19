@@ -4425,11 +4425,11 @@ async function pmDetail(id){
   <div class="pmsteps">${ph.length ? ph.map((x,i)=>`<div class="st ${i<curI?'done':i===curI?'cur':''}" ${(ed&&i!==curI)?`onclick="pmAdvance(${x.id})" title="設為目前階段"`:''}><div class="hd"><b>${i<curI?'✓ ':''}${esc(x.name)}</b><em title="已完成／查核點數">${ck.filter(k=>k.phase_id===x.id && pmDone(k.status)).length}/${ck.filter(k=>k.phase_id===x.id).length}</em></div>
       <span>${x.act_start ? '實際 '+dt(x.act_start, x.act_end) : x.plan_start ? '預計 '+dt(x.plan_start, x.plan_end) : ''}</span></div>`).join('')
     : `<div class="muted" style="padding:10px">尚未套用生命週期。${ed?'請按上方「套用生命週期」選擇範本或其他專案。':''}</div>`}</div>
-  <div class="tabs" id="pm-tabs">${[['checks','階段與查核點'],['members','成員'],['graph','關係圖'],['contracts','合約'],['info','基本資料'],['hist','更新歷程']].filter(([t])=>t!=='contracts' || can('pm_contracts')).map(([t,n])=>`<button class="${t===tab?'on':''}" onclick="pmTabGo('${t}',${id})">${n}${t==='members'?` <span class="muted">${d.members.length}</span>`:''}</button>`).join('')}</div>
+  <div class="tabs" id="pm-tabs">${[['checks','階段與查核點'],['members','成員'],['graph','關係圖'],['tdocs','招標文件'],['contracts','合約'],['info','基本資料'],['hist','更新歷程']].filter(([t])=>t!=='contracts' || can('pm_contracts')).map(([t,n])=>`<button class="${t===tab?'on':''}" onclick="pmTabGo('${t}',${id})">${n}${t==='members'?` <span class="muted">${d.members.length}</span>`:''}</button>`).join('')}</div>
   <div id="pm-tab"></div>`;
   { const cur = document.querySelector('.pmsteps .st.cur'), sb = cur && cur.parentElement;
     if(sb && sb.scrollWidth > sb.clientWidth) sb.scrollLeft = Math.max(0, cur.offsetLeft - sb.offsetLeft - 8); }
-  ({checks:pmTabChecks, members:pmTabMembers, graph:pmTabGraph, contracts:pmTabContracts, info:pmTabInfo, hist:()=>{ $('pm-tab').innerHTML = histBlock('pm_projects', id).replace('<details ', '<details open ');
+  ({checks:pmTabChecks, members:pmTabMembers, graph:pmTabGraph, tdocs:pmTabTdocs, contracts:pmTabContracts, info:pmTabInfo, hist:()=>{ $('pm-tab').innerHTML = histBlock('pm_projects', id).replace('<details ', '<details open ');
      loadHist($('pm-tab').querySelector('details')); }})[tab]();
   if(S.pmOpenK){ const k = S.pmOpenK; S.pmOpenK = null; pmEditCheck(k); }
 }
@@ -4514,6 +4514,99 @@ function pmTabInfo(){
     row('對應訂單', p.order ? `${esc(p.order.project_no)}｜${esc(p.order.customer||'')}｜${esc(p.order.project_name||'')}｜${fmt(p.order.amount)} 元（未稅）` : '') +
     row('對應案源', p.opp ? `${esc(p.opp.customer||'')}｜${esc(p.opp.content||'')}｜預估 ${fmt(p.opp.est_amount)} 元` : '') +
     row('備註', esc(p.note)) + row('建立', `${esc(p.created_at||'')} ${esc(p.created_by||'')}`) + `</table></div>` + pmMsView(p) + pmPartiesView(p);
+}
+// ---------- 招標文件（v0.93）：資料夾匯入、版本管理；招標／決標公告辨識時程
+const TD_MAX = 30*1024*1024;
+const tdSize = n => n==null ? '' : n < 1024*1024 ? Math.max(1, Math.round(n/1024)) + ' KB' : (n/1024/1024).toFixed(1) + ' MB';
+async function pmTabTdocs(){
+  const p = S.pmD.project;
+  let r; try{ r = await api(`/api/pm/projects/${p.id}/tdocs`); }catch(e){ $('pm-tab').innerHTML = `<div class="card muted">${esc(e.message)}</div>`; return; }
+  if(S.pmTab !== 'tdocs') return;
+  S.tdocs = r.docs; const ed = r.can_edit, open = S.tdOpen || (S.tdOpen = new Set());
+  const groups = {}; r.docs.forEach(d=>(groups[d.folder||''] = groups[d.folder||''] || []).push(d));
+  const nf = r.docs.reduce((a,d)=>a+d.files.length, 0);
+  const verRow = (d, f, i) => `<tr class="td-ver"><td style="padding-left:44px" class="muted">V${f.ver}${i===0?' <span class="tag ok">最新</span>':''}</td>
+      <td><a href="/api/pm/tdoc-files/${f.id}" download title="下載這個版本">📎 ${esc(f.name)}</a></td><td>${esc(f.file_date||'')}</td><td class="n">${tdSize(f.size)}</td>
+      <td class="muted">${esc(ctWho ? ctWho(f.uploaded_by) : f.uploaded_by)}・${esc((f.uploaded_at||'').slice(0,16))}</td>
+      <td style="text-align:right">${ed ? `<button class="sm danger" onclick="tdDel(${f.id})">刪除</button>` : ''}</td></tr>`;
+  const docRow = d => { const f = d.files[0], many = d.files.length > 1, op = open.has(d.id);
+    return `<tr><td style="padding-left:24px"><b>V${f.ver}</b>${many ? ` <a href="javascript:void 0" onclick="tdToggle(${d.id})" title="${op?'收合':'展開'}各版本">${op?'▾':'▸'} 共 ${d.files.length} 版</a>` : ''}</td>
+      <td><a href="/api/pm/tdoc-files/${f.id}" download title="下載最新版本">📎 ${esc(d.title)}</a> ${d.kind ? `<span class="tag ok">${esc(d.kind)}</span>` : ''}</td>
+      <td>${esc(f.file_date||'')}</td><td class="n">${tdSize(f.size)}</td><td class="muted">${esc(ctWho ? ctWho(f.uploaded_by) : f.uploaded_by)}・${esc((f.uploaded_at||'').slice(0,16))}</td>
+      <td style="text-align:right">${ed && !many ? `<button class="sm danger" onclick="tdDel(${f.id})">刪除</button>` : ''}</td></tr>` + (op ? d.files.map((x,i)=>verRow(d, x, i)).join('') : ''); };
+  $('pm-tab').innerHTML = `<div class="bar" style="flex-wrap:wrap;gap:6px">
+      ${ed ? `<button class="pri" onclick="$('td-dir').click()" title="選擇資料夾，一次匯入資料夾及子資料夾內所有檔案">📁 匯入資料夾</button>
+      <button onclick="$('td-files').click()">＋ 匯入檔案</button>
+      <button onclick="tdNoticePick('tender')" title="辨識招標公告（含更正公告）上的時程，帶入重要時程">匯入招標公告</button>
+      <button onclick="tdNoticePick('award')" title="辨識決標公告上的時程，帶入重要時程">匯入決標公告</button>
+      <input type="file" id="td-dir" webkitdirectory directory multiple hidden onchange="tdUpload(this.files); this.value=''">
+      <input type="file" id="td-files" multiple hidden onchange="tdUpload(this.files); this.value=''">
+      <input type="file" id="td-notice" accept=".pdf,application/pdf" hidden onchange="tdNotice(this.files[0]); this.value=''">` : ''}
+      <span class="sp"></span><span class="muted">${r.docs.length} 份文件、${nf} 個檔案</span></div>
+    <div class="note" style="margin:6px 0 10px">同一資料夾中檔名去掉日期後相同的檔案視為同一份文件的不同版本（例：招標公告_1150424 → V1、招標公告_1150518 → V2）；內容完全相同的檔案不會重複建立。每個檔案上限 30 MB。</div>
+    ${r.docs.length ? `<div class="tw"><table><thead><tr><th style="width:150px">版本</th><th>文件</th><th style="width:110px">檔名日期</th><th class="n" style="width:90px">大小</th><th style="width:240px">上傳</th><th style="width:70px"></th></tr></thead><tbody>` +
+      Object.keys(groups).sort((a,b)=>a.localeCompare(b,'zh-Hant',{numeric:true})).map(fd=>`<tr><td colspan="6" style="background:#f4f6fa;font-weight:600">📁 ${esc(fd || '（未分資料夾）')} <span class="muted" style="font-weight:400">${groups[fd].length} 份</span></td></tr>` +
+        groups[fd].sort((a,b)=>a.title.localeCompare(b.title,'zh-Hant',{numeric:true})).map(docRow).join('')).join('') + `</tbody></table></div>`
+      : `<div class="card muted" style="text-align:center;padding:30px">尚未匯入招標文件${ed ? '；可按「📁 匯入資料夾」一次匯入整個資料夾' : ''}</div>`}`;
+}
+function tdToggle(id){ const s = S.tdOpen || (S.tdOpen = new Set()); s.has(id) ? s.delete(id) : s.add(id); pmTabTdocs(); }
+async function tdDel(fid){
+  const d = (S.tdocs||[]).find(x=>x.files.some(f=>f.id===fid)), f = d && d.files.find(x=>x.id===fid);
+  if(!f || !confirm(`永久刪除「${f.name}」（V${f.ver}）？\n刪除後無法復原，版本號不會再使用。`)) return;
+  try{ await send(`/api/pm/tdoc-files/${fid}`, 'DELETE'); toast('已刪除'); pmTabTdocs(); }catch(e){ toast(e.message,1); }
+}
+async function tdPost(pid, file, path, kind){
+  const h = {'X-Path': encodeURIComponent(path)}; if(kind) h['X-Kind'] = encodeURIComponent(kind);
+  return apiRaw(`/api/pm/projects/${pid}/tdocs`, {method:'POST', body:file, headers:h});
+}
+async function tdUpload(fl){
+  const p = S.pmD.project, skip = n => /^(\.|~\$)|^(thumbs\.db|desktop\.ini)$/i.test(n);
+  const L = [...(fl||[])].map(f=>({f, path:f.webkitRelativePath || f.name})).filter(x=>!skip(x.f.name))
+    .sort((a,b)=>a.path.localeCompare(b.path,'zh-Hant',{numeric:true}));
+  if(!L.length) return toast('沒有可匯入的檔案',1);
+  const res = {new:0, version:0, dup:0, err:[]};
+  openModal('匯入招標文件', `<div id="td-prog" class="f full">準備上傳 ${L.length} 個檔案…</div><div class="f full"><div class="pmbar" style="width:100%"><i id="td-bar" style="width:0%"></i></div></div><div id="td-err" class="f full"></div>`,
+    `<span class="sp"></span><button id="td-close" disabled onclick="closeModal(); pmTabTdocs()">關閉</button>`);
+  for(let i=0;i<L.length;i++){
+    const {f, path} = L[i];
+    $('td-prog').textContent = `上傳中 ${i+1}／${L.length}：${path}`; $('td-bar').style.width = Math.round(100*i/L.length)+'%';
+    if(f.size > TD_MAX){ res.err.push(`${path}：超過 30 MB`); continue; }
+    if(!f.size){ res.err.push(`${path}：空白檔案`); continue; }
+    try{ const r = await tdPost(p.id, f, path); res[r.status] = (res[r.status]||0) + 1; }catch(e){ res.err.push(`${path}：${e.message}`); if(/登入逾時/.test(e.message)) break; }
+  }
+  $('td-bar').style.width = '100%';
+  $('td-prog').innerHTML = `完成：新增文件 <b>${res.new}</b>、新版本 <b>${res.version}</b>、內容相同略過 <b>${res.dup}</b>${res.err.length ? `、失敗 <b style="color:#c0392b">${res.err.length}</b>` : ''}`;
+  if(res.err.length) $('td-err').innerHTML = `<div class="note" style="max-height:180px;overflow:auto">${res.err.map(esc).join('<br>')}</div>`;
+  $('td-close').disabled = false;
+}
+function tdNoticePick(kind){ S.tdKind = kind; $('td-notice').click(); }
+async function tdNotice(file){
+  if(!file) return;
+  const p = S.pmD.project, kind = S.tdKind, kn = kind==='tender' ? '招標公告' : '決標公告';
+  let r; try{ r = await apiRaw(`/api/pm/projects/${p.id}/notice?kind=${kind}`, {method:'POST', body:file}); }catch(e){ return toast(e.message,1); }
+  S.tdN = {file, kind:kn, r};
+  const st = x => x.status==='same' ? '<span class="tag gray">相同</span>' : x.status==='conflict' ? `<span class="tag warn" title="目前已有不同日期">目前：${esc(x.current)}</span>` : '<span class="muted">尚未填寫</span>';
+  openModal(`匯入${kn}：${file.name}`,
+    (r.warnings.length ? `<div class="f full note" style="color:#b9770e">${r.warnings.map(esc).join('<br>')}</div>` : '') +
+    `<div class="f full"><table class="kv">${Object.entries(r.info).map(([k,v])=>`<tr><th style="width:120px;text-align:left">${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table></div>` +
+    `<div class="f full"><label>辨識到的時程（勾選的項目會寫入「基本資料 → 重要時程」）</label><table><thead><tr><th style="width:40px"></th><th>重要時程項目</th><th>公告上的日期</th><th>目前</th></tr></thead><tbody>` +
+      (r.items.length ? r.items.map((x,i)=>`<tr><td><input type="checkbox" data-ti="${i}" ${x.checked?'checked':''} ${!x.editable||x.status==='same'?'disabled':''}></td>
+        <td>${esc(x.name)}${x.note?`<div class="note" style="margin:2px 0 0">${esc(x.note)}</div>`:''}</td><td><b>${esc(x.value)}</b></td><td>${st(x)}</td></tr>`).join('')
+        : '<tr><td colspan="4" class="empty">沒有辨識到可帶入的時程</td></tr>') + `</tbody></table></div>` +
+    `<div class="f full"><label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="td-keep" checked style="width:16px;height:16px"> 同時把這份公告存到「招標文件」（同名公告自動成為新版本）</label></div>`,
+    `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="tdNoticeApply()">確定</button>`);
+}
+async function tdNoticeApply(){
+  const {file, kind, r} = S.tdN, p = S.pmD.project, values = {};
+  document.querySelectorAll('#m-body input[data-ti]').forEach(cb=>{ if(cb.checked && !cb.disabled){ const x = r.items[+cb.dataset.ti]; values[x.def_id] = x.value; } });
+  const keep = $('td-keep').checked; let n = 0, saved = null;
+  try{
+    if(Object.keys(values).length){ const j = await send(`/api/pm/projects/${p.id}/milestones`, 'PUT', {values, reason:`依${kind}「${file.name}」帶入`}); n = j.changed; }
+    if(keep) saved = await tdPost(p.id, file, file.name, kind);
+  }catch(e){ return toast(e.message,1); }
+  closeModal();
+  toast([n ? `已帶入 ${n} 項重要時程` : '未帶入時程', saved ? (saved.status==='dup' ? '公告與既有版本相同，未重複保存' : `公告已存為 V${saved.ver}`) : ''].filter(Boolean).join('；'));
+  await pmDetail(p.id);
 }
 // ---------- 重要時程（v0.92）：依生命週期分組；停用或不適用但曾有值者唯讀顯示
 const MS_REQ_T = {optional:'選填', stage:'階段必填', cond:'條件式'};
