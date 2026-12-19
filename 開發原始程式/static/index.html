@@ -4505,7 +4505,8 @@ async function pmAdvance(to){
 }
 function pmTabInfo(){
   const p = S.pmD.project, row = (l,v) => `<tr><th style="width:140px;text-align:left">${l}</th><td>${v||'<span class="muted">—</span>'}</td></tr>`;
-  $('pm-tab').innerHTML = `<div class="card"><table class="kv">` + row('案件ID', esc(p.case_id)) + row('專案代號', esc(p.project_no)) + row('專案名稱', esc(p.name)) +
+  $('pm-tab').innerHTML = `<div class="card" id="pm-basic"><h3 class="h3x" style="display:flex;align-items:center;gap:10px">專案資料<span class="sp" style="flex:1"></span>
+      ${p.can_edit ? `<button onclick="pmEditProject(${p.id})" title="修改專案名稱、客戶、性質、狀態、應用領域、日期、金額等">✎ 編輯基本資料</button>` : ''}</h3><table class="kv">` + row('案件ID', esc(p.case_id)) + row('專案代號', esc(p.project_no)) + row('專案名稱', esc(p.name)) +
     row(p.src===PM_TENDER ? '招標機關／終端業主' : '客戶', esc(p.customer)) + row('專案性質', esc(p.ptype)) + row('案件類型', esc(p.case_type)) + row('系統類型', esc(p.sys_type)) + row('系統網址', pmUrlLink(p.sys_url)) + row('案件來源', esc(p.src||'未分類')) +
     (p.src===PM_TENDER ? row('我方承攬角色', esc(p.crole||'未設定')) : '') + row('專案狀態', pmStatusTag(p.status)) + row('應用領域', esc([p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP))) +
     row('立案日期', esc(p.open_date)) + row('預計結案', esc(p.due_date)) + row('生命週期', esc(p.tpl_name)) +
@@ -5752,7 +5753,7 @@ async function pmSaveProject(id){
       S.pmNew = null;
     }
     closeModal(); toast(!nw ? (id ? '專案已儲存' : `已建立專案 ${r.case_id}`) : errs.length ? `專案 ${r.case_id} 已建立，但有部分資料未帶入：${errs.join('；')}` : `已由${nw.kind}建立專案 ${r.case_id}`, errs.length ? 1 : 0); await pmLoad();
-    S.pmCur = id || r.id; S.pmTab = 'checks'; if(page()==='pm_projects') pmDetail(S.pmCur); else location.hash = 'pm_projects';
+    S.pmCur = id || r.id; if(!id) S.pmTab = 'checks';  // 編輯既有專案時停留在原分頁（v0.96） if(page()==='pm_projects') pmDetail(S.pmCur); else location.hash = 'pm_projects';
   }catch(e){ toast(e.message,1); }
 }
 function pmApplyDlg(){
