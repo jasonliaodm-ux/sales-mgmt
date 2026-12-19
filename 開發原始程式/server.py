@@ -40,7 +40,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.97"
+APP_VERSION = "v0.98"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -118,7 +118,7 @@ ADMIN_RES = {"users": "adm_users", "roles": "adm_roles", "staff": "adm_staff", "
 ROLE_ADMIN, ROLE_EDITOR, ROLE_VIEWER = "系統管理者", "編輯者", "檢視者"
 TRASH_DAYS = 90                         # 回收桶保留天數，到期自動永久刪除
 
-PAGE_NAMES = {"dashboard": "簽約達成率看板", "revenue": "營收達成率看板", "orders": "已簽約訂單", "payments": "收款明細",
+PAGE_NAMES = {"dashboard": "簽約達成率", "revenue": "營收達成率", "orders": "已簽約訂單", "payments": "收款明細",
               "opps": "機會案源", "settings": "目標與設定", "logs": "使用紀錄", "convert": "資料轉換", "admin": "管理後台",
               "pm_dash": "專案總覽", "pm_projects": "專案", "pm_gantt": "專案期程／甘特圖", "pm_load": "人員投入", "pm_templates": "生命週期範本",
               "pm_contracts": "合約", "trash": "回收桶", "adm_users": "帳號管理", "adm_roles": "角色管理", "adm_staff": "人員管理",

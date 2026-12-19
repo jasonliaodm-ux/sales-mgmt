@@ -645,7 +645,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 <main>
 <section class="page" id="p-dashboard">
   <div class="bar">
-    <h2>簽約達成率看板</h2>
+    <h2>簽約達成率</h2>
     <select id="d-year"></select>
     <div class="seg" id="d-unit"><button data-u="month">月</button><button data-u="quarter">季</button><button data-u="year">年</button></div>
     <select id="d-period"></select>
@@ -697,7 +697,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 
 <section class="page" id="p-revenue">
   <div class="bar">
-    <h2>營收達成率看板</h2>
+    <h2>營收達成率</h2>
     <select id="r-year"></select>
     <div class="seg" id="r-unit"><button data-u="month">月</button><button data-u="quarter">季</button><button data-u="year">年</button></div>
     <select id="r-period"></select>
@@ -1801,7 +1801,7 @@ setInterval(()=>{ if(S.me && document.visibilityState==='visible') send('/api/tr
 document.addEventListener('visibilitychange', ()=>{ if(S.me && document.visibilityState==='visible') send('/api/track','POST',{}).catch(()=>{}); });
 
 // ======================================================= 啟動
-const PAGE_DEF = [['dashboard','簽約達成率看板'], ['revenue','營收達成率看板'], ['orders','已簽約訂單'], ['payments','收款明細'], ['opps','機會案源'], ['convert','資料轉換'], ['settings','目標與設定'],
+const PAGE_DEF = [['dashboard','簽約達成率'], ['revenue','營收達成率'], ['orders','已簽約訂單'], ['payments','收款明細'], ['opps','機會案源'], ['convert','資料轉換'], ['settings','目標與設定'],
   ['pm_dash','專案總覽'], ['pm_projects','專案'], ['pm_contracts','合約'], ['pm_gantt','專案期程'], ['pm_plan','甘特圖'], ['pm_load','人員投入'], ['pm_templates','生命週期範本'],
   ['logs','使用紀錄'], ['trash','回收桶'], ['admin','管理後台']];
 const pageOK = p => p==='admin' ? admOK() : p==='pm_plan' ? can('pm_gantt') : can(p);
@@ -2146,7 +2146,7 @@ document.querySelectorAll('#d-lv button').forEach(b=>b.onclick=()=>{ S.dlv=+b.da
 document.querySelectorAll('#r-lv button').forEach(b=>b.onclick=()=>{ S.rlv=+b.dataset.v; lvSave('rev', S.rlv); renderRev(); });
 document.querySelectorAll('#dt-lv button').forEach(b=>b.onclick=()=>{ S.tlv=+b.dataset.v; lvSave('targets', S.tlv); renderDomainTargets(); });
 
-// ---------- 簽約達成率看板
+// ---------- 簽約達成率
 function scopeNote(id){
   const v = DS().view, on = S.D && S.D.scoped;
   $(id).classList.toggle('hidden', !on);
@@ -2277,7 +2277,7 @@ function drillRev(kind){
             {k:'last_pay', t:'最後收款日'}, {k:'days', t:'立案至期末天數', type:'int'}];
     sort = 'rem';
   }
-  openDrill({page:'revenue', pageName:'營收達成率看板', title, note, cols, list, sort,
+  openDrill({page:'revenue', pageName:'營收達成率', title, note, cols, list, sort,
              sums: kind==='pay' ? [['amount','收款合計']] : [['rem','應收未收合計']]});
 }
 // 共用的明細清單視窗：可排序、篩選、匯出；每次開啟都重設排序與篩選
@@ -2310,7 +2310,7 @@ function drillSign(kind, lvPct){
   if(kind==='signed'){
     const paid = {}; D.payments.forEach(p=>{ paid[p.order_id]=(paid[p.order_id]||0)+(p.amount||0); });
     const list = D.orders.filter(o=>inM(o.open_date)).map(o=>({...o, paid:paid[o.id]||0, rem:(o.amount||0)-(paid[o.id]||0)}));
-    return openDrill({page:'dashboard', pageName:'簽約達成率看板', title:`已簽約訂單明細（${per}）`, sort:'amount',
+    return openDrill({page:'dashboard', pageName:'簽約達成率', title:`已簽約訂單明細（${per}）`, sort:'amount',
       note:'立案日期在所選期間內的已簽約訂單', list, sums:[['amount','簽約金額合計']],
       cols:[{k:'_i', t:'序號', ns:1, type:'int'}, {k:'open_date', t:'立案日期'}, {k:'project_no', t:'專案編號'}, {k:'customer', t:'客戶'},
             {k:'project_name', t:'專案名稱', w:1}, {k:'domain', t:'應用領域'}, {k:'sub_domain', t:'第2階'}, ...statDomCol(year), {k:'order_type', t:'訂單類型'},
@@ -2324,7 +2324,7 @@ function drillSign(kind, lvPct){
     const ok = o => !oppConv(o) && oppDone(o) && scopeOK(o);
     const inP = D.opps.filter(o=>ok(o) && inM(o.expected_month)), nd = D.opps.filter(o=>ok(o) && !o.expected_month);
     const list = [...inP, ...nd].map(o=>({...o, lvn:lvLabel(oppLevel(o)), per:o.expected_month ? '所選期間' : '未填預計簽約時間'}));
-    return openDrill({page:'dashboard', pageName:'簽約達成率看板', title:`已成案標註案源明細（${per}）`, sort:'est_amount',
+    return openDrill({page:'dashboard', pageName:'簽約達成率', title:`已成案標註案源明細（${per}）`, sort:'est_amount',
       note:`成案機率為「已成案標註」等級（例：100%）、尚未轉訂單且非未成案的案源${sc}；只做標註，不計入任何達成率。卡片金額＝「所選期間」的合計`+
            (nd.length ? `；另列 ${nd.length} 件未填預計簽約時間的案源（不計入卡片）` : '') + '。實際成案請另建已簽約訂單：點案源開啟後按「✎ 進入編輯模式」再儲存，系統會詢問是否新增已簽約訂單並帶入資料',
       list, sums:[['est_amount','預估金額合計（含未填時間）']], click: can('opps') ? 'drillOpenOpp' : undefined,
@@ -2340,7 +2340,7 @@ function drillSign(kind, lvPct){
   const kn = kind==='fc' ? '；只列符合成案機率條件（計入預計簽約）的案源，「預計成案金額」合計即卡片的預計簽約金額'
            : kind==='neg' ? '；只列成案機率低於預計簽約條件（成案等級統計方式為「不納入」）的案源，「預估金額」合計即卡片的洽談中金額'
            : '；「預計成案金額」依成案機率等級的統計方式計算，合計即卡片的預計簽約金額；「歸類」標示計入預計簽約或洽談中';
-  openDrill({page:'dashboard', pageName:'簽約達成率看板', title:`${ttl}（${per}）`, sort:'est_amount',
+  openDrill({page:'dashboard', pageName:'簽約達成率', title:`${ttl}（${per}）`, sort:'est_amount',
     note:`預計簽約時間在所選期間內、尚未轉訂單且非未成案的案源${sc}${mp}${S.drLv!=null?`、成案等級 ${S.drLvTxt}`:''}${kn}`, list: S.drLv!=null ? list.filter(o=>(oppLevel(o)||{}).pct===S.drLv) : list,
     sums: kind==='neg' ? [['est_amount','洽談中金額合計']] : [['est_amount','預估金額合計'], ['wt','預計成案金額合計']],
     click: can('opps') ? 'drillOpenOpp' : undefined,
@@ -2356,7 +2356,7 @@ function drillSign(kind, lvPct){
 // 從明細點案源：開啟案源視窗（關閉後回到看板）
 function drillOpenOpp(id){ if(S.opps && S.opps.find(x=>x.id===id)) editOpp(id); }
 
-// ---------- 營收達成率看板
+// ---------- 營收達成率
 function renderRev(){
   S.D = domView(S.Draw, mselVal('r-dom'));
   scopeNote('r-scnote');
@@ -2717,7 +2717,7 @@ function pzSlides(kind){
 function presOpen(kind){
   if(!S.D) return toast('資料尚未載入',1);
   S.pz = {kind, i:0, slides:pzSlides(kind)};
-  track('簡報模式', kind==='sign' ? '簽約達成率看板' : '營收達成率看板');
+  track('簡報模式', kind==='sign' ? '簽約達成率' : '營收達成率');
   $('pres').classList.add('on'); document.body.style.overflow = 'hidden';
   const el = document.documentElement;
   try{ if(el.requestFullscreen && !document.fullscreenElement) el.requestFullscreen().catch(()=>{}); }catch(_){}
@@ -6828,7 +6828,7 @@ async function doDelOpt(cat, i){
 
 // ======================================================= 管理後台
 const STATUS = {unverified:['待 Email 驗證','gray'], pending:['待授權','warn'], active:['啟用','ok'], disabled:['停用','bad'], rejected:['已駁回','bad']};
-const PAGE_NAME = {dashboard:'簽約達成率看板', revenue:'營收達成率看板', orders:'已簽約訂單', payments:'收款明細', opps:'機會案源', convert:'資料轉換', settings:'目標與設定',
+const PAGE_NAME = {dashboard:'簽約達成率', revenue:'營收達成率', orders:'已簽約訂單', payments:'收款明細', opps:'機會案源', convert:'資料轉換', settings:'目標與設定',
   pm_dash:'專案總覽', pm_projects:'專案', pm_contracts:'合約', pm_gantt:'專案期程／甘特圖', pm_load:'人員投入', pm_templates:'生命週期範本', logs:'使用紀錄', trash:'回收桶',
   adm_users:'帳號管理', adm_roles:'角色管理', adm_staff:'人員管理', adm_options:'選單管理', adm_prob:'成案機率等級', adm_config:'系統設定'};
 const ACT_NAME = {view:'檢視', create:'新增', edit:'編輯', delete:'刪除', export:'匯出'};
