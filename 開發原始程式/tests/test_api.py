@@ -2151,6 +2151,9 @@ def run_v058(log):
     check("成員：參與% 範圍", call(A, "PUT", "/api/pm/members/%d" % mid, {"role": "RD", "staff": "工程師乙", "kind": "協同", "pct": 150})[0] == 400)
     s, ld = call(A, "GET", "/api/pm/load")
     check("人員投入：列出成員與階段", s == 200 and any(x["staff"] == "工程師乙" and x["phase"] == "執行" and x["current"] for x in ld["rows"]), ld)
+    pj = {x["pid"]: x for x in ld.get("projects", [])}
+    check("人員投入（專案角度）：列出可見專案，含尚未配置成員的專案", pid in pj and pid2 in pj and not any(x["pid"] == pid2 for x in ld["rows"]), ld.get("projects"))
+    check("人員投入：成員帶參與%", any(x["staff"] == "工程師乙" and x["pct"] == 50 for x in ld["rows"]))
     # PJM 主責（非編輯者）：可更新查核點、推進；不能改專案基本資料
     s, rl = call(A, "GET", "/api/admin/roles")
     vid = [x for x in rl["roles"] if x["name"] == "檢視者"][0]["id"]
@@ -2160,6 +2163,8 @@ def run_v058(log):
     lst = call(J, "GET", "/api/pm/projects")[1]["rows"]
     check("資料範圍：參與的專案一定看得到（即使應用領域無權）", [x["id"] for x in lst] == [pid], [x["case_id"] for x in lst])
     check("資料範圍：沒參與也無領域權限的專案看不到", call(J, "GET", "/api/pm/projects/%d" % pid2)[0] == 404)
+    jl = call(J, "GET", "/api/pm/load")[1]
+    check("人員投入（專案角度）：只列出看得到的專案", [x["pid"] for x in jl.get("projects", [])] == [pid], jl.get("projects"))
     check("PJM 主責：不能修改專案基本資料", call(J, "PUT", "/api/pm/projects/%d" % pid, {"name": "改名"})[0] == 403)
     check("PJM 主責：可更新查核點", call(J, "PUT", "/api/pm/checks/%d" % ck["選配"]["id"], {"status": "不適用"})[0] == 200)
     s, r = call(J, "POST", "/api/pm/projects/%d/advance" % pid, {})

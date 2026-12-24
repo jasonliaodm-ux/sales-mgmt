@@ -949,15 +949,19 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 <section class="page" id="p-pm_load">
   <div class="bar">
     <h2>人員投入</h2>
+    <div class="seg" id="pml-view" title="切換統計角度"><button data-v="staff" onclick="pmLoadView('staff')">👤 人員角度</button><button data-v="project" onclick="pmLoadView('project')">📁 專案角度</button></div>
     <div class="msel" id="pml-role" title="可複選專案角色；不勾＝全部角色"></div>
     <label class="ck"><input type="checkbox" id="pml-cur"> 只計目前階段（全期成員一律計入）</label>
     <label class="ck"><input type="checkbox" id="pml-all"> 含暫停、結案、取消的專案</label>
     <span class="sp"></span>
-    <button onclick="clearColFilters('pml-table')">清除欄位篩選</button><button onclick="colSettings('pml-table')">欄位</button>
-    <button data-perm="pm_load.export" onclick="exportGrid('pml-table','人員投入','pm_load')">匯出 ▾</button>
+    <button onclick="clearColFilters(pmLoadTid())">清除欄位篩選</button><button onclick="colSettings(pmLoadTid())">欄位</button>
+    <button data-perm="pm_load.export" onclick="exportGrid(pmLoadTid(), S.pmlView==='project'?'人員投入_專案角度':'人員投入_人員角度','pm_load')">匯出 ▾</button>
   </div>
-  <div class="tw"><table id="pml-table"></table></div>
-  <div class="note">依各專案「成員」設定統計每位人員擔任主責、協同的次數（同一人在同一專案多個階段或角色會分別計算；「參與專案數」不重複）。點兩下人員可看參與明細。</div>
+  <div id="pml-w-staff"><div class="tw"><table id="pml-table"></table></div></div>
+  <div id="pml-w-project" class="hidden"><div class="tw"><table id="pmlp-table"></table></div></div>
+  <div class="note" id="pml-note-staff">依各專案「成員」設定統計每位人員擔任主責、協同的次數（同一人在同一專案多個階段或角色會分別計算；「參與專案數」不重複）。
+    「目前參與%」＝進行中專案裡全期成員與目前階段成員的「參與%」加總（不受「只計目前階段」勾選影響，避免不同階段重複加總），超過 100% 標紅；「未填%」＝其中沒有填參與% 的筆數。點兩下人員可看參與明細。</div>
+  <div class="note hidden" id="pml-note-project">每列一個專案（含尚未配置成員的專案）。成員人數不重複計算；主責、協同為次數。「目前參與%」＝全期成員與目前階段成員的參與% 加總，100% 約等於 1 人全職投入。點兩下專案可看成員明細，以及每位成員在所有專案的目前參與% 合計。</div>
 </section>
 
 <section class="page" id="p-pm_templates">
@@ -6045,33 +6049,81 @@ function pgtFit(){
   if(n > 24) toast('期間超過 24 個月，只顯示前 24 個月；可按「後 3 個月 ›」往後看');
 }
 
-// ---------- 人員投入分析
+// ---------- 人員投入分析（v0.100：人員角度／專案角度）
 async function renderPmLoad(){
   try{ S.pmL = await api('/api/pm/load'); }catch(e){ return toast(e.message,1); }
   mselSimple('pml-role', '專案角色', (S.options.pm_role||[]).map(x=>({v:x})), pmLoadDraw);
+  if(!S.pmlView){ let v = ''; try{ v = localStorage.getItem('pmlView') || ''; }catch(_){} S.pmlView = v==='project' ? 'project' : 'staff'; }
   pmLoadDraw();
 }
+const pmLoadTid = () => S.pmlView==='project' ? 'pmlp-table' : 'pml-table';
+function pmLoadView(v){ S.pmlView = v; try{ localStorage.setItem('pmlView', v); }catch(_){} pmLoadDraw(); }
+const pmPctTxt = (v, over) => v ? `<span${over && v>100 ? ' class="bad" style="color:var(--bad);font-weight:600" title="超過 100%，可能超載"' : ''}>${Math.round(v*10)/10}%</span>` : '';
+// 每位人員「目前」參與%：進行中專案、全期或目前階段成員（不受角色以外的篩選影響，供兩個角度共用）
+function pmLoadCurPct(rsel){
+  const m = {};
+  (S.pmL?.rows||[]).filter(r=>r.current && !pmInactive(r.status) && (!rsel.length || rsel.includes(r.role))).forEach(r=>{
+    const x = m[r.staff] ||= {pct:0, miss:0}; if(r.pct==null || r.pct==='') x.miss++; else x.pct += +r.pct; });
+  return m;
+}
 function pmLoadDraw(){
+  const v = S.pmlView || 'staff';
+  document.querySelectorAll('#pml-view button').forEach(b=>b.classList.toggle('on', b.dataset.v===v));
+  ['staff','project'].forEach(k=>{ $('pml-w-'+k).classList.toggle('hidden', k!==v); $('pml-note-'+k).classList.toggle('hidden', k!==v); });
   const rsel = mselVal('pml-role'), curOnly = $('pml-cur').checked, all = $('pml-all').checked;
   const rows = (S.pmL?.rows||[]).filter(r=>(all || !pmInactive(r.status)) && (!rsel.length || rsel.includes(r.role)) && (!curOnly || r.current));
-  const by = {};
-  rows.forEach(r=>{ const x = by[r.staff] ||= {staff:r.staff, lead:0, co:0, pids:new Set(), roles:{}, list:[]};
-    x[r.kind==='主責'?'lead':'co']++; x.pids.add(r.pid); const rr = x.roles[r.role] ||= {lead:0, co:0}; rr[r.kind==='主責'?'lead':'co']++; x.list.push(r); });
+  const cur = S.pmlCur = pmLoadCurPct(rsel);
   const roles = (rsel.length ? rsel : (S.options.pm_role||[])).filter(rl=>rows.some(r=>r.role===rl));
-  const staff = Object.values(by).map(x=>{ const p = (S.staff||[]).find(s=>s.name_zh===x.staff) || {}; return {...x, id:x.staff, dept:p.dept||'', title:p.title||'', n:x.pids.size}; });
+  const roleCols = roles.map(rl=>({k:'r:'+rl, t:rl, v:x=>x.roles[rl] ? (x.roles[rl].lead*1000+x.roles[rl].co) : 0,
+      h:x=>x.roles[rl] ? [x.roles[rl].lead?`主責 ${x.roles[rl].lead}`:'', x.roles[rl].co?`協同 ${x.roles[rl].co}`:''].filter(Boolean).join('、') : ''}));
+  const add = (x, r) => { x[r.kind==='主責'?'lead':'co']++; const rr = x.roles[r.role] ||= {lead:0, co:0}; rr[r.kind==='主責'?'lead':'co']++; x.list.push(r); };
+  if(v === 'project'){
+    const by = {};
+    (S.pmL?.projects||[]).filter(p=>all || !pmInactive(p.status)).forEach(p=>by[p.pid] = {...p, id:p.pid, lead:0, co:0, roles:{}, list:[], staffs:new Set(), leads:new Set(), pct:0, miss:0});
+    rows.forEach(r=>{ const x = by[r.pid]; if(!x) return; add(x, r); x.staffs.add(r.staff); if(r.kind==='主責') x.leads.add(r.staff); });
+    (S.pmL?.rows||[]).filter(r=>r.current && (!rsel.length || rsel.includes(r.role))).forEach(r=>{ const x = by[r.pid]; if(!x) return;
+      if(r.pct==null || r.pct==='') x.miss++; else x.pct += +r.pct; });
+    const list = Object.values(by).map(x=>({...x, n:x.staffs.size, lead_names:[...x.leads].join('、'), fte:x.pct/100}));
+    S.pmLP = Object.fromEntries(list.map(x=>[x.pid, x]));
+    grid('pmlp-table', [{k:'case_id', t:'案件ID'}, {k:'project', t:'專案', h:x=>`<b>${esc(x.project)}</b>`}, {k:'customer', t:'客戶'},
+      {k:'status', t:'狀態', h:x=>pmStatusTag(x.status)}, {k:'cur_phase', t:'目前階段'},
+      {k:'n', t:'成員人數', type:'int', h:x=>x.n ? String(x.n) : '<span class="tag warn">未配置</span>'},
+      {k:'lead', t:'主責', type:'int'}, {k:'co', t:'協同', type:'int'}, {k:'lead_names', t:'主責人員'},
+      {k:'pct', t:'目前參與%', type:'num', foot:'sum', h:x=>x.pct ? `${pmPctTxt(x.pct)} <span class="muted">（約 ${Math.round(x.fte*10)/10} 人）</span>` : ''},
+      {k:'miss', t:'未填%', type:'int', h:x=>x.miss ? `<span class="tag warn">${x.miss}</span>` : ''},
+      ...roleCols],
+      list, {sort:'case_id', dir:-1, filters:1, click:'pmLoadOpenP', rerender:pmLoadDraw, empty:'沒有符合的專案'});
+    return;
+  }
+  const by = {};
+  rows.forEach(r=>{ const x = by[r.staff] ||= {staff:r.staff, lead:0, co:0, pids:new Set(), roles:{}, list:[]}; add(x, r); x.pids.add(r.pid); });
+  const staff = Object.values(by).map(x=>{ const p = (S.staff||[]).find(s=>s.name_zh===x.staff) || {}, c = cur[x.staff] || {};
+    return {...x, id:x.staff, dept:p.dept||'', title:p.title||'', n:x.pids.size, pct:c.pct||0, miss:c.miss||0}; });
   S.pmLB = by;
   grid('pml-table', [{k:'staff', t:'人員', h:x=>`<b>${esc(x.staff)}</b>`}, {k:'dept', t:'部門'}, {k:'title', t:'職稱'},
     {k:'n', t:'參與專案數', type:'int'}, {k:'lead', t:'主責合計', type:'int'}, {k:'co', t:'協同合計', type:'int'},
-    ...roles.map(rl=>({k:'r:'+rl, t:rl, v:x=>x.roles[rl] ? (x.roles[rl].lead*1000+x.roles[rl].co) : 0,
-      h:x=>x.roles[rl] ? [x.roles[rl].lead?`主責 ${x.roles[rl].lead}`:'', x.roles[rl].co?`協同 ${x.roles[rl].co}`:''].filter(Boolean).join('、') : ''}))],
+    {k:'pct', t:'目前參與%', type:'num', h:x=>pmPctTxt(x.pct, 1)},
+    {k:'miss', t:'未填%', type:'int', h:x=>x.miss ? `<span class="tag warn">${x.miss}</span>` : ''},
+    ...roleCols],
     staff, {sort:'n', dir:-1, filters:1, click:'pmLoadOpen', rerender:pmLoadDraw, empty:'沒有符合的成員資料'});
 }
 ['pml-cur','pml-all'].forEach(id=>$(id).oninput=pmLoadDraw);
 function pmLoadOpen(name){
-  const x = S.pmLB[name]; if(!x) return;
-  openModal(`${name} 的專案參與`, `<div class="tw" style="max-height:60vh"><table><thead><tr><th>案件ID</th><th>專案</th><th>專案狀態</th><th>階段</th><th>角色</th><th>類型</th><th>參與%</th></tr></thead><tbody>` +
-    x.list.map(r=>`<tr class="click" ${rowAct('pmGoProject', r.pid, 'members')}><td>${esc(r.case_id)}</td><td>${esc(r.project)}</td><td>${esc(r.status||'')}</td><td>${esc(r.phase)}${r.current&&r.phase!=='全期'?' <span class="tag">目前</span>':''}</td><td>${esc(r.role)}</td><td>${esc(r.kind)}</td><td>${r.pct??''}</td></tr>`).join('') + '</tbody></table></div>',
+  const x = S.pmLB[name]; if(!x) return; const c = (S.pmlCur||{})[name] || {};
+  openModal(`${name} 的專案參與`, `<div class="f full"><div class="muted" style="margin-bottom:8px">目前參與% 合計：${pmPctTxt(c.pct, 1) || '—'}${c.miss?`（另有 ${c.miss} 筆未填%）`:''}</div>
+    <div class="tw" style="max-height:60vh"><table><thead><tr><th>案件ID</th><th>專案</th><th>專案狀態</th><th>階段</th><th>角色</th><th>類型</th><th>參與%</th></tr></thead><tbody>` +
+    x.list.map(r=>`<tr class="click" ${rowAct('pmGoProject', r.pid, 'members')}><td>${esc(r.case_id)}</td><td>${esc(r.project)}</td><td>${esc(r.status||'')}</td><td>${esc(r.phase)}${r.current&&r.phase!=='全期'?' <span class="tag">目前</span>':''}</td><td>${esc(r.role)}</td><td>${esc(r.kind)}</td><td>${r.pct??''}</td></tr>`).join('') + '</tbody></table></div></div>',
     `<span class="sp"></span><button onclick="closeModal()">關閉</button>`);
+}
+function pmLoadOpenP(pid){
+  const x = (S.pmLP||{})[pid]; if(!x) return;
+  const cur = S.pmlCur || {}, L = x.list.slice().sort((a,b)=>a.staff.localeCompare(b.staff,'zh-Hant') || (a.kind==='主責'?-1:1));
+  openModal(`${x.case_id||''} ${x.project} 的人力配置`, `<div class="f full"><div class="muted" style="margin-bottom:8px">成員 ${x.n} 人；主責 ${x.lead}、協同 ${x.co}；本專案目前參與% 合計 ${pmPctTxt(x.pct) || '—'}${x.miss?`（另有 ${x.miss} 筆未填%）`:''}</div>` +
+    (L.length ? `<div class="tw" style="max-height:60vh"><table><thead><tr><th>人員</th><th>部門</th><th>階段</th><th>角色</th><th>類型</th><th>參與%</th><th title="此人在所有進行中專案的目前參與% 合計">所有專案目前合計</th></tr></thead><tbody>` +
+      L.map(r=>{ const p = (S.staff||[]).find(s=>s.name_zh===r.staff) || {}, c = cur[r.staff] || {};
+        return `<tr><td><b>${esc(r.staff)}</b></td><td>${esc(p.dept||'')}</td><td>${esc(r.phase)}${r.current&&r.phase!=='全期'?' <span class="tag">目前</span>':''}</td><td>${esc(r.role)}</td><td>${esc(r.kind)}</td><td>${r.pct??''}</td><td>${pmPctTxt(c.pct, 1)}</td></tr>`; }).join('') + '</tbody></table></div>'
+      : '<div class="card muted" style="text-align:center;padding:20px">這個專案還沒有設定成員</div>') + '</div>',
+    `<button onclick="pmGoProject(${pid}, 'members')">前往專案成員 ›</button><span class="sp"></span><button onclick="closeModal()">關閉</button>`);
 }
 
 function pmGoProject(pid, tab){ closeModal(); S.pmCur = pid; S.pmTab = tab || 'checks'; if(page()==='pm_projects') render(); else location.hash = 'pm_projects'; }

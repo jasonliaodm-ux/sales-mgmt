@@ -40,7 +40,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.99"
+APP_VERSION = "v0.100"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -6515,7 +6515,14 @@ class Handler(BaseHTTPRequestHandler):
                 out.append({"staff": m["staff"], "role": m["role"], "kind": m["kind"], "phase": m["phase"] or "全期", "status": m["status"],
                             "pid": m["project_id"], "case_id": m["case_id"], "project": m["project"], "pct": m["pct"],
                             "current": m["phase_id"] is None or m["phase_id"] == m["cur_phase_id"]})
-            return self.send_json({"rows": out, "inactive": list(PM_INACTIVE)})
+            # v0.100：專案角度需要沒有成員的專案（未配置人力）
+            projs = []
+            for r in c.execute("""SELECT p.id, p.case_id, p.name, p.status, p.domain, p.sub_domain, p.open_date, p.customer,
+                                  (SELECT name FROM pm_phases WHERE id=p.cur_phase_id) AS cur_phase FROM pm_projects p ORDER BY p.id""").fetchall():
+                if pm_can_see(c, user, scope, {"id": r["id"], "domain": r["domain"], "sub_domain": r["sub_domain"], "open_date": r["open_date"]}, mine):
+                    projs.append({"pid": r["id"], "case_id": r["case_id"], "project": r["name"], "status": r["status"], "customer": r["customer"],
+                                  "domain": r["domain"], "cur_phase": r["cur_phase"] or ""})
+            return self.send_json({"rows": out, "projects": projs, "inactive": list(PM_INACTIVE)})
 
         # ---------- 生命週期範本
         if res == "templates":
