@@ -20,10 +20,12 @@ import json
 import os
 import re
 import secrets
+import shutil
 import smtplib
 import sqlite3
 import ssl
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -40,7 +42,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.100"
+APP_VERSION = "v0.101"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -1328,18 +1330,51 @@ def _bk_dec(v):
     return v
 
 
-def backup_dump(c):
-    """回傳 (gzip 位元組, 各資料表筆數)"""
-    out = {"app": "業績管理系統", "version": APP_VERSION, "created_at": now(), "db": "postgresql" if PG else "sqlite", "tables": {}}
-    counts = {}
-    for t in db_tables(c):
-        if t == "db_backups":
-            continue
-        cols = [r["name"] for r in c.execute("PRAGMA table_info(%s)" % t)]
-        rs = c.execute("SELECT %s FROM %s" % (",".join(cols), t)).fetchall()
-        out["tables"][t] = {"cols": cols, "rows": [[_bk_enc(v) for v in r] for r in rs]}
-        counts[t] = len(rs)
-    return gzip.compress(json.dumps(out, ensure_ascii=False, default=str).encode("utf-8")), counts
+BACKUP_BLOBS = ("pm_file_blobs", "pm_tdoc_blobs", "pm_ct_blobs")   # 附件內容；每日備份不含，完整備份才含
+BACKUP_CHUNK = 3 * 512 * 1024           # 附件分段讀取（3 的倍數，各段 base64 可直接相接）
+
+
+def backup_write(c, fh, blobs=False):
+    """逐筆寫出 gzip JSON 到檔案物件，不把全部資料放進記憶體（雲端主機只有 512 MB）；回傳 (各資料表筆數, 附件數, 附件位元組)。
+    blobs=False 時不寫附件內容，也不寫該資料表：還原時沒有列出的資料表不會被清空"""
+    counts, n_files, n_bytes = {}, 0, 0
+    J = lambda o: json.dumps(o, ensure_ascii=False, default=str)  # noqa: E731
+    with gzip.GzipFile(fileobj=fh, mode="wb", compresslevel=6) as gz:
+        w = lambda t: gz.write(t.encode("utf-8"))  # noqa: E731
+        w('{"app":"業績管理系統","version":%s,"created_at":%s,"db":%s,"attachments":%s,"tables":{'
+          % (J(APP_VERSION), J(now()), J("postgresql" if PG else "sqlite"), J(blobs)))
+        first = True
+        for t in db_tables(c):
+            if t == "db_backups":
+                continue
+            if t in BACKUP_BLOBS:
+                metas = [(r[0], r[1] or 0) for r in c.execute("SELECT file_id, LENGTH(data) FROM %s ORDER BY file_id" % t).fetchall()]
+                n_files += len(metas)
+                n_bytes += sum(m[1] for m in metas)
+                counts[t] = len(metas)
+                if not blobs:
+                    continue
+                w('%s%s:{"cols":["file_id","data"],"rows":[' % ("" if first else ",", J(t)))
+                for k, (fid, size) in enumerate(metas):
+                    w('%s[%d,{"$b64":"' % (",\n" if k else "", fid))
+                    for pos in range(1, size + 1, BACKUP_CHUNK):
+                        part = c.execute("SELECT SUBSTR(data, %d, %d) FROM %s WHERE file_id=%d" % (pos, BACKUP_CHUNK, t, fid)).fetchone()[0]
+                        gz.write(base64.b64encode(bytes(part)))
+                    w('"}]')
+                w("]}")
+                first = False
+                continue
+            cols = [r["name"] for r in c.execute("PRAGMA table_info(%s)" % t)]
+            w('%s%s:{"cols":%s,"rows":[' % ("" if first else ",", J(t), J(cols)))
+            n = 0
+            for row in c.execute("SELECT %s FROM %s" % (",".join(cols), t)):
+                w((",\n" if n else "") + J([_bk_enc(v) for v in row]))
+                n += 1
+            w("]}")
+            counts[t] = n
+            first = False
+        w("}}")
+    return counts, n_files, n_bytes
 
 
 def backup_prune_ids(rows, keep=BACKUP_KEEP):
@@ -1348,17 +1383,40 @@ def backup_prune_ids(rows, keep=BACKUP_KEEP):
     return [i for n, (i, ts) in enumerate(rows) if n >= keep and (ts or "")[8:10] != "01"]
 
 
-def backup_run(note="每日備份", user=None):
+def backup_summary(counts):
+    return "訂單 %d、收款 %d、案源 %d、專案 %d" % tuple(counts.get(t, 0) for t in ("orders", "payments", "opportunities", "pm_projects"))
+
+
+def backup_status(**kw):
+    """記錄最近一次備份的狀態（獨立交易）：程式中途被主機中止時會停在 running，管理後台據此顯示失敗"""
     with tx() as c:
-        data, counts = backup_dump(c)
-        summary = "訂單 %d、收款 %d、案源 %d、專案 %d" % tuple(counts.get(t, 0) for t in ("orders", "payments", "opportunities", "pm_projects"))
-        bid = c.execute("INSERT INTO db_backups(created_at, note, size, summary, data) VALUES(?,?,?,?,?)",
-                        (now(), note, len(data), summary, data)).lastrowid
-        old = backup_prune_ids([(r[0], r[1]) for r in c.execute("SELECT id, created_at FROM db_backups").fetchall()])
-        for i in old:
-            c.execute("DELETE FROM db_backups WHERE id=?", (i,))
-        audit(c, user, "資料備份", note, "%s；%s KB%s" % (summary, max(1, len(data) // 1024), "；刪除舊備份 %d 份" % len(old) if old else ""))
-        return bid
+        set_setting(c, "backup_last", kw)
+
+
+def backup_run(note="每日備份", user=None):
+    """備份資料（不含附件內容）存入 db_backups；失敗會留下原因並往外拋"""
+    start = now()
+    backup_status(state="running", at=start, note=note)
+    try:
+        with tx() as c:
+            buf = io.BytesIO()
+            counts, n_files, n_bytes = backup_write(c, buf)
+            data = buf.getvalue()
+            summary = backup_summary(counts) + ("；附件 %d 個（%.1f MB）未含" % (n_files, n_bytes / 1048576) if n_files else "")
+            bid = c.execute("INSERT INTO db_backups(created_at, note, size, summary, data) VALUES(?,?,?,?,?)",
+                            (now(), note, len(data), summary, data)).lastrowid
+            old = backup_prune_ids([(r[0], r[1]) for r in c.execute("SELECT id, created_at FROM db_backups").fetchall()])
+            for i in old:
+                c.execute("DELETE FROM db_backups WHERE id=?", (i,))
+            audit(c, user, "資料備份", note, "%s；%s KB%s" % (summary, max(1, len(data) // 1024), "；刪除舊備份 %d 份" % len(old) if old else ""))
+            set_setting(c, "backup_last", {"state": "ok", "at": now(), "note": note})
+            return bid
+    except Exception as e:
+        try:
+            backup_status(state="failed", at=start, note=note, error=str(e)[:300])
+        except Exception as e2:
+            print("[備份狀態寫入失敗]", repr(e2))
+        raise
 
 
 def backup_restore(path, force=False):
@@ -6774,7 +6832,7 @@ class Handler(BaseHTTPRequestHandler):
             raise
 
     def tasks(self, method, name):
-        """外部排程（cron-job.org）：標頭 X-Cron-Secret 須等於環境變數 CRON_SECRET；立即回應，長時間工作在背景執行。
+        """外部排程（cron-job.org）：標頭 X-Cron-Secret 須等於環境變數 CRON_SECRET；備份完成後才回應，清除在背景執行。
         ping 不連資料庫（只保持網站喚醒，讓雲端資料庫可以閒置暫停）"""
         if not CRON_SECRET:
             raise ApiError("not found", 404)
@@ -6793,8 +6851,13 @@ class Handler(BaseHTTPRequestHandler):
                     print("[排程失敗] %s：%s" % (label, e))
             threading.Thread(target=run, daemon=True).start()
         if name == "backup":
-            bg(lambda: backup_run("每日備份"), "每日備份")
-            return self.send_json({"ok": True, "started": "backup"})
+            # 等備份完成才回應：失敗時排程紀錄會顯示 500（不含附件，數秒內完成）
+            try:
+                bid = backup_run("每日備份")
+            except Exception as e:
+                print("[排程失敗] 每日備份：%r" % e)
+                return self.send_json({"ok": False, "error": "備份失敗，原因見管理後台「資料備份」"}, 500)
+            return self.send_json({"ok": True, "id": bid})
         if name == "purge":
             def purge():
                 with tx() as c:
@@ -6803,9 +6866,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, "started": "purge"})
         raise ApiError("not found", 404)
 
+    def backup_full(self, c, user):
+        """完整備份（含附件）：寫到暫存檔，交易提交後由 _api 分段送出；不存入資料庫"""
+        tmp = tempfile.TemporaryFile()
+        try:
+            counts, n_files, n_bytes = backup_write(c, tmp, blobs=True)
+            size = tmp.tell()
+            tmp.seek(0)
+            audit(c, user, "下載備份", "完整備份（含附件）", "%s；附件 %d 個；%d KB" % (backup_summary(counts), n_files, max(1, size // 1024)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''%s" % quote("業績管理系統完整備份_%s.json.gz" % re.sub(r"[^0-9]", "", now())[:12]))
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+        except BaseException:
+            tmp.close()
+            raise
+        self.send_after = tmp
+
     def _api(self, method, parts, q):
         """回應先寫入暫存，交易提交（commit）後才送出：避免瀏覽器收到回應立即送出的下一個請求讀到尚未提交的資料"""
         REQ.user = None
+        self.send_after = None
         real, buf, done = self.wfile, io.BytesIO(), False
         self.wfile = buf
         try:
@@ -6814,8 +6897,15 @@ class Handler(BaseHTTPRequestHandler):
             done = True
         finally:
             self.wfile = real
-            if done:
-                real.write(buf.getvalue())
+            fh, self.send_after = self.send_after, None
+            try:
+                if done:
+                    real.write(buf.getvalue())
+                    if fh:
+                        shutil.copyfileobj(fh, real, 1024 * 1024)
+            finally:
+                if fh:
+                    fh.close()
         return r
 
     def _api_tx(self, c, method, parts, q):
@@ -8008,9 +8098,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(rows(c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 2000")))
         if res == "backups":
             bid = rid
+            if method == "GET" and len(parts) > 1 and parts[1] == "full":
+                return self.backup_full(c, user)
             if method == "GET" and not bid:
                 return self.send_json({"rows": rows(c.execute("SELECT id, created_at, note, size, summary FROM db_backups ORDER BY created_at DESC, id DESC")),
-                                       "keep": BACKUP_KEEP, "cron": bool(CRON_SECRET)})
+                                       "keep": BACKUP_KEEP, "cron": bool(CRON_SECRET), "last": get_setting(c, "backup_last"), "now": now()})
             if method == "GET" and bid:
                 r = c.execute("SELECT id, created_at, data FROM db_backups WHERE id=?", (bid,)).fetchone()
                 if not r:
@@ -8027,13 +8119,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b)
                 return
             if method == "POST" and not bid:
-                data, counts = backup_dump(c)
-                summary = "訂單 %d、收款 %d、案源 %d、專案 %d" % tuple(counts.get(t, 0) for t in ("orders", "payments", "opportunities", "pm_projects"))
-                new_id = c.execute("INSERT INTO db_backups(created_at, note, size, summary, data) VALUES(?,?,?,?,?)",
-                                   (now(), "手動備份", len(data), summary, data)).lastrowid
-                for i in backup_prune_ids([(r[0], r[1]) for r in c.execute("SELECT id, created_at FROM db_backups").fetchall()]):
-                    c.execute("DELETE FROM db_backups WHERE id=?", (i,))
-                audit(c, user, "資料備份", "手動備份", "%s；%s KB" % (summary, max(1, len(data) // 1024)))
+                c.commit()                                   # 先結束本次請求的交易，備份用自己的交易（SQLite 才不會互相鎖住）
+                try:
+                    new_id = backup_run("手動備份", user)
+                except Exception as e:
+                    print("[備份失敗] 手動備份：%r" % e)
+                    raise ApiError("備份失敗：%s" % str(e)[:200], 500)
                 return self.send_json({"ok": True, "id": new_id})
         raise ApiError("not found", 404)
 

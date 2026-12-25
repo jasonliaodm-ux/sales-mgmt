@@ -1102,11 +1102,13 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
       <span class="muted" id="bk-note"></span>
       <span class="sp"></span>
       <button onclick="exportGrid('bk-table','資料備份清單','admin')">匯出 ▾</button>
+      <button onclick="toast('正在準備完整備份，附件多時需要一些時間');location.href='/api/admin/backups/full'">下載完整備份（含附件）</button>
       <button class="pri" onclick="backupNow()">立即備份</button>
     </div>
+    <div id="bk-err" role="alert" style="color:#b42318;font-weight:600;margin:4px 0 8px"></div>
     <div class="tw"><table id="bk-table"></table></div>
-    <div class="note" style="margin-top:8px">備份含全部資料表（帳號、訂單、收款、案源、專案、附件、使用紀錄等），格式為 gzip 壓縮的 JSON；保留最近 30 份，每月 1 號的備份永久保留。
-      還原：在電腦上執行 <code>python server.py --restore 備份檔.json.gz</code>（還原到目前的資料庫；已有資料時須加 <code>--force</code>，會先清空再寫入）。僅系統管理者可使用本頁。</div>
+    <div class="note" style="margin-top:8px">每日與手動備份含全部資料（帳號、訂單、收款、案源、專案、使用紀錄等），<b>不含附件檔案內容</b>；格式為 gzip 壓縮的 JSON，保留最近 30 份，每月 1 號的備份永久保留。附件請用「下載完整備份（含附件）」存到電腦，建議每月一次。
+      還原：在電腦上執行 <code>python server.py --restore 備份檔.json.gz</code>（還原到目前的資料庫；已有資料時須加 <code>--force</code>，會先清空再寫入；用不含附件的備份還原時，資料庫裡現有的附件會保留）。僅系統管理者可使用本頁。</div>
   </div>
 </section>
 </main>
@@ -7143,7 +7145,10 @@ async function delUser(id){
 // ---------- 資料備份（僅系統管理者）
 async function renderBackups(){
   let d; try{ d = await api('/api/admin/backups'); }catch(e){ return toast(e.message,1); }
-  $('bk-note').textContent = `共 ${d.rows.length} 份；` + (d.cron ? '每日備份由外部排程（/tasks/backup）執行' : '未設定排程密鑰（CRON_SECRET），只能手動備份');
+  $('bk-note').textContent = `共 ${d.rows.length} 份；` + (d.cron ? '每日備份由外部排程（/tasks/backup）執行' : '未設定排程密鑰（CRON_SECRET），只能手動備份') + '。備份不含附件內容';
+  const L = d.last, stuck = L && L.state==='running' && (new Date(d.now.replace(' ','T')) - new Date(L.at.replace(' ','T'))) > 10*60000;
+  $('bk-err').textContent = !L || L.state==='ok' ? '' : L.state==='failed' ? `最近一次備份失敗（${L.at}，${L.note}）：${L.error||'原因不明'}`
+    : stuck ? `最近一次備份沒有完成（${L.at}，${L.note}）：程式可能在途中被主機中止` : '備份進行中…';
   const kb = n => n==null ? '' : n < 1048576 ? Math.max(1, Math.round(n/1024)) + ' KB' : (n/1048576).toFixed(1) + ' MB';
   grid('bk-table', [
     {k:'created_at', t:'備份時間'}, {k:'note', t:'類型'}, {k:'size', t:'大小', v:r=>r.size, x:r=>kb(r.size), h:r=>kb(r.size)},

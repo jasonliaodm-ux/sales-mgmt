@@ -1808,6 +1808,7 @@ def run_v067(log):
 
 def run_v066(log):
     """v0.66：排程端點（X-Cron-Secret）、資料備份（存資料庫、下載、保留規則、還原）"""
+    import base64 as _b64
     import gzip as _gz
     import subprocess as _sp
     A = ADMIN_OP[0]
@@ -1819,6 +1820,16 @@ def run_v066(log):
                 return r.status, json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
             return e.code, {}
+    # 放一個跨分段大小的附件，確認每日備份不含、完整備份含且內容一致
+    big = bytes(range(256)) * 16000 + b"end"
+    if TEST_PG_URL:
+        import psycopg
+        with psycopg.connect(TEST_PG_URL) as cn:
+            cn.execute("INSERT INTO pm_ct_blobs(file_id, data) VALUES(987654, %s)", (big,))
+            cn.execute("INSERT INTO pm_ct_blobs(file_id, data) VALUES(987655, %s)", (b"",))
+    else:
+        db_exec(log, "INSERT INTO pm_ct_blobs(file_id, data) VALUES(987654, ?)", (big,))
+        db_exec(log, "INSERT INTO pm_ct_blobs(file_id, data) VALUES(987655, ?)", (b"",))
     check("排程：沒有密鑰 → 403", task("ping", "")[0] == 403 and task("ping", "wrong")[0] == 403)
     s, r = task("ping", "test-cron-secret")
     check("排程：ping 正確密鑰 → 200（不連資料庫）", s == 200 and r.get("ok") and r.get("version") == server.APP_VERSION, r)
@@ -1830,7 +1841,7 @@ def run_v066(log):
         if len(rows_) > n0:
             break
         time.sleep(0.25)
-    check("排程：每日備份在背景執行並存入資料庫", s == 200 and r.get("started") == "backup" and len(rows_) == n0 + 1
+    check("排程：每日備份完成後才回應並存入資料庫", s == 200 and r.get("id") and len(rows_) == n0 + 1
           and rows_[0]["note"] == "每日備份" and "訂單" in rows_[0]["summary"], rows_[:1])
     check("排程：每日清除 → 200", task("purge", "test-cron-secret")[0] == 200)
     check("排程：未知名稱 → 404", task("nothing", "test-cron-secret")[0] == 404)
@@ -1846,6 +1857,21 @@ def run_v066(log):
     n_orders = len(call(A, "GET", "/api/orders")[1])
     check("資料備份：下載內容含全部資料表與訂單筆數", len(data["tables"]["orders"]["rows"]) == n_orders and "users" in data["tables"]
           and "db_backups" not in data["tables"], (len(data["tables"]["orders"]["rows"]), n_orders))
+    check("資料備份：每日備份不含附件內容，內容欄標示附件數", not any(t in data["tables"] for t in server.BACKUP_BLOBS)
+          and "附件" in rows_[0]["summary"] and data["attachments"] is False, rows_[0])
+    s_f, full = call(A, "GET", "/api/admin/backups/full")
+    check("資料備份：完整備份可下載", s_f == 200 and isinstance(full, bytes), full if not isinstance(full, bytes) else "")
+    fd = json.loads(_gz.decompress(full).decode("utf-8"))
+    fb = {x[0]: _b64.b64decode(x[1]["$b64"]) for x in fd["tables"]["pm_ct_blobs"]["rows"]}
+    check("資料備份：完整備份含附件且內容一致", s_f == 200 and fb.get(987654) == big and fb.get(987655) == b""
+          and len(fd["tables"]["orders"]["rows"]) == n_orders)
+    check("資料備份：非系統管理者不能下載完整備份", call(E, "GET", "/api/admin/backups/full")[0] == 403)
+    check("資料備份：成功後狀態為 ok", call(A, "GET", "/api/admin/backups")[1]["last"]["state"] == "ok")
+    db_exec(log, "ALTER TABLE db_backups RENAME TO db_backups_x")
+    s_x, _ = task("backup", "test-cron-secret")
+    db_exec(log, "ALTER TABLE db_backups_x RENAME TO db_backups")
+    L = call(A, "GET", "/api/admin/backups")[1]["last"]
+    check("資料備份：失敗時排程回應 500 並記下原因", s_x == 500 and L["state"] == "failed" and L.get("error"), (s_x, L))
     ids = server.backup_prune_ids([(i, "2026-%02d-%02d 03:10:00" % (1 + i // 28, 1 + i % 28)) for i in range(60)], keep=30)
     check("資料備份：保留最新 30 份、每月 1 號永久保留", set(ids) == set(range(30)) - {0, 28}, ids)
     # 還原：把備份還原到一個新的 SQLite 資料庫（跨資料庫也可）
@@ -1863,6 +1889,20 @@ def run_v066(log):
     cx.close()
     check("資料備份：還原到新的資料庫，筆數相同", out.returncode == 0 and got[0] == n_orders and got[1] == len(data["tables"]["users"]["rows"]),
           (out.stdout[-300:], out.stderr[-300:], got))
+    # 完整備份還原後附件一致；再用不含附件的備份覆蓋，附件保留
+    pf = os.path.join(os.path.dirname(log), "bk_full.json.gz")
+    with open(pf, "wb") as fh:
+        fh.write(full)
+    o1 = _sp.run([sys.executable, "-B", os.path.join(ROOT, "server.py"), "--data", tmp3, "--restore", pf, "--force"],
+                 env=env, capture_output=True, text=True, timeout=120)
+    o2 = _sp.run([sys.executable, "-B", os.path.join(ROOT, "server.py"), "--data", tmp3, "--restore", path, "--force"],
+                 env=env, capture_output=True, text=True, timeout=120)
+    cx = _sq.connect(os.path.join(tmp3, "sales.db"))
+    gb = cx.execute("SELECT data FROM pm_ct_blobs WHERE file_id=987654").fetchone()
+    cx.close()
+    check("資料備份：完整備份可還原附件；以不含附件的備份覆蓋時附件保留", o1.returncode == 0 and o2.returncode == 0 and gb and bytes(gb[0]) == big,
+          (o1.stderr[-300:], o2.stderr[-300:]))
+    db_exec(log, "DELETE FROM pm_ct_blobs WHERE file_id IN (987654, 987655)")
     out2 = _sp.run([sys.executable, "-B", os.path.join(ROOT, "server.py"), "--data", tmp3, "--restore", path],
                    env=env, capture_output=True, text=True, timeout=120)
     check("資料備份：已有資料時未加 --force 不覆蓋", out2.returncode != 0 and "--force" in (out2.stderr + out2.stdout))
