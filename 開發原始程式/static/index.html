@@ -884,7 +884,8 @@ html.fb-picking,html.fb-picking *{cursor:crosshair!important}
   <div class="note">
     欄位標題下方的篩選框可逐欄篩選：輸入文字為「包含」；多個關鍵字以空白分隔（需全部符合）；開頭加「!」為「不包含」、「=」為完全相同、「!=」為不等於；
     數字欄可用 &gt;、&lt;、&gt;=、&lt;=、=（使用時長以「分鐘」為單位，例如 &gt;30）；時間欄可輸入 2026-12 或 2026-12-03 篩選，也可用 &gt;=2026-12-01、&lt;2026-12 比較日期。<br>
-    離開時間：按「登出」以登出時間為準；未登出就關閉視窗或閒置超過 5 分鐘者，以最後活動時間為準（系統畫面開著時每分鐘回報一次）。
+    離開時間：按「登出」以登出時間為準；未登出就關閉視窗或閒置超過 5 分鐘者，以最後活動時間為準（系統畫面開著時每分鐘回報一次）。<br>
+    姓名、部門、角色顯示帳號目前的設定；帳號已刪除時空白。
   </div>
 </section>
 
@@ -3888,7 +3889,7 @@ function drawLogs(){
   const common = {filters:1, rerender:drawLogs};
   if(logTab==='sessions') grid('g-sessions', [
     {k:'id', t:'紀錄編號', type:'int'},
-    {k:'email', t:'使用者'}, {k:'name', t:'姓名'}, {k:'dept', t:'部門'},
+    {k:'email', t:'使用者'}, {k:'name', t:'姓名'}, {k:'dept', t:'部門'}, {k:'role_name', t:'角色'},
     {k:'login_at', t:'登入時間'}, {k:'leave', t:'離開時間', h:s=>s.leave?esc(s.leave):'<span class="muted">—</span>'},
     {k:'dur', t:'使用時長', v:s=>s.dur, fv:s=>s.dur/60, h:s=>durText(s.dur), x:s=>hms(s.dur), num:1},
     {k:'state', t:'結束方式／狀態', h:stateTag},
@@ -3897,7 +3898,7 @@ function drawLogs(){
   ], ses, {...common, sort:'login_at', dir:-1, foot:1, empty:'此期間沒有登入紀錄'});
   if(logTab==='events') grid('g-events', [
     {k:'id', t:'紀錄編號', type:'int'},
-    {k:'at', t:'紀錄時間'}, {k:'user_email', t:'使用者'}, {k:'name', t:'姓名'}, {k:'dept', t:'部門'},
+    {k:'at', t:'紀錄時間'}, {k:'user_email', t:'使用者'}, {k:'name', t:'姓名'}, {k:'dept', t:'部門'}, {k:'role_name', t:'角色'},
     {k:'category', t:'類別', h:e=>e.category?`<span class="tag ${CAT_CLS[e.category]??''}">${esc(e.category)}</span>`:''},
     {k:'action', t:'使用行為'}, {k:'target', t:'對象'}, {k:'detail', t:'內容', w:1},
     {k:'session_login', t:'所屬登入時間'}, {k:'session_id', t:'登入紀錄編號', type:'int'},
@@ -3905,14 +3906,14 @@ function drawLogs(){
   ], evs, {...common, sort:'id', dir:-1, empty:'此期間沒有行為紀錄'});
   if(logTab==='stats'){
     const m = {};
-    const g = e => m[e] ||= {id:e, email:e, name:'', dept:'', n:0, dur:0, first:'', last:'', lastLeave:'', acts:0, view:0, change:0, io:0, fail:0, deny:0};
-    ses.forEach(s=>{ const x=g(s.email); x.name=s.name||x.name; x.dept=s.dept||x.dept; x.n++; x.dur+=s.dur||0;
+    const g = e => m[e] ||= {id:e, email:e, name:'', dept:'', role_name:'', n:0, dur:0, first:'', last:'', lastLeave:'', acts:0, view:0, change:0, io:0, fail:0, deny:0};
+    ses.forEach(s=>{ const x=g(s.email); x.name=s.name||x.name; x.dept=s.dept||x.dept; x.role_name=s.role_name||x.role_name; x.n++; x.dur+=s.dur||0;
       if(!x.first||s.login_at<x.first) x.first=s.login_at; if(s.login_at>x.last) x.last=s.login_at; if((s.leave||'')>x.lastLeave) x.lastLeave=s.leave||''; });
-    evs.forEach(e=>{ if(!e.user_email) return; const x=g(e.user_email); x.name=x.name||e.name||''; x.dept=x.dept||e.dept||''; x.acts++;
+    evs.forEach(e=>{ if(!e.user_email) return; const x=g(e.user_email); x.name=x.name||e.name||''; x.dept=x.dept||e.dept||''; x.role_name=x.role_name||e.role_name||''; x.acts++;
       if(e.category==='瀏覽查詢') x.view++; if(e.category==='資料異動') x.change++; if(e.category==='匯入匯出') x.io++;
       if(e.action==='登入失敗') x.fail++; if(e.category==='權限不足') x.deny++; });
     grid('g-stats', [
-      {k:'email', t:'使用者'}, {k:'name', t:'姓名'}, {k:'dept', t:'部門'},
+      {k:'email', t:'使用者'}, {k:'name', t:'姓名'}, {k:'dept', t:'部門'}, {k:'role_name', t:'角色'},
       {k:'n', t:'登入次數', type:'int', foot:'sum'},
       {k:'dur', t:'總使用時長', fv:x=>x.dur/60, h:x=>durText(x.dur), x:x=>hms(x.dur), num:1},
       {k:'avg', t:'平均每次時長', v:x=>x.n?x.dur/x.n:null, fv:x=>x.n?x.dur/x.n/60:null, h:x=>x.n?durText(x.dur/x.n):'', x:x=>x.n?hms(x.dur/x.n):'', num:1},

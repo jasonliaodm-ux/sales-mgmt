@@ -316,6 +316,8 @@ def run(log):
     kinds = {(x["category"], x["action"]) for x in ev}
     check("行為紀錄：登入、瀏覽、檢視明細、權限不足、登出",
           {("帳號登入", "登入"), ("瀏覽查詢", "瀏覽頁面"), ("瀏覽查詢", "檢視明細"), ("權限不足", "權限不足"), ("帳號登入", "登出")} <= kinds)
+    au = {x["email"]: x["role_name"] for x in call(A, "GET", "/api/admin/users")[1]["users"]}
+    check("使用紀錄帶出帳號目前的角色", au["amy@corp.com.tw"] and last["role_name"] == au["amy@corp.com.tw"] and all(x["role_name"] == au["amy@corp.com.tw"] for x in ev))
     check("行為紀錄可對應登入時間", all(x["session_login"] == last["login_at"] for x in ev))
     s, r = call(A, "GET", "/api/logs/events?from=2000-01-01&to=2000-01-31")
     check("依日期區間查詢", s == 200 and r["rows"] == [])

@@ -42,7 +42,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.102"
+APP_VERSION = "v0.103"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -8457,13 +8457,13 @@ class Handler(BaseHTTPRequestHandler):
             dto = (q.get("to") or today_str())[:10] + " 23:59:59"
             kind = parts[1] if len(parts) > 1 else ""
             if kind == "sessions":
-                out = rows(c.execute("""SELECT l.*, u.name, u.dept,
+                out = rows(c.execute("""SELECT l.*, u.name, u.dept, (SELECT name FROM roles WHERE id=u.role_id) AS role_name,
                         EXISTS(SELECT 1 FROM sessions s WHERE s.log_id=l.id AND s.expires>?) AS active
                         FROM session_log l LEFT JOIN users u ON u.id=l.user_id
                         WHERE l.login_at BETWEEN ? AND ? ORDER BY l.login_at DESC, l.id DESC LIMIT 50000""", (now(), dfrom, dto)))
                 return self.send_json({"rows": out, "now": now(), "active_minutes": ACTIVE_MINUTES})
             if kind == "events":
-                out = rows(c.execute("""SELECT a.*, u.name, u.dept, l.login_at AS session_login, l.ua
+                out = rows(c.execute("""SELECT a.*, u.name, u.dept, (SELECT name FROM roles WHERE id=u.role_id) AS role_name, l.login_at AS session_login, l.ua
                         FROM audit a LEFT JOIN users u ON u.email=a.user_email
                         LEFT JOIN session_log l ON l.id=a.session_id
                         WHERE a.at BETWEEN ? AND ? ORDER BY a.id DESC LIMIT 100000""", (dfrom, dto)))
