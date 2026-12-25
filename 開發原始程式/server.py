@@ -42,7 +42,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.101"
+APP_VERSION = "v0.102"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -653,6 +653,7 @@ def init_db():
         c.execute("CREATE INDEX IF NOT EXISTS ix_audit_par ON audit(rec_kind, rec_parent)")
         trash_purge(c)
         pm_tables(c)
+        fb_tables(c)
         for cat, vals in DEFAULT_OPTIONS.items():
             if not c.execute("SELECT 1 FROM options WHERE category=?", (cat,)).fetchone():
                 for i, v in enumerate(vals):
@@ -723,7 +724,7 @@ def set_setting(c, key, value):
 ACCOUNT_ACTS = {"登入", "登出", "登入失敗", "變更密碼", "重設密碼", "申請重設密碼", "申請帳號", "完成 Email 驗證", "初始設定", "閒置自動登出"}
 ADMIN_ACTS = {"新增人員", "修改人員", "刪除人員", "設定帳號", "授權開通", "刪除帳號", "重設他人密碼", "取消密碼重設申請", "解除鎖定", "修改寄信設定", "修改允許申請網域", "修改閒置自動登出",
               "新增帳號", "新增選單項目", "修改選單項目", "新增重要時程設定", "修改重要時程設定", "啟用重要時程設定", "停用重要時程設定", "調整重要時程排序", "刪除選單項目", "調整選單順序", "重新分類", "轉為第2階", "設定預設值", "設定年度應用領域", "取消年度應用領域設定", "建立年度應用領域", "移動第2階", "設定成案機率等級",
-              "新增角色", "修改角色", "刪除角色", "新增生命週期範本", "修改生命週期範本", "刪除生命週期範本"}
+              "更新反饋", "新增角色", "修改角色", "刪除角色", "新增生命週期範本", "修改生命週期範本", "刪除生命週期範本"}
 # 由管理後台「選單管理」維護的選單：類別 → (名稱, 使用此欄位的資料表欄位)
 ADMIN_OPTIONS = {"order_type": ("訂單類型", [("orders", "order_type", "已簽約訂單"), ("opportunities", "order_type", "機會案源")]),
                  "domain": ("應用領域", [("orders", "domain", "已簽約訂單"), ("opportunities", "domain", "機會案源")]),
@@ -5632,6 +5633,143 @@ def chg_snapshot_pm(o):
     return [{"label": PM_LABELS.get(k, k), "old": "", "new": str(o[k])} for k in PM_PROJ_FIELDS if o.get(k) not in (None, "")]
 
 
+# ================================================================ 使用反饋（v0.102）
+FEEDBACK_KEY = os.environ.get("FEEDBACK_KEY", "").strip()      # AI 處理反饋專用：只能讀反饋、更新處理狀態；本機沒有設定時由 fb_local_key() 產生
+FB_STATUS = ("待處理", "討論中", "已完成", "不調整", "已撤回")
+FB_OPEN = ("待處理", "討論中")                # 還沒處理完
+FB_LIMIT = 4000
+FB_SHOW = 200                                 # 面板最多顯示筆數
+FB_ADMIN = ("adm_backup", "adm_feedback")     # 只限系統管理者的頁面
+FB_PERM = {"pm_plan": "pm_gantt", "pm_graph": "pm_projects"}      # 沿用其他頁面權限的頁面
+FB_PAGES = dict({k: v for k, v in PAGE_NAMES.items() if k != "admin"}, pm_gantt="專案期程", pm_plan="甘特圖", pm_graph="專案關係圖（獨立視窗）",
+                adm_backup="資料備份", adm_feedback="使用反饋")
+FB_EDIT = (("reply", "處理說明", FB_LIMIT), ("reason", "判斷理由", FB_LIMIT), ("done_version", "完成版本號", 60))
+
+
+def fb_tables(c):
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY AUTOINCREMENT, no TEXT UNIQUE NOT NULL, at TEXT NOT NULL, user_id INTEGER, name TEXT, email TEXT,
+        role TEXT, status TEXT NOT NULL, page TEXT NOT NULL, url TEXT, title TEXT, version TEXT, screen TEXT, theme TEXT, pos TEXT, selector TEXT,
+        content TEXT NOT NULL, reply TEXT, reason TEXT, done_version TEXT, updated_by TEXT, updated_at TEXT);
+    CREATE INDEX IF NOT EXISTS ix_feedback ON feedback(page, status);
+    CREATE TABLE IF NOT EXISTS fb_seq(k TEXT PRIMARY KEY, n INTEGER NOT NULL);
+    """)
+    c.execute("INSERT OR IGNORE INTO fb_seq(k, n) VALUES('F', 0)")
+
+
+def fb_local_key():
+    """本機環境的讀取金鑰：第一次啟動時產生，放在資料庫旁的 feedback.key（不進 Git）"""
+    global FEEDBACK_KEY
+    if FEEDBACK_KEY or CLOUD or PG:
+        return
+    f = os.path.join(os.path.dirname(DB_PATH), "feedback.key")
+    try:
+        if os.path.exists(f):
+            with open(f, encoding="ascii") as fh:
+                FEEDBACK_KEY = fh.read().strip()
+        if not FEEDBACK_KEY:
+            k = secrets.token_urlsafe(32)
+            with open(f, "w", encoding="ascii") as fh:
+                fh.write(k)
+            FEEDBACK_KEY = k
+    except (OSError, ValueError) as e:
+        print("[使用反饋] 無法建立讀取金鑰，AI 將讀不到反饋：%r" % e)
+
+
+def fb_next_no(c):
+    """單號遞增、不重用：先 UPDATE 取得鎖（SQLite 鎖資料庫、PostgreSQL 鎖該列），同時送出也不會撞號"""
+    if not c.execute("UPDATE fb_seq SET n=n+1 WHERE k='F'").rowcount:
+        c.execute("INSERT INTO fb_seq(k, n) VALUES('F', 1)")
+    n = c.execute("SELECT n FROM fb_seq WHERE k='F'").fetchone()[0]
+    return "F-%03d" % n
+
+
+def fb_text(v, label, limit, required=False):
+    if v is not None and not isinstance(v, str):
+        raise ApiError("「%s」格式不正確，沒有存到" % label)
+    v = (v or "").replace("\x00", "").replace("\r\n", "\n").strip()
+    if required and not v:
+        raise ApiError("請填寫「%s」" % label)
+    if len(v) > limit:
+        raise ApiError("「%s」最多 %d 個字，目前 %d 個字，沒有存到" % (label, limit, len(v)))
+    return v or None
+
+
+def fb_page(user, p):
+    """只能讀寫自己看得到的頁面"""
+    if p in FB_ADMIN:
+        ok = user["role"] == "admin"
+    else:
+        ok = p in FB_PAGES and user_perms(user)[FB_PERM.get(p, p)].get("view")
+    if not ok:
+        raise ApiError("找不到這個頁面，或您沒有檢視權限", 403)
+    return p
+
+
+def fb_get(c, where, v):
+    r = c.execute("SELECT * FROM feedback WHERE %s=?" % where, (v,)).fetchone()
+    if not r:
+        raise ApiError("找不到這筆反饋", 404)
+    return dict(r)
+
+
+def fb_show(r):
+    r = dict(r)
+    r["page_name"] = FB_PAGES.get(r["page"], r["page"])
+    return r
+
+
+def fb_list(c):
+    return [fb_show(r) for r in c.execute("SELECT * FROM feedback ORDER BY id DESC").fetchall()]
+
+
+def fb_update(c, user, r, d, who, only_open=False):
+    """更新處理資訊；原始反饋內容沒有任何修改途徑"""
+    o = {}
+    if "status" in d:
+        if d["status"] not in FB_STATUS:
+            raise ApiError("狀態不正確，沒有存到")
+        o["status"] = d["status"]
+    for k, lab, lim in FB_EDIT:
+        if k in d:
+            o[k] = fb_text(d[k], lab, lim)
+    if o.get("status") == "已完成" and not (o.get("done_version") or r["done_version"]):
+        o["done_version"] = APP_VERSION
+    ch = [{"label": lab, "old": r[k] or "", "new": o[k] or ""} for k, lab in [("status", "狀態")] + [x[:2] for x in FB_EDIT]
+          if k in o and (o[k] or None) != (r[k] or None)]
+    if ch:
+        o.update(updated_by=who, updated_at=now())
+        sql, args = "UPDATE feedback SET %s WHERE id=?" % ",".join("%s=?" % k for k in o), list(o.values()) + [r["id"]]
+        if only_open:                          # 讀取後狀態已被別人改掉時不覆蓋
+            sql, args = sql + " AND status=?", args + [r["status"]]
+        if not c.execute(sql, args).rowcount:
+            raise ApiError("這筆反饋剛被更新過，沒有存到，請重新整理後再試", 409)
+        audit(c, user, "更新反饋", r["no"], "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch), rec=("feedback", r["id"]), changes=ch)
+    return fb_show(fb_get(c, "id", r["id"]))
+
+
+def fb_ai(c, method, no, q, d):
+    """AI 專用：讀取反饋、回寫處理結果；不提供帳號 Email，也讀不到其他資料"""
+    if method == "GET" and not no:
+        st = q.get("status")
+        if st and st not in FB_STATUS:
+            raise ApiError("狀態不正確")
+        out = [{k: v for k, v in r.items() if k not in ("id", "user_id", "email")} for r in reversed(fb_list(c)) if not st or r["status"] == st]
+        return {"version": APP_VERSION, "env": "雲端" if CLOUD else "本機", "count": len(out), "rows": out}
+    if method != "POST" or not no:
+        raise ApiError("not found", 404)
+    r, st = fb_get(c, "no", no), d.get("status")
+    if r["status"] not in FB_OPEN:
+        raise ApiError("%s 的狀態是「%s」，AI 不能再修改" % (no, r["status"]), 409)
+    if st not in FB_STATUS[:4]:
+        raise ApiError("狀態須為：待處理、討論中、已完成、不調整")
+    need = [("reason", "判斷理由")] + ([("reply", "處理說明")] if st in ("已完成", "不調整") else []) + ([("done_version", "完成版本號")] if st == "已完成" else [])
+    for k, lab in need:
+        fb_text(d.get(k), lab, FB_LIMIT, True)
+    d = {k: d[k] for k in ("status", "reply", "reason", "done_version") if d.get(k)}
+    return {k: v for k, v in fb_update(c, {"email": "AI 開發助理"}, r, d, "AI 開發助理", True).items() if k in ("no", "status", "updated_at")}
+
+
 # ================================================================ HTTP
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -5679,6 +5817,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True, "version": APP_VERSION, "db": "postgresql" if PG else "sqlite"})
             if p.startswith("/tasks/"):
                 return self.tasks(method, p[len("/tasks/"):])
+            m = re.fullmatch(r"/ai/feedback(?:/(F-\d{3,}))?", p)
+            if m:
+                return self.ai_feedback(method, m.group(1), q)
             if p.startswith("/api/"):
                 # 防止跨站請求：非 GET 一律要求自訂標頭
                 if method != "GET" and self.headers.get("X-Req") != "1":
@@ -6808,7 +6949,7 @@ class Handler(BaseHTTPRequestHandler):
         if not user:
             raise ApiError("請先登入", 401)
         res = parts[1] if len(parts) > 1 else ""
-        if res in ("audit", "backups"):                  # 原始稽核資料（除錯用）、資料備份：僅限系統管理者
+        if res in ("audit", "backups", "feedback"):      # 原始稽核資料（除錯用）、資料備份、使用反饋總覽：僅限系統管理者
             if user["role"] != "admin":
                 raise ApiError("僅限系統管理者", 403)
             return
@@ -6864,6 +7005,62 @@ class Handler(BaseHTTPRequestHandler):
                     trash_purge(c)
             bg(purge, "每日清除")
             return self.send_json({"ok": True, "started": "purge"})
+        raise ApiError("not found", 404)
+
+    def ai_feedback(self, method, no, q):
+        """AI 處理反饋（標頭 X-Feedback-Key）；不使用登入狀態"""
+        key = (self.headers.get("X-Feedback-Key") or "").encode("utf-8")
+        if not FEEDBACK_KEY or not hmac.compare_digest(key, FEEDBACK_KEY.encode("utf-8")):
+            raise ApiError("金鑰不正確，或伺服器尚未設定 FEEDBACK_KEY", 403)
+        if int(self.headers.get("Content-Length") or 0) > 65536:
+            raise ApiError("資料過大")
+        d = self.jbody()
+        if not isinstance(d, dict):
+            raise ApiError("資料格式錯誤")
+        REQ.sid, REQ.ip = None, client_ip(self)
+        with tx() as c:
+            r = fb_ai(c, method, no, q, d)
+        self.send_json(r)
+
+    def api_feedback(self, c, user, method, rid, sub):
+        """使用反饋：反饋人、角色、時間、單號一律由伺服器決定，不接受前端傳入"""
+        adm = user["role"] == "admin"
+        if method == "GET" and not rid:
+            p = fb_page(user, self.query.get("page"))
+            sql, args = "SELECT id, no, at, user_id, name, status, pos, content, reply FROM feedback WHERE page=?", [p]
+            if dom_scope(user)["view"] != "*":             # 只能看部分應用領域的帳號：反饋可能含其他領域的客戶、專案名稱，只給看自己送的
+                sql, args = sql + " AND user_id=?", args + [user["id"]]
+            out = rows(c.execute(sql + " ORDER BY id DESC", args))
+            for r in out:
+                r["mine"] = r.pop("user_id") == user["id"]
+                r["can_withdraw"] = (r["mine"] or adm) and r["status"] in FB_OPEN
+            return self.send_json({"page": p, "rows": out[:FB_SHOW], "total": len(out), "open": sum(r["status"] in FB_OPEN for r in out)})
+        if method == "POST" and not rid:
+            d = self.jbody()
+            if not isinstance(d, dict):
+                raise ApiError("資料格式錯誤")
+            p, content = fb_page(user, d.get("page")), fb_text(d.get("content"), "反饋內容", FB_LIMIT, True)
+
+            def cut(k, n):
+                return str(d.get(k) or "").replace("\x00", "").strip()[:n] or None
+
+            def size(k):
+                return max(0, min(99999, d[k])) if type(d.get(k)) is int else 0
+            o = {"no": fb_next_no(c), "at": now(), "user_id": user["id"], "name": user["name"] or user["email"], "email": user["email"],
+                 "role": user["role_name"] or "", "status": FB_STATUS[0], "page": p, "url": cut("url", 1000), "title": cut("title", 200),
+                 "version": cut("version", 20) or APP_VERSION, "screen": "%d×%d" % (size("w"), size("h")), "theme": "暗色" if d.get("dark") is True else "亮色",
+                 "pos": cut("pos", 500) or "整頁", "selector": cut("selector", 1000), "content": content}
+            i = c.execute("INSERT INTO feedback(%s) VALUES(%s)" % (",".join(o), ",".join("?" * len(o))), list(o.values())).lastrowid
+            audit(c, user, "送出反饋", o["no"], FB_PAGES[p], rec=("feedback", i))
+            return self.send_json({"no": o["no"]})
+        if method == "POST" and rid and sub == "withdraw":
+            r = fb_get(c, "id", rid)
+            if r["user_id"] != user["id"] and not adm:
+                raise ApiError("只有本人或系統管理者可以撤回", 403)
+            if r["status"] not in FB_OPEN:
+                raise ApiError("這筆反饋的狀態是「%s」，不能撤回" % r["status"], 409)
+            fb_update(c, user, r, {"status": "已撤回"}, user["name"] or user["email"], True)
+            return self.send_json({"ok": True})
         raise ApiError("not found", 404)
 
     def backup_full(self, c, user):
@@ -6931,6 +7128,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError("請先變更初始密碼", 428)
             if res == "pm":
                 return self.api_pm(c, user, method, parts)
+            if res == "feedback":
+                return self.api_feedback(c, user, method, rid, sub)
             return self.api_data(c, user, method, res, rid, sub, parts)
 
     def admin_impact(self, c, user, method, parts, imp):
@@ -8096,6 +8295,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if res == "audit" and method == "GET":
             return self.send_json(rows(c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 2000")))
+        if res == "feedback":                            # 使用反饋總覽（v0.102）：可改狀態與處理資訊，不能改原始內容
+            if method == "GET" and not rid:
+                return self.send_json({"rows": fb_list(c), "status": list(FB_STATUS), "open": list(FB_OPEN), "limit": FB_LIMIT})
+            if method == "PUT" and rid:
+                d = self.jbody()
+                if not isinstance(d, dict):
+                    raise ApiError("資料格式錯誤")
+                return self.send_json(fb_update(c, user, fb_get(c, "id", rid), d, user["name"] or user["email"]))
         if res == "backups":
             bid = rid
             if method == "GET" and len(parts) > 1 and parts[1] == "full":
@@ -8193,6 +8400,17 @@ class Handler(BaseHTTPRequestHandler):
                                     FROM audit a LEFT JOIN users u ON u.email=a.user_email
                                     WHERE (a.rec_kind='pm_projects' AND a.rec_id=?) OR (a.rec_kind IN ('pm_checks','pm_members') AND a.rec_parent=?)
                                     ORDER BY a.id DESC LIMIT 500""", (hid, hid)))
+            for x in out:
+                x["changes"] = json.loads(x["changes"]) if x["changes"] else []
+            return self.send_json({"rows": hist_names(c, out)})
+        if res == "history" and method == "GET" and len(parts) > 2 and parts[1] == "feedback":      # 使用反饋（僅限系統管理者）
+            if user["role"] != "admin":
+                raise ApiError("僅限系統管理者", 403)
+            hid = int(parts[2]) if parts[2].isdigit() else 0
+            fb_get(c, "id", hid)
+            out = rows(c.execute("""SELECT a.at, a.user_email, u.name AS user_name, a.action, a.target, a.detail, a.rec_kind, a.changes
+                                    FROM audit a LEFT JOIN users u ON u.email=a.user_email
+                                    WHERE a.rec_kind='feedback' AND a.rec_id=? ORDER BY a.id DESC LIMIT 500""", (hid,)))
             for x in out:
                 x["changes"] = json.loads(x["changes"]) if x["changes"] else []
             return self.send_json({"rows": hist_names(c, out)})
@@ -8936,6 +9154,7 @@ def main():
     if arg("--data"):
         DB_PATH = os.path.join(os.path.abspath(arg("--data")), "sales.db")
     init_db()
+    fb_local_key()
     if arg("--restore"):
         backup_restore(arg("--restore"), force="--force" in sys.argv)
         return

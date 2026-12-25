@@ -624,6 +624,24 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 .ptpath .arr{color:#9aa6b6;padding-left:18px;line-height:1}
 .ptchips{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.ptchips .c{border:1px solid #dfe5ee;border-radius:14px;padding:2px 10px;background:#fafcff}
 .ptchips .c.us{background:#eaf6ee;border-color:#b9e0c5;font-weight:600}
+/* ---------- 使用反饋（v0.102）：浮動按鈕、面板、選位置、總覽 */
+#fb{--fb-up:0px}
+#fb-btn{position:fixed;z-index:310;right:calc(20px + env(safe-area-inset-right));bottom:calc(20px + env(safe-area-inset-bottom) + var(--fb-up));display:flex;align-items:center;gap:6px;border-radius:20px;box-shadow:0 4px 14px rgba(20,35,61,.33)}
+#fb-btn .badge{margin:0}
+#fb-panel{position:fixed;z-index:3500;right:calc(20px + env(safe-area-inset-right));bottom:calc(20px + env(safe-area-inset-bottom));width:min(400px,calc(100vw - 20px));max-height:min(680px,calc(100vh - 88px));max-height:min(680px,calc(100dvh - 88px));display:flex;flex-direction:column;background:#fff;border:1px solid #cdd3dd;border-radius:12px;box-shadow:0 10px 40px rgba(0,0,0,.2)}
+#fb-panel .hd{flex:none;display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line)}#fb-panel .hd b{font-size:15px}#fb-panel .hd .muted{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+#fb-panel .bd{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 16px;display:grid;grid-auto-rows:max-content;gap:8px}#fb-panel .bd>*{min-width:0}#fb-text{min-height:92px}
+.fb-to{display:flex;gap:8px;flex-wrap:wrap}.fb-to button.on{background:var(--pri-2);border-color:var(--pri);color:var(--pri);font-weight:600}
+#fb-pos{font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}.fb-send{display:flex;align-items:center;gap:8px}.fb-send .sp{flex:1}#fb-count{font-size:12px}#fb-err{color:var(--bad);font-size:13px;overflow-wrap:anywhere}#fb-err:empty{display:none}
+#fb-panel h3{margin:6px 0 0}#fb-list>div{padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.fb-top{display:flex;align-items:center;gap:8px}.fb-top .sp{flex:1}.fb-top button{padding:2px 10px;font-size:12.5px}.fb-meta{font-size:12px;color:var(--muted);margin-top:3px}.fb-txt{white-space:pre-wrap;margin-top:4px;line-height:1.6}.fb-reply{background:var(--pri-2);border-radius:6px;padding:6px 9px;margin-top:6px;white-space:pre-wrap;line-height:1.6}
+#fb-tip{position:fixed;z-index:3600;top:68px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;width:max-content;max-width:calc(100vw - 20px);background:#14233d;color:#fff;border-radius:8px;padding:8px 10px 8px 16px;box-shadow:0 6px 24px rgba(0,0,0,.25)}#fb-tip{pointer-events:none}#fb-tip button{color:var(--ink);pointer-events:auto}#fb-tip.low{top:auto;bottom:24px}
+.fb-frame{position:fixed;z-index:3400;pointer-events:none;border:3px solid var(--pri);border-radius:4px}#fb-hover{border-color:#f59e0b}
+html.fb-picking,html.fb-picking *{cursor:crosshair!important}
+#pres.on~#fb{display:none}body.fb-in .toast{bottom:calc(72px + env(safe-area-inset-bottom))}
+.fb-st{display:grid;gap:2px;min-width:104px}.fb-ok{font-size:12px;color:var(--ok)}.fb-ok.err{color:var(--bad)}.fb-ok:empty{display:none}
+.fb-clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;min-width:140px;max-width:320px}
+@media(max-width:820px){.fb-l{display:none}#fb-btn{min-width:46px;min-height:46px;justify-content:center;border-radius:23px;right:calc(12px + env(safe-area-inset-right));bottom:calc(12px + env(safe-area-inset-bottom) + var(--fb-up))}#fb-panel{right:10px;bottom:calc(10px + env(safe-area-inset-bottom))}#fb-panel textarea{font-size:16px}main{padding-bottom:84px}body.fb-in .modal .bd{padding-bottom:68px}body.fb-in .toast{right:12px;left:12px}}
 </style>
 </head>
 <body>
@@ -996,7 +1014,7 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
 <section class="page" id="p-admin">
   <div class="bar"><h2>管理後台</h2></div>
   <div class="tabs" id="adm-tabs">
-    <button data-t="users" class="on">帳號管理</button><button data-t="roles">角色管理</button><button data-t="staff">人員管理</button><button data-t="options">選單管理</button><button data-t="prob">成案機率等級</button><button data-t="config">系統設定</button><button data-t="backup">資料備份</button>
+    <button data-t="users" class="on">帳號管理</button><button data-t="roles">角色管理</button><button data-t="staff">人員管理</button><button data-t="options">選單管理</button><button data-t="prob">成案機率等級</button><button data-t="config">系統設定</button><button data-t="backup">資料備份</button><button data-t="feedback">使用反饋</button>
   </div>
   <div id="adm-users">
     <div class="bar">
@@ -1110,6 +1128,17 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
     <div class="note" style="margin-top:8px">每日與手動備份含全部資料（帳號、訂單、收款、案源、專案、使用紀錄等），<b>不含附件檔案內容</b>；格式為 gzip 壓縮的 JSON，保留最近 30 份，每月 1 號的備份永久保留。附件請用「下載完整備份（含附件）」存到電腦，建議每月一次。
       還原：在電腦上執行 <code>python server.py --restore 備份檔.json.gz</code>（還原到目前的資料庫；已有資料時須加 <code>--force</code>，會先清空再寫入；用不含附件的備份還原時，資料庫裡現有的附件會保留）。僅系統管理者可使用本頁。</div>
   </div>
+  <div id="adm-feedback" class="hidden">
+    <div class="bar">
+      <input id="fba-q" placeholder="搜尋單號／內容／位置／說明" style="width:230px">
+      <select id="fba-status" title="依狀態篩選；預設只看還沒處理完的"></select><select id="fba-page"></select><select id="fba-name"></select>
+      <span class="sp"></span>
+      <button onclick="colSettings('fba-table')"><span class="bi">⚙</span> 欄位</button>
+      <button onclick="exportGrid('fba-table','使用反饋','admin')">匯出 ▾</button>
+    </div>
+    <div class="tw"><table id="fba-table"></table></div>
+    <div class="note">狀態選了就儲存。雙擊資料可查看完整內容、填寫處理說明與判斷理由；使用者送出的原始內容不能修改。處理說明反饋人看得到，判斷理由只有系統管理者看得到。</div>
+  </div>
 </section>
 </main>
 </div>
@@ -1128,6 +1157,23 @@ input.bad{border-color:#c0392b!important;box-shadow:0 0 0 2px rgba(192,57,43,.15
   <div class="pz-body" id="pz-body"></div>
   <span class="pz-nav l" id="pz-prev" onclick="presGo(-1)" title="上一頁（←）">‹</span><span class="pz-nav r" id="pz-next" onclick="presGo(1)" title="下一頁（→）">›</span>
   <div class="pz-foot"><span>點畫面右側或按 → 下一頁｜點左側或按 ← 上一頁｜Esc 離開</span><span class="sp"></span><div class="pz-dots" id="pz-dots"></div><span class="sp"></span><span id="pz-ver"></span></div>
+</div>
+
+<div id="fb" class="hidden">
+  <button id="fb-btn" class="pri" data-fb="open" aria-expanded="false" aria-controls="fb-panel" title="使用反饋"><span aria-hidden="true">✎</span><span class="fb-l">使用反饋</span><span class="badge hidden" id="fb-n"></span></button>
+  <section id="fb-panel" class="hidden" role="dialog" aria-label="使用反饋">
+    <div class="hd"><b>使用反饋</b><span class="muted" id="fb-page"></span><button class="x" data-fb="close" aria-label="關閉" title="關閉（Esc）">×</button></div>
+    <div class="bd">
+      <div class="fb-to"><button data-fb="whole" id="fb-whole">整頁</button><button data-fb="pick" id="fb-pick">指著畫面選位置</button></div>
+      <div id="fb-pos"></div>
+      <textarea id="fb-text" rows="4" aria-label="反饋內容" placeholder="想怎麼調整、為什麼"></textarea>
+      <div class="fb-send"><span class="muted" id="fb-count"></span><span class="sp"></span><button class="pri" data-fb="send" id="fb-send">送出</button></div>
+      <div id="fb-err" role="alert"></div>
+      <h3>這一頁的反饋</h3><div id="fb-list"></div>
+    </div>
+  </section>
+  <div id="fb-tip" class="hidden" role="status"><span>點畫面上要說的地方，Esc 取消</span><button data-fb="unpick">取消</button></div>
+  <div id="fb-mark" class="fb-frame hidden"></div><div id="fb-hover" class="fb-frame hidden"></div>
 </div>
 <script>
 // ======================================================= 共用工具
@@ -1175,7 +1221,7 @@ const nowStr = () => { const d=new Date(); return new Date(d-d.getTimezoneOffset
 const can = (p,a='view') => !!(S.me && S.me.perms && S.me.perms[p] && S.me.perms[p][a]);
 const isAdmin = () => !!(S.me && S.me.role==='admin');
 // 管理後台各頁籤與對應權限
-const ADM_TABS = [['users','adm_users','帳號管理'], ['roles','adm_roles','角色管理'], ['staff','adm_staff','人員管理'], ['options','adm_options','選單管理'], ['prob','adm_prob','成案機率等級'], ['config','adm_config','系統設定'], ['backup','__sysadmin','資料備份']];
+const ADM_TABS = [['users','adm_users','帳號管理'], ['roles','adm_roles','角色管理'], ['staff','adm_staff','人員管理'], ['options','adm_options','選單管理'], ['prob','adm_prob','成案機率等級'], ['config','adm_config','系統設定'], ['backup','__sysadmin','資料備份'], ['feedback','__sysadmin','使用反饋']];
 const admOK = () => ADM_TABS.some(([, p])=>can(p));
 
 // 管理後台會改到既有訂單／案源的設定異動：先試跑取得影響清單，請使用者批次或逐條確認後才正式執行
@@ -1649,7 +1695,7 @@ async function saveCols(id, reset){
 const verLine = () => S.version ? `<div class="ver">業績管理系統 ${esc(S.version)}${S.stage?'（'+esc(S.stage)+'）':''}</div>` : '';
 // ======================================================= 登入／申請
 function showAuth(view, ctx={}){
-  $('app').classList.add('hidden'); $('auth').classList.remove('hidden'); closeModal();
+  $('app').classList.add('hidden'); $('auth').classList.remove('hidden'); closeModal(); FB.off();
   const A = $('authcard'), msg = ctx.msg ? `<div class="msg ${ctx.type||'info'}">${esc(ctx.msg)}</div>` : '';
   const f = (lb, name, type='text', v='', ph='') => `<div class="f"><label>${lb}</label><input name="${name}" type="${type}" value="${esc(v)}" placeholder="${ph}" autocomplete="${type==='password'?'new-password':'on'}"></div>`;
   const link = (t, v) => `<a onclick="showAuth('${v}',{email:authVal('email')})">${t}</a>`;
@@ -1730,7 +1776,7 @@ async function doReset(){
        showAuth('login',{email, msg:'密碼已重設，請以新密碼登入。', type:'ok'}); }
   catch(e){ authErr('reset', e); }
 }
-async function logout(){ S.lastPage=null; await send('/api/auth/logout','POST').catch(()=>{}); S.me=null; showAuth('login',{msg:'已登出。'}); }
+async function logout(){ S.lastPage=null; await send('/api/auth/logout','POST').catch(()=>{}); FB.forget(); S.me=null; showAuth('login',{msg:'已登出。'}); }
 function changePassword(){
   openModal('變更密碼', fld('目前密碼', inp('old','', 'password'), 1) + fld('新密碼（至少 8 碼，含英文與數字）', inp('new','', 'password')) + fld('確認新密碼', inp('new2','', 'password')),
     `<span class="sp"></span><button onclick="closeModal()">取消</button><button class="pri" onclick="savePassword()">變更</button>`);
@@ -1785,7 +1831,7 @@ async function idleLogout(auto){
 function idleAfterOut(auto, min, gx){
   S.me = null; S.lastPage = null; idleWarnHide(); closeModal?.();
   const msg = auto ? `閒置超過 ${min} 分鐘，已自動登出。` : '已登出。';
-  if(gx){ $('gx').innerHTML = `<div class="gx-msg">${msg}<br><button class="pri" onclick="location.replace(location.pathname)">重新登入</button> <button onclick="window.close()">關閉視窗</button></div>`; S.gx = null; return; }
+  if(gx){ FB.off(); $('gx').innerHTML = `<div class="gx-msg">${msg}<br><button class="pri" onclick="location.replace(location.pathname)">重新登入</button> <button onclick="window.close()">關閉視窗</button></div>`; S.gx = null; return; }
   showAuth('login', {msg});
 }
 window.addEventListener('storage', ev=>{
@@ -1904,6 +1950,7 @@ function render(){
   if(p!==S.lastPage){ S.lastPage=p; track('瀏覽頁面', (PAGE_DEF.find(x=>x[0]===p)||[])[1]); }
   ({dashboard:renderDash, revenue:renderRev, orders:renderOrders, payments:renderPayments, opps:()=>{ renderOpps(); if(S.aview==='logs') renderOppLogTable(); }, settings:renderSettings, logs:renderLogs, convert:renderConvert, trash:renderTrash, admin:renderAdmin,
     pm_dash:renderPmDash, pm_projects:renderPmProjects, pm_gantt:renderPmGantt, pm_plan:renderPmPlan, pm_load:renderPmLoad, pm_templates:renderPmTemplates, pm_contracts:renderPmContracts}[p])();
+  FB.sync();
 }
 window.addEventListener('hashchange', ()=>{
   if(S.gx) return;                                       // 關係圖獨立視窗不切換頁面
@@ -5425,6 +5472,7 @@ async function gxBoot(pid, scope='', edit=true){
     if(!S.gx.bu){ S.gx.bu = 1; window.addEventListener('beforeunload', ev=>{ if(S.pmg && S.pmg.edit && pmgDirty()){ ev.preventDefault(); ev.returnValue = ''; } }); }   // 未儲存時離開先提醒
     track('開啟', edit ? '專案關係圖編輯器' : '專案人員組織圖', p.project.case_id + '｜' + what);
     edit ? gxRender() : gxRenderView();
+    FB.sync();
   }catch(e){ box.innerHTML = `<div class="gx-msg">${esc(e.message)}<br><button onclick="window.close()">關閉視窗</button></div>`; }
 }
 async function gxReload(){ const v = S.pmg && S.pmg.view; await gxBoot(S.gx.pid, S.gx.scope, S.gx.edit); if(v && S.pmg){ S.pmg.view = v; pmgApplyView(); } }
@@ -6916,7 +6964,8 @@ function renderAdmin(){
   document.querySelectorAll('#adm-tabs button').forEach(b=>{ b.classList.toggle('on', b.dataset.t===admTab); b.classList.toggle('hidden', !ok.includes(b.dataset.t)); });
   ADM_TABS.forEach(([t])=>$('adm-'+t).classList.toggle('hidden', t!==admTab));
   if(!admTab) return;
-  ({users:renderUsers, roles:renderRoles, staff:renderStaff, options:renderOptMgr, prob:renderProbLevels, config:renderConfig, backup:renderBackups})[admTab]();
+  ({users:renderUsers, roles:renderRoles, staff:renderStaff, options:renderOptMgr, prob:renderProbLevels, config:renderConfig, backup:renderBackups, feedback:renderFeedback})[admTab]();
+  FB.sync();
   if(admTab==='config') $('adm-config').querySelectorAll('input,select,textarea').forEach(e=>e.disabled = !can('adm_config','edit'));
 }
 const isLocked = u => u.locked_until && u.locked_until > nowStr();
@@ -7569,6 +7618,229 @@ async function cvExport(){
     if(!r.ok) throw new Error((await r.json().catch(()=>({}))).error || ('HTTP '+r.status));
     saveBlob(await r.blob(), `${CV_KINDS.find(k=>k[0]===V.kind)[1]}_轉換_${new Date().toISOString().slice(0,10)}.xlsx`); toast('已下載轉換後的 Excel');
   }catch(e){ toast(e.message,1); }
+}
+
+// ======================================================= 使用反饋（v0.102）：掛在共用版面，各頁不需另外加
+const FB = (()=>{
+  const box = $('fb'), panel = $('fb-panel'), text = $('fb-text'), btn = $('fb-btn'), KEY = 'fb.draft', LIMIT = 4000;
+  let at = '', data = null, bad = '', seq = 0, pick = null, picking = false, hover = null, busy = false, swallow = 0, raf = 0;
+  const clean = s => String(s||'').replace(/\s+/g,' ').trim(), cut = (s, n=40) => s.length>n ? s.slice(0,n)+'…' : s;
+  const shownEl = e => !!e && e.getClientRects().length>0;
+  // ---------- 目前頁面：管理後台每個分頁各算一頁；關係圖獨立視窗為 pm_graph
+  const pageKey = () => { if(S.gx) return 'pm_graph'; const p = page(); return p==='admin' ? 'adm_'+admTab : p; };
+  const pageName = k => k==='pm_graph' ? '專案關係圖' : k.startsWith('adm_') ? '管理後台／'+((ADM_TABS.find(x=>x[0]===k.slice(4))||[])[2]||'') : (PAGE_DEF.find(x=>x[0]===k)||[])[1] || k;
+  // ---------- 草稿：只存在這個分頁，換頁或逾時登出都保留，自行登出才清除
+  function save(){ try{ text.value ? sessionStorage.setItem(KEY, JSON.stringify({u:S.me && S.me.id, t:text.value})) : sessionStorage.removeItem(KEY); }catch(_){} }
+  function count(){ const n = [...text.value].length; $('fb-count').textContent = n ? `${n.toLocaleString()}／${LIMIT.toLocaleString()} 字` : ''; $('fb-count').style.color = n>LIMIT ? 'var(--bad)' : ''; }
+
+  // ---------- 描述點到的元素：給人看的位置＋給 AI 定位用的 selector
+  const own = e => { const c = e.cloneNode(true); c.querySelectorAll('input,select,textarea,.ar,.badge,.fw,[aria-hidden=true]').forEach(x=>x.remove()); return clean(c.textContent); };
+  function selector(e){
+    const o = [];
+    for(let n=0; e && e!==document.documentElement && n<5; n++, e=e.parentElement){
+      if(e.id){ o.unshift('#'+CSS.escape(e.id)); break; }
+      const t = e.localName, c = [...e.classList].map(x=>'.'+CSS.escape(x)).join(''), k = e.parentElement ? [...e.parentElement.children].filter(x=>x.localName===t) : [e];
+      o.unshift(t + c + (k.length>1 ? `:nth-of-type(${k.indexOf(e)+1})` : ''));
+    }
+    return o.join(' > ');
+  }
+  function openTitle(){ return $('imp-mask') ? '異動影響確認' : $('mask').classList.contains('on') ? clean($('m-title').textContent) : ''; }
+  function pageCtx(){       // 頁面內的明細（例：專案「PM-001 …」的「關係圖」分頁）：網址看不出來，另外記錄
+    if(S.gx) return clean(document.title);
+    const sec = document.querySelector('.page.on'), h = sec && [...sec.querySelectorAll('.bar h2')].find(shownEl), t = sec && [...sec.querySelectorAll('#pm-tabs button.on')].find(shownEl);
+    return [h ? clean(h.textContent) : pageName(at), at.startsWith('adm_') ? pageName(at).split('／')[1] : '', t ? own(t).replace(/\s*\d+$/,'') : ''].filter(Boolean).join(' › ');
+  }
+  const ROW_KEYS = [/^(專案名稱|合約名稱|案件ID|專案編號|單號)$/, /^(客戶|客戶名稱|姓名|中文姓名|Email|角色名稱|名稱)$/];
+  function describe(e){
+    const o = [], add = s => { if(s && o[o.length-1]!==s) o.push(s); };
+    if(e.closest('#mask,#imp-mask')) add('視窗「' + cut(openTitle()) + '」');
+    else if(e.closest('header')) add('頁首'); else add(pageCtx());
+    const card = e.closest('.card,.gapbox,details'), h = card && card!==e && card.querySelector('h3,.lb,summary'); if(h && !h.contains(e)) add(cut(own(h)));
+    const td = e.closest('td,th'), tr = td && td.closest('tr'), tb = tr && tr.closest('table');
+    if(tb && tb.tHead && tb.tHead.rows[0]){
+      const hs = [...tb.tHead.rows[0].cells].map(own), sec = tr.parentElement.tagName;
+      if(sec==='TFOOT') add('合計列');
+      else if(td.classList.contains('empty')) add('空白清單提示');
+      else{
+        let col = 0; for(let x=td.previousElementSibling; x; x=x.previousElementSibling) col += x.colSpan||1;
+        if(hs[col]) add(`欄「${cut(hs[col])}」`);
+        if(sec==='THEAD') add(tr.classList.contains('flt') ? '篩選列' : '標題列');
+        else{
+          let i = -1; for(const re of ROW_KEYS){ i = hs.findIndex((x,n)=>re.test(x) && tr.cells[n] && own(tr.cells[n])); if(i>=0) break; }
+          if(i<0) i = hs.findIndex((x,n)=>x && x!=='序號' && tr.cells[n] && own(tr.cells[n]));
+          add(i>=0 ? `列「${cut(own(tr.cells[i]))}」` : `第 ${tr.sectionRowIndex+1} 列`);
+        }
+      }
+    }else if(tr && tr.cells[0] && tr.cells[0]!==td) add(`欄「${cut(own(tr.cells[0]))}」`);
+    const f = e.closest('.f'), lb = f && f.querySelector('label'); if(lb && !td) add(`欄「${cut(own(lb))}」`);
+    // 不記錄使用者填在欄位裡的內容
+    if(e.matches('input,select,textarea,option')) add(lb ? '輸入框' : `輸入框「${cut(clean(e.placeholder || (e.options && e.options[0] ? e.options[0].text : '') || e.title || e.id))}」`);
+    else{ const b = e.closest('button,a,label') || e, t = own(b.children && b.children.length>6 ? e : b) || clean(e.getAttribute('title') || e.getAttribute('aria-label'));
+      if(t) add(`「${cut(t)}」`); else if(e.closest('svg')) add('圖表'); }
+    return o.join(' › ').slice(0,500);
+  }
+
+  // ---------- 外框（疊在畫面上，不改動頁面元素）
+  function frame(id, el){ const f = $(id), r = el && el.isConnected && shownEl(el) ? el.getBoundingClientRect() : null; f.classList.toggle('hidden', !r);
+    if(r) Object.assign(f.style, {left:r.left-2+'px', top:r.top-2+'px', width:r.width+4+'px', height:r.height+4+'px'}); }
+  function frames(){
+    const m = pick && !panel.classList.contains('hidden');
+    if(m && !pick.el.isConnected){ try{ pick.el = document.querySelector(pick.sel) || pick.el; }catch(_){} }     // 清單重畫後重新找到同一個位置
+    frame('fb-mark', m ? pick.el : null); frame('fb-hover', picking ? hover : null);
+    raf = m || picking ? requestAnimationFrame(frames) : 0;
+  }
+  const paint = () => { if(raf) cancelAnimationFrame(raf); frames(); };
+
+  // ---------- 選位置：在 window 的 capture 階段攔截，原本的連結、按鈕、表單都不會動作
+  function start(){ picking = true; pick = null; hover = null; show(false); btn.classList.add('hidden'); $('fb-tip').classList.remove('hidden'); document.documentElement.classList.add('fb-picking'); if(document.activeElement) document.activeElement.blur(); paint(); }
+  function stop(e){
+    picking = false; hover = null; swallow = e ? Date.now()+500 : 0; $('fb-tip').classList.add('hidden'); btn.classList.remove('hidden'); document.documentElement.classList.remove('fb-picking');
+    if(e) pick = {el:e, pos:describe(e), sel:selector(e)};
+    show(true); target(); text.focus({preventScroll:true});
+  }
+  const mine = e => e.target instanceof Node && box.contains(e.target);
+  function block(e){
+    if(mine(e) || (!picking && (Date.now()>swallow || !/^(click|mouseup|mousedown|dblclick|submit)$/.test(e.type)))) return;
+    if(e.cancelable) e.preventDefault(); e.stopImmediatePropagation();
+    if(!picking || !(e.target instanceof Element) || e.target===document.documentElement) return;
+    if(e.type==='click' || (e.type==='pointerup' && e.target.closest('select,:disabled'))) stop(e.target);      // 下拉選單、停用的按鈕不會送出 click
+  }
+  ['pointerdown','pointerup','mousedown','mouseup','click','dblclick','auxclick','contextmenu','submit','dragstart','change'].forEach(t=>window.addEventListener(t, block, true));
+  window.addEventListener('pointermove', e=>{ if(!picking) return; $('fb-tip').classList.toggle('low', e.clientY<innerHeight/2 && !mine(e));      // 提示避開滑鼠所在的半邊
+    hover = mine(e) || !(e.target instanceof Element) ? null : e.target; }, true);
+  window.addEventListener('keydown', e=>{
+    if(e.isComposing || e.keyCode===229 || idleWarnOn) return;
+    if(e.key==='Escape' && (picking || !panel.classList.contains('hidden'))){ e.preventDefault(); e.stopImmediatePropagation(); picking ? stop() : close(); }
+    else if(picking && (e.key==='Enter' || e.key===' ') && !mine(e)){ e.preventDefault(); e.stopImmediatePropagation(); }
+    else if(!picking && panel.contains(e.target)){ idleMark(); e.stopPropagation(); }       // 面板內打字不觸發頁面快速鍵（例：關係圖的 Delete、Ctrl＋Z）
+  }, true);
+
+  // ---------- 面板
+  function show(v){ panel.classList.toggle('hidden', !v); btn.style.visibility = v ? 'hidden' : ''; btn.setAttribute('aria-expanded', v); }
+  function close(){ show(false); paint(); btn.focus(); }
+  function target(){
+    $('fb-whole').classList.toggle('on', !pick); $('fb-pick').classList.toggle('on', !!pick); $('fb-pick').textContent = pick ? '重新選位置' : '指著畫面選位置';
+    $('fb-pos').textContent = pick ? '位置：'+pick.pos : '對整個頁面的反饋'; paint();
+  }
+  const FB_TAG = {'待處理':'warn', '討論中':'', '已完成':'ok', '不調整':'gray', '已撤回':'gray'};
+  const tag = st => `<span class="tag ${FB_TAG[st]||''}">${esc(st)}</span>`;
+  function draw(){
+    const n = data ? data.open : 0; $('fb-n').textContent = n; $('fb-n').classList.toggle('hidden', !n); btn.title = n ? `使用反饋（這一頁有 ${n} 筆還沒處理完）` : '使用反饋';
+    $('fb-page').textContent = at ? pageName(at) : '';
+    $('fb-list').innerHTML = bad ? `<div><span class="neg">${esc(bad)}</span> <button data-fb="load">重試</button></div>` : !data ? '<div class="muted">讀取中…</div>' : !data.rows.length ? '<div class="muted">還沒有反饋。</div>' :
+      data.rows.map(r=>`<div><div class="fb-top"><b>${esc(r.no)}</b>${tag(r.status)}<span class="sp"></span>${r.can_withdraw ? `<button data-fb="withdraw" data-id="${r.id}" data-no="${esc(r.no)}">撤回</button>` : ''}</div>
+        <div class="fb-meta">${esc(r.at.slice(0,16))}　${esc(r.name)}　${esc(r.pos)}</div><div class="fb-txt">${esc(r.content)}</div>${r.reply ? `<div class="fb-reply"><b>處理說明</b>　${esc(r.reply)}</div>` : ''}</div>`).join('') +
+      (data.total>data.rows.length ? `<div class="muted">只顯示最近 ${data.rows.length} 筆，共 ${data.total} 筆</div>` : '');
+  }
+  const why = e => e instanceof TypeError ? '連不到伺服器，請確認網路後再試' : (e.message || '請再試一次');
+  async function load(){
+    const p = at, n = ++seq; if(!p) return; bad = '';
+    try{ const d = await api('/api/feedback?page='+encodeURIComponent(p)); if(n!==seq || p!==at) return; data = d; }
+    catch(e){ if(n!==seq) return; data = null; bad = '無法讀取反饋：'+why(e); }
+    draw();
+  }
+  async function submit(){
+    if(busy) return; const er = $('fb-err'), v = text.value.trim(), b = $('fb-send'); er.textContent = '';
+    if(!v){ er.textContent = '請填寫反饋內容'; return text.focus(); }
+    if([...v].length>LIMIT){ er.textContent = `最多 ${LIMIT.toLocaleString()} 個字，還沒有存到`; return; }
+    const o = openTitle(), ctx = o ? `開啟中：${o}` : pageCtx(), whole = ctx===pageName(at) || ctx===pageName(at).split('／').join(' › ') ? '整頁' : `整頁（${ctx}）`, sent = text.value;
+    busy = true; b.disabled = true; b.textContent = '送出中…';
+    try{
+      const r = await send('/api/feedback', 'POST', {page:at, url:location.href, title:`${pageName(at)}｜${document.title}`, version:PAGE_VER.startsWith('v') ? PAGE_VER : S.version, w:innerWidth, h:innerHeight,
+        dark:matchMedia('(prefers-color-scheme: dark)').matches, pos:pick ? pick.pos : whole, selector:pick ? pick.sel : '', content:v});
+      if(text.value===sent) text.value = ''; pick = null; save(); count(); target(); toast(`已送出 ${r.no}`); if(at==='adm_feedback') renderFeedback(); await load();
+    }catch(e){ er.textContent = `沒有存到，內容還保留在上面。${why(e)}`; }
+    busy = false; b.disabled = false; b.textContent = '送出';
+  }
+  async function withdraw(b){
+    if(!confirm(`撤回 ${b.dataset.no}？\n紀錄會保留，狀態改為「已撤回」。`)) return;
+    try{ await send(`/api/feedback/${b.dataset.id}/withdraw`, 'POST'); toast('已撤回'); if(at==='adm_feedback') renderFeedback(); }catch(e){ toast(why(e),1); }
+    load();
+  }
+  const act = {open:()=>{ show(true); target(); draw(); load(); text.focus({preventScroll:true}); }, close, pick:start, unpick:()=>stop(), whole:()=>{ pick = null; target(); }, send:submit, load, withdraw};
+  box.addEventListener('click', e=>{ const b = e.target.closest('[data-fb]'); if(b) act[b.dataset.fb](b); });
+  text.addEventListener('input', ()=>{ save(); count(); });
+
+  // ---------- 按鈕不蓋住視窗下方的儲存、取消與簽核按鈕
+  function place(){
+    const ft = $('imp-mask') ? document.querySelector('#imp-mask .imp-f') : $('mask').classList.contains('on') ? $('m-foot') : null, r = ft && shownEl(ft) ? ft.getBoundingClientRect() : null;
+    const w = innerWidth<=820 ? 66 : 150;
+    box.style.setProperty('--fb-up', r && r.right>innerWidth-w && r.bottom>innerHeight-80 ? Math.max(0, innerHeight-r.top)+'px' : '0px');
+  }
+  new MutationObserver(place).observe($('mask'), {attributes:true, attributeFilter:['class']});
+  new MutationObserver(place).observe(document.body, {childList:true});
+  new ResizeObserver(place).observe(document.querySelector('#mask .modal'));
+  window.addEventListener('resize', place);
+
+  // ---------- 換頁與登入狀態
+  function off(){ if(picking) stop(); show(false); pick = null; data = null; at = ''; seq++; text.value = ''; paint(); box.classList.add('hidden'); document.body.classList.remove('fb-in'); }
+  function sync(){
+    const k = S.me && !S.me.must_change_pw ? pageKey() : null; if(!k) return off();
+    box.classList.remove('hidden'); document.body.classList.add('fb-in');
+    if(at===k) return;
+    if(picking) stop(); at = k; pick = null; data = null; bad = ''; $('fb-err').textContent = '';
+    if(!text.value){ try{ const d = JSON.parse(sessionStorage.getItem(KEY)); if(d && d.u===S.me.id) text.value = d.t; }catch(_){} }
+    count(); target(); draw(); place(); load();
+  }
+  return {sync, off, load, why, forget:()=>{ text.value = ''; save(); }};
+})();
+
+// ---------- 使用反饋總覽（僅系統管理者）
+let fbRows = [], fbMeta = {status:[], open:[]};
+const fbSt = r => `<div class="fb-st"><select data-fbst="${r.id}" aria-label="${esc(r.no)} 狀態">${fbMeta.status.map(s=>`<option ${s===r.status?'selected':''}>${s}</option>`).join('')}</select><span class="fb-ok" role="status"></span></div>`;
+const fbLong = k => r => `<div class="fb-clamp">${esc(r[k])}</div>`;
+const FB_COLS = [{k:'no', t:'單號', h:r=>`<b>${esc(r.no)}</b>`}, {k:'status', t:'狀態', h:fbSt}, {k:'at', t:'時間', h:r=>esc(r.at.slice(0,16))}, {k:'name', t:'反饋人'}, {k:'page_name', t:'頁面'},
+  {k:'pos', t:'位置', h:fbLong('pos')}, {k:'content', t:'反饋內容', h:fbLong('content')}, {k:'reply', t:'處理說明', h:fbLong('reply')}, {k:'reason', t:'判斷理由', h:fbLong('reason')},
+  {k:'done_version', t:'完成版本'}, {k:'updated_by', t:'最後更新人'}, {k:'updated_at', t:'最後更新時間', h:r=>esc((r.updated_at||'').slice(0,16))}, {k:'email', t:'帳號'}, {k:'role', t:'角色'}, {k:'version', t:'反饋時版本'}];
+async function renderFeedback(){
+  let d; try{ d = await api('/api/admin/feedback'); }catch(e){ return toast(FB.why(e),1); }
+  fbRows = d.rows; fbMeta = d;
+  const st = $('fba-status'), cur = st.options.length ? st.value : 'open';
+  st.innerHTML = '<option value="open">還沒處理完</option><option value="">全部狀態</option>' + d.status.map(s=>`<option>${s}</option>`).join(''); st.value = cur;
+  for(const [id, k, all] of [['fba-page','page_name','全部頁面'], ['fba-name','name','全部反饋人']]){ const el = $(id), v = el.value;
+    el.innerHTML = `<option value="">${all}</option>` + [...new Set(fbRows.map(r=>r[k]))].sort((a,b)=>a.localeCompare(b,'zh-TW')).map(x=>`<option>${esc(x)}</option>`).join(''); el.value = v; if(el.selectedIndex<0) el.value = ''; }
+  fbDraw();
+}
+function fbDraw(){
+  const q = $('fba-q').value.trim().toLowerCase(), st = $('fba-status').value, pg = $('fba-page').value, nm = $('fba-name').value;
+  const list = fbRows.filter(r=>(!st || (st==='open' ? fbMeta.open.includes(r.status) || r._keep : r.status===st || r._keep)) && (!pg || r.page_name===pg) && (!nm || r.name===nm) &&
+    (!q || [r.no, r.content, r.pos, r.reply, r.reason].some(x=>(x||'').toLowerCase().includes(q))));
+  grid('fba-table', FB_COLS, list, {rerender:fbDraw, filters:1, click:'openFeedback', empty:fbRows.length ? '沒有符合條件的反饋' : '還沒有反饋'});
+}
+['fba-q','fba-status','fba-page','fba-name'].forEach(id=>$(id).addEventListener('input', ()=>{ fbRows.forEach(r=>delete r._keep); fbDraw(); }));
+async function fbPut(id, body){ const n = await send('/api/admin/feedback/'+id, 'PUT', body), i = fbRows.findIndex(r=>r.id===n.id); n._keep = 1; if(i>=0) fbRows[i] = n; FB.load(); return n; }      // _keep：改狀態後先留在清單上，重新篩選才移出
+const fbSay = (el, t, err) => { if(el){ el.textContent = t; el.classList.toggle('err', !!err); } };
+document.addEventListener('change', async e=>{
+  const s = e.target; if(!s.dataset || !s.dataset.fbst) return;
+  const id = +s.dataset.fbst, old = (fbRows.find(r=>r.id===id)||{}).status, say = s.parentElement.querySelector('.fb-ok');
+  s.disabled = true; fbSay(say, '儲存中…');
+  try{ const n = await fbPut(id, {status:s.value}); fbSay(say, '✓ 已儲存');
+    document.querySelectorAll(`select[data-fbst="${id}"]`).forEach(x=>{ x.value = n.status; if(x!==s) fbSay(x.parentElement.querySelector('.fb-ok'), '✓ 已儲存'); });
+    const v = $('fbd-done_version'); if(v && +v.dataset.id===id && !v.value) v.value = n.done_version||''; }
+  catch(x){ s.value = old; fbSay(say, '沒有存到：'+FB.why(x), 1); }
+  s.disabled = false;
+});
+let fbDirty = null, fbTimer = 0, fbSaving = null;
+async function fbFlush(){
+  clearTimeout(fbTimer); if(fbSaving) await fbSaving; if(!fbDirty) return;
+  const d = fbDirty, here = () => { const v = $('fbd-reply'); return v && +v.dataset.id===d.id && $('mask').classList.contains('on') ? $('fbd-ok') : null; }; fbDirty = null; fbSay(here(), '儲存中…');
+  fbSaving = (async()=>{ try{ await fbPut(d.id, d.v); fbSay(here(), fbDirty ? '尚未儲存' : '✓ 已儲存'); if(page()==='admin' && admTab==='feedback') fbDraw(); }
+    catch(x){ const t = '沒有存到：'+FB.why(x); if(!fbDirty) fbDirty = d; else if(fbDirty.id===d.id) fbDirty.v = {...d.v, ...fbDirty.v}; here() ? fbSay(here(), t, 1) : toast(t,1); } })();
+  await fbSaving; fbSaving = null;
+}
+document.addEventListener('input', e=>{ const t = e.target, k = t.dataset && t.dataset.fbk; if(!k) return; const id = +t.dataset.id;
+  if(fbDirty && fbDirty.id!==id) fbFlush();
+  fbDirty = {id, v:{...(fbDirty && fbDirty.id===id ? fbDirty.v : {}), [k]:t.value}}; fbSay($('fbd-ok'), '尚未儲存'); clearTimeout(fbTimer); fbTimer = setTimeout(fbFlush, 800); });
+window.addEventListener('beforeunload', e=>{ if(fbDirty){ fbFlush(); e.preventDefault(); e.returnValue = ''; } });
+function openFeedback(id){
+  const r = fbRows.find(x=>x.id===+id); if(!r) return; let h = ''; try{ h = new URL(r.url).hash; }catch(_){}
+  const kv = [['時間',r.at], ['反饋人',r.name], ['帳號',r.email], ['角色',r.role], ['頁面',r.page_name], ['位置',r.pos], ['Selector',r.selector], ['頁面標題',r.title], ['頁面網址',r.url], ['反饋時版本',r.version], ['畫面寬高',r.screen], ['亮暗色',r.theme], ['最後更新',[r.updated_by, r.updated_at].filter(Boolean).join('　')]];
+  const ta = (k, t) => `<div class="f full"><label>${t}</label><textarea id="fbd-${k}" data-fbk="${k}" data-id="${r.id}" rows="3" maxlength="4000">${esc(r[k]||'')}</textarea></div>`;
+  openModal(`使用反饋 ${r.no}｜${r.page_name}`, `<div class="f full"><label>反饋內容（不能修改）</label><div class="fb-reply" style="margin:0">${esc(r.content)}</div></div>
+    <div class="f"><label>狀態</label>${fbSt(r)}</div><div class="f"><label>完成版本號</label><input id="fbd-done_version" data-fbk="done_version" data-id="${r.id}" maxlength="60" value="${esc(r.done_version||'')}"></div>
+    ${ta('reply','處理說明（反饋人看得到）')}${ta('reason','判斷理由（只有系統管理者看得到）')}
+    <div class="f full"><table class="kv">${kv.filter(x=>x[1]).map(([t,v])=>`<tr><th>${t}</th><td>${esc(v)}</td></tr>`).join('')}</table></div>${histBlock('feedback', r.id)}`,
+    `<span class="muted">修改後自動儲存</span><span class="fb-ok" id="fbd-ok" role="status"></span><span class="sp"></span>${/^#[a-z_]+$/.test(h) ? `<button onclick="closeModal();location.hash='${esc(h)}'">開啟這一頁</button>` : ''}<button onclick="closeModal()">關閉</button>`);
 }
 </script>
 </body>
