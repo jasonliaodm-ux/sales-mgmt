@@ -1630,6 +1630,10 @@ def run_v079(log):
     check("關係圖：承攬工項異動寫入更新歷程", "思納捷" in json.dumps(call(A, "GET", "/api/history/pm_projects/%d" % pid)[1], ensure_ascii=False))
     check("關係圖：不明的自動調整方式忽略、承攬工項長度限制", call(A, "PUT", "/api/pm/projects/%d/graph" % pid, dict(G, nodes=[G["nodes"][0], dict(W, style={"fit": "x"}), G["nodes"][2]]))[1]["nodes"][1]["style"] is None
           and bad(nodes=[G["nodes"][0], dict(W, works="字" * 501), G["nodes"][2]]) == 400)
+    # 每列文字各自對齊（v0.107，雲端 F-017）
+    ST = lambda st: call(A, "PUT", "/api/pm/projects/%d/graph" % pid, dict(G, nodes=[G["nodes"][0], dict(W, style=st), G["nodes"][2]]))[1]["nodes"][1]["style"]
+    check("關係圖：每列文字的對齊可儲存", ST({"ha1": "l", "ha2": "r", "hw": "c", "hwl": "-r"}) == {"ha1": "l", "ha2": "r", "hw": "c", "hwl": "-r"})
+    check("關係圖：不明的對齊設定忽略", ST({"ha1": "x", "ha2": ["l"], "hw": 1, "hwl": "l<r"}) is None and ST({"hwl": "l" * 251}) is None)
     call(A, "PUT", "/api/pm/projects/%d/graph" % pid, G)
     check("關係圖：組織角色須在選單中", bad(nodes=G["nodes"][:2] + [dict(G["nodes"][2], kind="org", role="不存在")]) == 400)
     check("關係圖：關係類型須在選單中", bad(edges=[dict(G["edges"][0], type="不存在")]) == 400)

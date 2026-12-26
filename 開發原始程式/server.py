@@ -42,7 +42,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.106"
+APP_VERSION = "v0.107"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -3881,6 +3881,7 @@ PM_G_NSTYLE = {"w": (80, 600), "h": (30, 400), "sw": (0, 8), "fs1": (8, 40), "fs
 PM_G_NCOLOR = ("fill", "stroke", "c1", "c2")
 PM_G_ESTYLE = {"w": (0.5, 10)}
 PM_G_FIT = ("box", "text")      # v0.106：box＝圖框依文字調整大小、text＝文字依圖框調整字級
+PM_G_HA = ("l", "c", "r")         # v0.107：每列文字的水平對齊（ha1、ha2＝第 1、2 行，hw＝承攬工項；hwl＝承攬工項逐行，「-」＝用 hw）
 PM_G_DASH = ("solid", "dash", "dot", "dashdot")
 
 
@@ -3898,7 +3899,7 @@ def hist_names(c, out):
     return out
 
 
-def pm_graph_style(v, nums, cols, bools=(), enums=None):
+def pm_graph_style(v, nums, cols, bools=(), enums=None, pats=None):
     if isinstance(v, str):
         try:
             v = json.loads(v)
@@ -3923,6 +3924,9 @@ def pm_graph_style(v, nums, cols, bools=(), enums=None):
             out[k] = v[k]
     for k, allow in (enums or {}).items():
         if v.get(k) in allow:
+            out[k] = v[k]
+    for k, rx in (pats or {}).items():
+        if isinstance(v.get(k), str) and re.fullmatch(rx, v[k]):
             out[k] = v[k]
     return json.dumps(out, sort_keys=True) if out else None
 
@@ -3964,7 +3968,8 @@ def pm_graph_clean(c, d, scope="", pid=None):
         o = {"nid": nid, "kind": kind, "name": name, "role": None, "tax_id": None, "title": None, "prole": None, "phone": None, "email": None, "works": None, "works_show": None,
              "note": cut(n.get("note"), 500, who, "備註"), "x": num(n.get("x")), "y": num(n.get("y")),
              "talign": txt(n.get("talign")) if re.fullmatch(r"[lcr][tmb]", txt(n.get("talign")) or "") else None,
-             "style": pm_graph_style(n.get("style"), PM_G_NSTYLE, PM_G_NCOLOR, ("b1", "b2"), {"fit": PM_G_FIT})}
+             "style": pm_graph_style(n.get("style"), PM_G_NSTYLE, PM_G_NCOLOR, ("b1", "b2"), {"fit": PM_G_FIT, "ha1": PM_G_HA, "ha2": PM_G_HA, "hw": PM_G_HA},
+                                    {"hwl": r"[lcr-]{1,250}"})}
         if kind == "org":
             o["role"] = txt(n.get("role"))
             if o["role"] and o["role"] not in roles:

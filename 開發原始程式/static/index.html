@@ -155,7 +155,7 @@ tr.child td:nth-child(2){padding-left:30px}
 .pmg-leg{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;font-size:12.5px;color:#4a5263;margin:8px 2px}
 .pmg-leg span{display:inline-flex;align-items:center;gap:5px}.pmg-leg i{width:10px;height:10px;border-radius:3px;display:inline-block}.pmg-legsep{width:1px;height:14px;background:var(--line)}
 .pmg-wrap.ed .pmg-p{opacity:.35;cursor:crosshair;transition:opacity .1s}.pmg-wrap.ed .pmg-n:hover .pmg-p,.pmg-wrap.linking .pmg-p,.pmg-wrap .pmg-p.on{opacity:1}
-.pmg-wrap .pmg-p:hover{fill:#2b6cb0}.pmg-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.pmg-al select{width:auto;min-width:96px}
+.pmg-wrap .pmg-p:hover{fill:#2b6cb0}.pmg-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.pmg-al select{width:auto;min-width:96px}.pmg-al .pmg-ar{display:flex;align-items:center;gap:6px;margin:0 8px 0 0;font-size:12.5px}
 .pmg-lists{margin-top:12px}
 .pmg-legacy{margin:6px 0}.pmg-badge{pointer-events:none}
 .gx-vhead{padding:10px 14px;gap:10px}.gx-vhead button{height:30px}
@@ -4911,26 +4911,40 @@ function pmgWrap(text, fs, W){
     if(cur.trim()) out.push(cur.trimEnd()); });
   return out;
 }
+// 每列文字的水平對齊（v0.107）：第 1、2 行預設用方框的 talign，承攬工項預設靠左；style.ha1／ha2＝個別行、hw＝承攬工項、hwl＝承攬工項逐行（「-」＝用 hw）
+const pmgWL = n => String(n.works||'').split('\n').map(x=>x.trim()).filter(Boolean);
+const pmgRowA = (n, r) => { const st = n.style || {}; if(r==='1' || r==='2') return st['ha'+r] || pmgTA(n)[0];
+  const x = (st.hwl||'')[+r.slice(1)]; return r!=='w' && /[lcr]/.test(x||'') ? x : st.hw || 'l'; };
+const pmgRows = n => ['1', ...(n.kind==='org' || pmgSub(n) ? ['2'] : []), ...(n.kind==='org' && +n.works_show ? pmgWL(n).map((_, i)=>'w'+i) : [])];
+function pmgSetRowA(n, r, a){   // r：all＝全部、1、2、w＝全部承攬工項、w0…＝承攬工項第幾行
+  const st = Object.assign({}, n.style), L = pmgWL(n).length;
+  if(r==='all'){ n.talign = a + pmgTA(n)[1]; delete st.ha1; delete st.ha2; }
+  if(r==='1' || r==='2') st['ha'+r] = a;
+  if(r==='all' || r==='w'){ if(n.kind==='org') st.hw = a; delete st.hwl; }
+  else if(r[0]==='w'){ const k = +r.slice(1); if(k >= L) return; const x = Array.from({length:L}, (_, i)=>(st.hwl||'')[i] || '-'); x[k] = a; st.hwl = x.join(''); }
+  n.style = Object.keys(st).length ? st : null;
+}
 const pmgSub = n => [n.prole, n.title].filter(Boolean).join('・');   // 人員第 2 行：專案職務・職稱
 function pmgLay(n){
-  const org = n.kind==='org', wk = org && +n.works_show && (S.gx || pmgWkOn) ? String(n.works||'').trim() : '';
-  const key = JSON.stringify([n.kind, n.role, n.name, n.prole, n.title, wk, n.style]), hit = PMG_LAYC.get(key); if(hit) return hit;
+  const org = n.kind==='org', wa = org && +n.works_show ? pmgWL(n) : [], wk = S.gx || pmgWkOn ? wa : [], hasW = wk.length > 0;
+  const key = JSON.stringify([n.kind, n.role, n.name, n.prole, n.title, wa, hasW, n.style]), hit = PMG_LAYC.get(key); if(hit) return hit;
   const d = PMG_SZ[n.kind] || PMG_SZ.org, st = n.style || {}, s = pmgNS(n), t1 = org ? n.role||'未設定角色' : n.name||'', t2 = org ? n.name||'' : pmgSub(n);
-  const calc = (k, W) => {
+  const calc = (k, W, wk_ = wk) => {
     const f = v => k===1 ? v : Math.max(8, Math.min(40, Math.floor(v*k*2)/2)), fs1 = f(s.fs1), fs2 = f(s.fs2), fs3 = Math.max(8, fs2-1);
     const w0 = Math.max(pmgTW(t1, fs1, s.b1), t2 ? pmgTW(t2, fs2, s.b2) : 0);
-    const wl = wk ? pmgWrap('承攬工項：' + wk, fs3, W || Math.min(570, Math.max(w0, 240))) : [], h0 = t2 ? fs1 + fs2 + 6 : fs1 + 3;
-    return {fs1, fs2, fs3, wl, h0, tw:Math.max(w0, ...wl.map(x=>pmgTW(x, fs3))), th:h0 + (wl.length ? 2 + wl.length*(fs3+4) : 0)}; };
+    const wl = wk_.flatMap((x, i)=>pmgWrap(x, fs3, W || Math.min(570, Math.max(w0, 240))).map(t=>({t, i}))), h0 = t2 ? fs1 + fs2 + 6 : fs1 + 3;
+    return {fs1, fs2, fs3, wl, h0, tw:Math.max(w0, ...wl.map(x=>pmgTW(x.t, fs3))), th:h0 + (wl.length ? 2 + wl.length*(fs3+4) : 0)}; };
   let w, h, L;
   if(st.fit==='box'){ L = calc(1); w = Math.max(80, Math.min(600, Math.ceil(L.tw + PMG_PX + 2))); h = Math.max(30, Math.min(400, Math.ceil(L.th + 14))); }
   else {
     w = +st.w || d[0]; h = +st.h || d[1];
     if(st.fit==='text'){ let a = 0.2, b = 5; const ok = x => x.tw <= w - PMG_PX && x.th <= h - 10;
-      for(let i=0; i<12; i++){ const m = (a+b)/2; ok(calc(m, w - PMG_PX)) ? a = m : b = m; } L = calc(a, w - PMG_PX); }
-    else { L = calc(1, w - PMG_PX); if(wk && !+st.h) h = Math.min(400, Math.max(h, Math.ceil(L.th + 14))); }
+         // 字級一律以含承攬工項的內容計算，切換「顯示承攬工項」時大小不變（v0.107）
+      for(let i=0; i<12; i++){ const m = (a+b)/2; ok(calc(m, w - PMG_PX, wa)) ? a = m : b = m; } L = calc(a, w - PMG_PX); }
+    else { L = calc(1, w - PMG_PX); if(hasW && !+st.h) h = Math.min(400, Math.max(h, Math.ceil(L.th + 14))); }
   }
   const room = Math.max(0, Math.floor((h - 10 - L.h0 - 2) / (L.fs3 + 4)));                      // 放不下的承攬工項以「…」表示
-  if(L.wl.length > room){ L.wl = L.wl.slice(0, room); if(room) L.wl[room-1] = L.wl[room-1].slice(0, -1) + '…'; }
+  if(L.wl.length > room){ L.wl = L.wl.slice(0, room); if(room){ const x = L.wl[room-1]; L.wl[room-1] = {t:x.t.slice(0, -1) + '…', i:x.i}; } }
   L.w = w; L.h = h; if(PMG_LAYC.size > 3000) PMG_LAYC.clear(); PMG_LAYC.set(key, L); return L;
 }
 const pmgSz = n => { const L = pmgLay(n); return [L.w, L.h]; };
@@ -5087,12 +5101,12 @@ function pmgEdgeSvg(e){
 // ---------- 節點：組織＝角色在上、名稱在下；人員＝姓名在上、職稱在下；文字可置左／中／右、上／中／下
 function pmgTA(n){ return /^[lcr][tmb]$/.test(n.talign||'') ? n.talign : 'cm'; }   // 預設水平、垂直都置中
 function pmgText(n, w, h, l1, l2, L){   // l1、l2：[文字, 字級, 粗細, 顏色]；L：版面（含承攬工項折行）
-  const [ha, va] = pmgTA(n), x0 = n.kind==='org' ? -w/2+16 : -w/2+16, x1 = w/2-14;
-  const x = ha==='l' ? x0 : ha==='r' ? x1 : n.kind==='org' ? (x0+x1)/2 : 0, an = ha==='l' ? 'start' : ha==='r' ? 'end' : 'middle';
+  const va = pmgTA(n)[1], x0 = -w/2+16, x1 = w/2-14;
   const bh = L.h0 + (L.wl.length ? 2 + L.wl.length*(L.fs3+4) : 0), top = va==='t' ? -h/2+7 : va==='b' ? h/2-7-bh : -bh/2;
-  const t = (l, y) => `<text x="${x}" y="${y}" text-anchor="${an}" font-size="${l[1]}" font-weight="${l[2]===true||l[2]>=600?700:400}" fill="${l[3]}">${l[0]}</text>`;
-  return (l2 ? t(l1, top + l1[1] - 1) + t(l2, top + l1[1] + 5 + l2[1] - 1) : t(l1, top + l1[1])) +
-    L.wl.map((x, i)=>t([esc(x), L.fs3, false, '#5b6475'], top + L.h0 + 2 + (i+1)*(L.fs3+4) - 4)).join('');
+  const t = (l, y, r) => { const ha = pmgRowA(n, r), x = ha==='l' ? x0 : ha==='r' ? x1 : n.kind==='org' ? (x0+x1)/2 : 0, an = ha==='l' ? 'start' : ha==='r' ? 'end' : 'middle';
+    return `<text x="${x}" y="${y}" text-anchor="${an}" font-size="${l[1]}" font-weight="${l[2]===true||l[2]>=600?700:400}" fill="${l[3]}">${l[0]}</text>`; };
+  return (l2 ? t(l1, top + l1[1] - 1, '1') + t(l2, top + l1[1] + 5 + l2[1] - 1, '2') : t(l1, top + l1[1], '1')) +
+    L.wl.map((x, i)=>t([esc(x.t), L.fs3, false, '#5b6475'], top + L.h0 + 2 + (i+1)*(L.fs3+4) - 4, 'w'+x.i)).join('');
 }
 function pmgNodeSvg(n){
   const G = S.pmg, L = pmgLay(n), {w, h} = L, sel = G.sel, s = Object.assign(pmgNS(n), {fs1:L.fs1, fs2:L.fs2}), org = n.kind==='org';
@@ -5101,7 +5115,8 @@ function pmgNodeSvg(n){
   const lk = G.link, ports = G.edit ? ['t','b','l','r'].map(sd=>{ const [px,py] = pmgPort({...n, x:0, y:0}, sd), act = lk && lk.id===n.id && lk.side===sd;
     return `<circle class="pmg-p${act?' on':''}" data-p="${n.id}:${sd}" cx="${px}" cy="${py}" r="${act?7:5.5}" fill="${act?'#2b6cb0':'#fff'}" stroke="#2b6cb0" stroke-width="2"/>`; }).join('') : '';
   const fit = (t, fs, b) => (n.style||{}).fit && pmgTW(t||'', fs, b) <= w - PMG_PX + 1 ? esc(t) : esc(pmgCut(t, Math.max(4, Math.floor((w - (org ? 30 : 26)) / (fs * 0.56)))));   // 依方框寬度與字級截斷
-  const rx = org ? 8 : Math.min(h/2, 24);
+  const rx = org ? 8 : Math.min(h/2, 24), rz = on && G.edit && S.gx && !G.link;   // 選取的方框（可多個）都能拖曳線框邊緣與四角
+  const edge = rz ? [[-1,0],[1,0],[0,-1],[0,1]].map(([i,j])=>`<rect class="pmg-re" data-r="${n.id}:${i}:${j}" x="${i ? i*(w/2+3)-5 : -w/2}" y="${j ? j*(h/2+3)-5 : -h/2}" width="${i ? 10 : w}" height="${j ? 10 : h}" fill="transparent" style="cursor:${i?'ew':'ns'}-resize"/>`).join('') : '';
   const l1 = org ? [esc(n.role||'未設定角色'), s.fs1, s.b1, s.c1]
                  : [fit(n.name, s.fs1, s.b1), s.fs1, s.b1, s.c1];
   const sub = pmgSub(n);
@@ -5111,7 +5126,7 @@ function pmgNodeSvg(n){
     ${s.bar ? `<rect x="${-w/2}" y="${-h/2}" width="6" height="${h}" rx="3" fill="${s.bar}"/>` : ''}
     ${pmgText(n, w, h, l1, l2, L)}
     ${org && !G.scope && G.people && G.people[n.id] ? `<g class="pmg-badge"><rect x="${w/2-38}" y="${h/2-9}" width="34" height="16" rx="8" fill="#eef2f8" stroke="#c9d3e3"/><text x="${w/2-21}" y="${h/2+3}" text-anchor="middle" font-size="10.5" fill="#3d5a85">👥${G.people[n.id]}</text></g>` : ''}
-    ${on ? `<rect class="pmg-selbox" x="${-w/2-5}" y="${-h/2-5}" width="${w+10}" height="${h+10}" rx="${rx+4}" fill="none" stroke="#2b6cb0" stroke-width="1.8" stroke-dasharray="5 3" pointer-events="none"/>` : ''}${ports}${on && G.edit && S.gx && (G.ms||[]).length<=1 && !G.link ? [[-1,-1],[1,-1],[-1,1],[1,1]].map(([i,j])=>
+    ${on ? `<rect class="pmg-selbox" x="${-w/2-5}" y="${-h/2-5}" width="${w+10}" height="${h+10}" rx="${rx+4}" fill="none" stroke="#2b6cb0" stroke-width="1.8" stroke-dasharray="5 3" pointer-events="none"/>` : ''}${edge}${ports}${rz ? [[-1,-1],[1,-1],[-1,1],[1,1]].map(([i,j])=>
       `<rect class="pmg-rz" data-r="${n.id}:${i}:${j}" x="${i*(w/2+5)-5}" y="${j*(h/2+5)-5}" width="10" height="10" rx="2" fill="#fff" stroke="#2b6cb0" stroke-width="1.8" style="cursor:${i===j?'nwse':'nesw'}-resize"/>`).join('') : ''}</g>`;
 }
 function pmgDrawEdges(){
@@ -5147,7 +5162,7 @@ function pmgBBox(){
   return {x:x0, y:y0, w:x1-x0, h:y1-y0};
 }
 function pmgFit(){
-  const svg = $('pmg-svg'); if(!svg) return; const W = svg.clientWidth || 800, H = svg.clientHeight || 500, b = pmgBBox(), pad = 36;
+  const svg = $('pmg-svg'); if(!svg) return; const W = svg.clientWidth || 800, H = svg.clientHeight || 500, pad = 36, on = pmgWkOn; pmgWkOn = true; const b = pmgBBox(); pmgWkOn = on;   // 縮放比例不受「顯示承攬工項」影響
   const k = Math.min(1.2, Math.max(0.15, Math.min((W-pad*2)/b.w, (H-pad*2)/b.h)));
   S.pmg.view = {k, x:W/2 - (b.x+b.w/2)*k, y:H/2 - (b.y+b.h/2)*k}; pmgApplyView();
 }
@@ -5182,8 +5197,8 @@ function pmgBind(){
     if(pts.size===2){ const [a,b] = [...pts.values()]; act = {t:'pinch', d:Math.hypot(a[0]-b[0], a[1]-b[1]), k:G.view.k}; return; }
     const p = ev.target.closest('[data-p]'), bh = ev.target.closest('.pmg-bh'), n = ev.target.closest('[data-n]'), e = ev.target.closest('[data-e]');
     const rz = G.edit && ev.button===0 && ev.target.closest('[data-r]');
-    if(rz){ const [id, i, j] = rz.dataset.r.split(':'), q = pmgN(id), [w,h] = pmgSz(q), [wx,wy] = world(ev), cx = q.x + i*w/2, cy = q.y + j*h/2;   // 拖曳四角調整大小：對角固定
-      act = {t:'size', n:q, i:+i, j:+j, ax:q.x - i*w/2, ay:q.y - j*h/2, ox:wx-cx, oy:wy-cy, moved:false, x0:ev.clientX, y0:ev.clientY}; }
+    if(rz){ const [id, i, j] = rz.dataset.r.split(':'), q = pmgN(id), [w,h] = pmgSz(q), [wx,wy] = world(ev);   // 拖曳線框邊緣或四角調整大小：對邊（對角）固定；選取多個時依相同比例一起調整（v0.107）
+      act = {t:'size', i:+i, j:+j, wx, wy, w, h, ns:gxNodes(), moved:false, x0:ev.clientX, y0:ev.clientY}; }
     else if(G.edit && S.gx && ev.shiftKey && !G.link && !G.space && ev.button===0){   // 編輯器：按住 Shift 從任何位置（含方框上）拖曳框選，加入目前的選取
       const [wx,wy] = world(ev); act = {t:'box', wx, wy, moved:false, x0:ev.clientX, y0:ev.clientY, add:true, tap:n && n.dataset.n}; }
     else if(G.edit && p){ const [id, side] = p.dataset.p.split(':'); act = {t:'port', id, side, x0:ev.clientX, y0:ev.clientY, moved:false}; }
@@ -5218,10 +5233,12 @@ function pmgBind(){
       b.setAttribute('x', x); b.setAttribute('y', y); b.setAttribute('width', Math.abs(wx-act.wx)); b.setAttribute('height', Math.abs(wy-act.wy)); b.setAttribute('visibility', 'visible');
       act.r = [x, y, x + Math.abs(wx-act.wx), y + Math.abs(wy-act.wy)]; }
     else if(act.t==='size'){ if(!act.moved && !far) return;
-      if(!act.moved){ pmgCommit(); pmgBake(act.n, 'box'); act.moved = true; }
-      const [wx,wy] = world(ev), sn = v => G.snap ? Math.round(v/10)*10 : Math.round(v), q = act.n;
-      const w = Math.max(80, Math.min(600, sn((wx-act.ox-act.ax)*act.i))), h = Math.max(30, Math.min(400, sn((wy-act.oy-act.ay)*act.j)));
-      q.style = Object.assign({}, q.style, {w, h}); q.x = act.ax + act.i*w/2; q.y = act.ay + act.j*h/2; pmgDraw(); }
+      if(!act.moved){ pmgCommit(); act.ns.forEach(q=>pmgBake(q, 'box')); act.ns = act.ns.map(q=>{ const [w,h] = pmgSz(q); return {q, w, h, x:q.x, y:q.y}; }); act.moved = true; }
+      const [wx,wy] = world(ev), sn = v => G.snap ? Math.round(v/10)*10 : Math.round(v), lim = (v, a, b) => Math.max(a, Math.min(b, Math.round(v)));
+      const kw = lim(sn(act.w + (wx-act.wx)*act.i), 80, 600) / act.w, kh = lim(sn(act.h + (wy-act.wy)*act.j), 30, 400) / act.h;
+      act.ns.forEach(({q, w, h, x, y})=>{ const st = Object.assign({}, q.style);
+        if(act.i){ st.w = lim(w*kw, 80, 600); q.x = x + act.i*(st.w - w)/2; } if(act.j){ st.h = lim(h*kh, 30, 400); q.y = y + act.j*(st.h - h)/2; }
+        q.style = st; }); pmgDraw(); }
     else if(act.t==='bend' && act.axis){ if(!act.moved && !far) return; if(!act.moved) pmgCommit(); act.moved = true;
       const [wx,wy] = world(ev); act.e.bend = Math.round(act.b0 + (act.axis==='x' ? wx : wy) - act.w0); pmgDrawEdges(); }
     else if(act.t==='node' && G.edit){ if(!act.moved && !far) return;
@@ -5325,9 +5342,11 @@ function pmgEditNode(id, kind){
   setTimeout(()=>nm.focus(), 50);
 }
 function pmgAlignFld(n){
-  const [ha, va] = pmgTA(n), o = (v, t, cur) => `<option value="${v}" ${v===cur?'selected':''}>${t}</option>`;
-  return fld('文字對齊', `<div class="pmg-al"><select name="_ha">${o('l','置左',ha)}${o('c','置中',ha)}${o('r','置右',ha)}</select>
-    <select name="_va">${o('t','置上',va)}${o('m','置中',va)}${o('b','置下',va)}</select>
+  const va = pmgTA(n)[1], org = n.kind==='org', o = (v, t, cur) => `<option value="${v}" ${v===cur?'selected':''}>${t}</option>`;
+  const hs = (k, lab, cur) => `<label class="pmg-ar">${lab}<select name="${k}">${cur ? '' : '<option value="" selected>各行不同</option>'}${o('l','置左',cur)}${o('c','置中',cur)}${o('r','置右',cur)}</select></label>`;
+  const ws = [...new Set(pmgWL(n).map((_, i)=>pmgRowA(n, 'w'+i)))];
+  return fld('文字對齊（每列可分別設定）', `<div class="pmg-al">${hs('_h1', org?'組織角色':'姓名', pmgRowA(n, '1'))}${hs('_h2', org?'組織名稱':'職務・職稱', pmgRowA(n, '2'))}${org ? hs('_hw', '承攬工項', ws.length > 1 ? '' : ws[0] || pmgRowA(n, 'w')) : ''}
+    <label class="pmg-ar">垂直位置<select name="_va">${o('t','置上',va)}${o('m','置中',va)}${o('b','置下',va)}</select></label>
     <label class="chk"><input type="checkbox" name="_alla"> 套用到所有${n.kind==='org'?'組織':'人員'}</label></div>`, 1);
 }
 function pmgSaveNode(id, kind){
@@ -5344,8 +5363,8 @@ function pmgSaveNode(id, kind){
   if(!n){ const v = G.view, svg = $('pmg-svg'), c = v && svg ? [(svg.clientWidth/2-v.x)/v.k, (svg.clientHeight/2-v.y)/v.k] : [0,0];
     n = {id:pmgId('n'), kind, x:Math.round(c[0] + (Math.random()-.5)*60), y:Math.round(c[1] + (Math.random()-.5)*40)}; G.g.nodes.push(n); }
   n.name = name; n.note = (d.note||'').trim();
-  n.talign = (d._ha||'') + (d._va||'');
-  if($('m-body').querySelector('[name=_alla]')?.checked) G.g.nodes.forEach(x=>{ if(x.kind===kind) x.talign = n.talign; });
+  const setA = x => { x.talign = pmgTA(x)[0] + (d._va||'m'); [['1',d._h1],['2',d._h2],['w',d._hw]].forEach(([r, a])=>{ if(a && (r==='w' ? !pmgWL(x).length || pmgWL(x).some((_, i)=>pmgRowA(x, 'w'+i)!==a) : pmgRowA(x, r)!==a)) pmgSetRowA(x, r, a); }); };
+  const allA = $('m-body').querySelector('[name=_alla]')?.checked;
   if(kind==='org'){ n.role = d.role || ''; n.tax_id = (d.tax_id||'').trim(); n.works = (d.works||'').trim(); n.works_show = d.works_show ? 1 : 0; }
   else {
     ['title','prole','phone','email'].forEach(k=>n[k] = (d[k]||'').trim());
@@ -5356,6 +5375,7 @@ function pmgSaveNode(id, kind){
         G.g.edges.push({id:pmgId('e'), s:n.id, t:d._org, type:rel, dir:0, label:''}); }
     }
   }
+  (allA ? G.g.nodes.filter(x=>x.kind===kind) : [n]).forEach(setA);
   closeModal(); S.pmg.sel = {k:'n', id:n.id}; S.pmg.ms = [n.id]; pmgRefresh();
 }
 function pmgDelNode(id){
@@ -5659,7 +5679,7 @@ function gxToolbar(){
         : `${B('org','org','新增組織方框')}${B('seed','seed','由承攬關係帶入：依專案客戶、承攬關係與我方公司建立組織與承攬連線')}${B('layout','layout','自動排版：依組織角色由上而下排列（會重設位置）')}`)
     + G_('編輯', `${B('edit','edit','編輯選取的方框或連線內容（也可點兩下）')}${B('dup','dup','複製選取的方框（Ctrl＋D）')}${B('del','del','刪除選取的方框或連線（Delete）')}${B('all','all','全選方框（Ctrl＋A）')}${S.pmg.scope ? '' : B('people','people','開啟選取組織的人員組織圖（新視窗）')}`)
     + G_('文字', `${S_('gx-fs1', fs, '第 1 行字級（組織＝角色、人員＝姓名）', 58)}${S_('gx-fs2', fs, '第 2 行字級（組織＝名稱、人員＝專案職務・職稱）', 58)}${B('bold','bold','第 1 行粗體')}${C_('gx-c1','tcol','第 1 行文字顏色')}${C_('gx-c2','tcol','第 2 行文字顏色')}
-      <span class="gx-sep"></span>${B('thl','thl','文字靠左')}${B('thc','thc','文字水平置中')}${B('thr','thr','文字靠右')}${B('tvt','tvt','文字靠上')}${B('tvm','tvm','文字垂直置中')}${B('tvb','tvb','文字靠下')}`)
+      <span class="gx-sep"></span><select class="gx-s" id="gx-row" data-tip="左右對齊要套用到哪一列文字" style="width:112px"></select>${B('thl','thl','靠左：套用到左邊選單指定的那一列')}${B('thc','thc','水平置中：套用到左邊選單指定的那一列')}${B('thr','thr','靠右：套用到左邊選單指定的那一列')}${B('tvt','tvt','文字靠上')}${B('tvm','tvm','文字垂直置中')}${B('tvb','tvb','文字靠下')}`)
     + G_('方框', `${C_('gx-fill','fill','方框填滿色彩')}${C_('gx-stroke','stroke','方框框線色彩')}${S_('gx-sw', [0,1,1.3,1.6,2,3,4,6].map(v=>`<option value="${v}">${v?v+' px':'無框線'}</option>`).join(''), '框線粗細', 74)}
       ${N_('gx-w','方框寬度（px）',80,600)}<span class="gx-x">×</span>${N_('gx-h','方框高度（px）',30,400)}${B('fitbox','fitbox','圖框配合文字：依文字內容自動調整圖框大小（再按一次取消）')}${B('fittext','fittext','文字配合圖框：依圖框大小自動調整字級（再按一次取消）')}${B('sameW','sameW','同寬：與第一個選取的方框同寬')}${B('sameH','sameH','同高：與第一個選取的方框同高')}${B('reset','reset','重設外觀：恢復預設的大小、顏色、字級與對齊')}`)
     + G_('連線', `${S_('gx-etype', (S.options.pm_rel||[]).map(v=>`<option>${esc(v)}</option>`).join(''), '關係類型：選取連線時修改該連線；未選取時為下一條新連線的類型', 96)}
@@ -5681,7 +5701,7 @@ function gxRender(){
       <div class="pmg-empty" id="gx-empty">${S.pmg.scope ? `尚未建立「${esc(S.pmg.org.name)}」的人員組織圖。按功能列的「新增人員方框」開始，用單向連線（起點為上層）表示上下層。`
         : '尚未建立分包組織圖。可按功能列的「由承攬關係帶入」自動建立業主、上包與我方，或新增組織方框；選取組織後按「人員組織圖」編輯該組織的人員。'}</div></div></div>
     <div class="gx-foot"><div class="pmg-leg">${rels.map(t=>{ const s = pmgSty(t); return `<span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="${s.c}" stroke-width="${s.w}" stroke-dasharray="${s.d}"/></svg>${esc(t)}</span>`; }).join('')}</div>
-      <div class="gx-help">建立連線：點方框的 ○ 為起點，再點另一方框的 ○；調整大小：選取方框後拖曳四角的小方塊；多選：按住 Shift 拖曳框選（可從方框上開始）、Shift＋點選加選，或拖曳空白處框選；移動畫面：滾輪或按住空白鍵拖曳；縮放：Ctrl＋滾輪</div></div>
+      <div class="gx-help">建立連線：點方框的 ○ 為起點，再點另一方框的 ○；調整大小：選取方框後拖曳線框邊緣或四角，選取多個時一起調整；多選：按住 Shift 拖曳框選（可從方框上開始）、Shift＋點選加選，或拖曳空白處框選；移動畫面：滾輪或按住空白鍵拖曳；縮放：Ctrl＋滾輪</div></div>
     ${S.pmg.scope ? '<div class="gx-cross" id="gx-cross"></div>' : ''}
     <div id="gx-tip" class="gx-tip"></div>`;
   gxTipBind(); gxBindTb(); pmgDraw(); pmgBind(); pmgFit(); gxSync(); gxCross();
@@ -5700,6 +5720,7 @@ function gxBindTb(){
   const tb = $('gx-tb');
   tb.addEventListener('click', ev=>{ const b = ev.target.closest('[data-a]'); if(b) gxAct(b.dataset.a); });
   const on = (id, fn) => $(id).addEventListener('change', ev=>fn(ev.target.value));
+  on('gx-row', v=>{ S.pmg.row = v; gxSync(); });
   on('gx-fs1', v=>gxStyle('fs1', +v)); on('gx-fs2', v=>gxStyle('fs2', +v));
   on('gx-c1', v=>gxStyle('c1', v)); on('gx-c2', v=>gxStyle('c2', v));
   on('gx-fill', v=>gxStyle('fill', v)); on('gx-stroke', v=>gxStyle('stroke', v)); on('gx-sw', v=>gxStyle('sw', +v));
@@ -5733,7 +5754,7 @@ function gxAct(a){
     pmgCommit(); ns.forEach(n=>{ pmgBake(n, 'box'); n.style = Object.assign({}, n.style, {[si ? 'h' : 'w']: v}); }); pmgDraw(); };
   const fit = m => { const ns = gxNeed(1); if(!ns) return; const off = ns.every(n=>(n.style||{}).fit===m); pmgCommit();
     ns.forEach(n=>{ if(off) return pmgBake(n, m); pmgBake(n, m==='box' ? 'text' : 'box'); n.style = Object.assign({}, n.style, {fit:m}); }); pmgDraw(); };
-  const talign = (h, v) => { const ns = gxNeed(1); if(!ns) return; pmgCommit(); ns.forEach(n=>{ const [ha, va] = pmgTA(n); n.talign = (h || ha) + (v || va); }); pmgDraw(); };
+  const talign = (h, v) => { const ns = gxNeed(1); if(!ns) return; pmgCommit(); ns.forEach(n=>{ if(v) n.talign = pmgTA(n)[0] + v; else pmgSetRowA(n, G.row || 'all', h); }); pmgDraw(); };
   ({save:gxSave, close:gxClose, undo:gxUndo, redo:gxRedo,
     org:()=>pmgEditNode(null, 'org'), person:()=>pmgEditNode(null, 'person'), seed:pmgSeed, layout:pmgAutoLayout,
     edit:()=>{ const e = gxEdge(), ns = gxNodes(); if(e) pmgEditEdge(e.id); else if(ns.length) pmgEditNode(ns[0].id); else toast('請先選取方框或連線', 1); },
@@ -5762,11 +5783,16 @@ function gxSync(){
   const setSel = (id, v) => { const el = $(id); v = String(v); if(![...el.options].some(o=>o.value===v)) el.insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(v)}</option>`); el.value = v; };
   const setCol = (id, v) => { $(id).value = v; $(id + '-sw').style.background = v; };
   tb.classList.toggle('no-node', !n); tb.classList.toggle('no-edge', !e);
+  // 對齊的對象：全部文字、第 1、2 行、承攬工項（全部或逐行）；選取的方框沒有那一列時回到「全部文字」
+  const org = ns.some(x=>x.kind==='org'), wn = ns.filter(x=>x.kind==='org' && +x.works_show).sort((a,b)=>pmgWL(b).length - pmgWL(a).length)[0], wl = wn ? pmgWL(wn) : [], cut = t => esc(pmgCut(t, 16));
+  const rows = [['all','全部文字'], ['1', org ? '第 1 行（角色）' : '第 1 行（姓名）'], ['2', org ? '第 2 行（名稱）' : '第 2 行（職務）'], ...(wl.length ? [['w', '承攬工項']] : []), ...(wl.length > 1 ? wl.map((t, i)=>['w'+i, ns.length > 1 ? `工項第 ${i+1} 行` : `工項 ${i+1}：${cut(t)}`]) : [])];
+  if(!rows.some(r=>r[0]===G.row)) G.row = 'all';
+  const rh = rows.map(([v, t])=>`<option value="${v}">${t}</option>`).join(''), rs = $('gx-row'); if(rs._h !== rh){ rs.innerHTML = rh; rs._h = rh; } rs.value = G.row;
   A('fitbox', n && (n.style||{}).fit==='box'); A('fittext', n && (n.style||{}).fit==='text');
-  if(n){ const L = pmgLay(n), {w, h} = L, s = Object.assign(pmgNS(n), {fs1:L.fs1, fs2:L.fs2}), [ha, va] = pmgTA(n);
+  if(n){ const L = pmgLay(n), {w, h} = L, s = Object.assign(pmgNS(n), {fs1:L.fs1, fs2:L.fs2}), va = pmgTA(n)[1], ha = [...new Set((G.row==='all' ? pmgRows(n) : G.row==='w' ? pmgRows(n).filter(r=>r[0]==='w') : [G.row]).map(r=>pmgRowA(n, r)))];
     setSel('gx-fs1', s.fs1); setSel('gx-fs2', s.fs2); setCol('gx-c1', s.c1); setCol('gx-c2', s.c2); setCol('gx-fill', s.fill); setCol('gx-stroke', s.stroke); setSel('gx-sw', s.sw);
     $('gx-w').value = w; $('gx-h').value = h; A('bold', s.b1);
-    ['l','c','r'].forEach(x=>A('th'+x, ha===x)); ['t','m','b'].forEach(x=>A('tv'+x, va===x)); }
+    ['l','c','r'].forEach(x=>A('th'+x, ha.length===1 && ha[0]===x)); ['t','m','b'].forEach(x=>A('tv'+x, va===x)); }
   else { ['bold','thl','thc','thr','tvt','tvm','tvb'].forEach(x=>A(x, false)); $('gx-w').value = ''; $('gx-h').value = '';
     ['gx-fs1','gx-fs2','gx-sw'].forEach(i=>$(i).value = ''); ['gx-c1','gx-c2','gx-fill','gx-stroke'].forEach(i=>$(i + '-sw').style.background = '#c9cfda'); }   // 未選取：不顯示舊值
   if(!e){ ['gx-ew','gx-edir'].forEach(i=>$(i).value = ''); $('gx-ed').value = ''; $('gx-ec-sw').style.background = '#c9cfda'; }
