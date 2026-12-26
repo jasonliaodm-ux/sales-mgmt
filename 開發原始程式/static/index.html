@@ -4934,10 +4934,11 @@ function pmgLay(n){
     const w0 = Math.max(pmgTW(t1, fs1, s.b1), t2 ? pmgTW(t2, fs2, s.b2) : 0);
     const wl = wk_.flatMap((x, i)=>pmgWrap(x, fs3, W || Math.min(570, Math.max(w0, 240))).map(t=>({t, i}))), h0 = t2 ? fs1 + fs2 + 6 : fs1 + 3;
     return {fs1, fs2, fs3, wl, h0, tw:Math.max(w0, ...wl.map(x=>pmgTW(x.t, fs3))), th:h0 + (wl.length ? 2 + wl.length*(fs3+4) : 0)}; };
-  let w, h, L;
-  if(st.fit==='box'){ L = calc(1); w = Math.max(80, Math.min(600, Math.ceil(L.tw + PMG_PX + 2))); h = Math.max(30, Math.min(400, Math.ceil(L.th + 14))); }
+  let w, h, L, h0;   // h0：不含承攬工項加高部分的高度；節點座標是 h0 的中心，加高時上緣不動、只往下（v0.109）
+  const auto = x => Math.max(30, Math.min(400, Math.ceil(x.th + 14)));
+  if(st.fit==='box'){ L = calc(1); w = Math.max(80, Math.min(600, Math.ceil(L.tw + PMG_PX + 2))); h = auto(L); h0 = hasW ? auto(calc(1, 0, [])) : h; }
   else {
-    w = +st.w || d[0]; h = +st.h || d[1];
+    w = +st.w || d[0]; h = h0 = +st.h || d[1];
     if(st.fit==='text'){   // 字級一律以含承攬工項的內容計算，切換「顯示承攬工項」時大小不變；承攬工項放不下時不縮小文字，改為加高圖框（v0.108）
       const solve = k_ => { let a = 0.2, b = 5; for(let i=0; i<12; i++){ const m = (a+b)/2, x = calc(m, w - PMG_PX, k_); x.tw <= w - PMG_PX && x.th <= h - 10 ? a = m : b = m; } return a; };
       const base = solve([]); L = calc(wa.length ? Math.max(solve(wa), Math.min(1, base)) : base, w - PMG_PX); }
@@ -4946,12 +4947,13 @@ function pmgLay(n){
   }
   const room = Math.max(0, Math.floor((h - 10 - L.h0 - 2) / (L.fs3 + 4)));                      // 放不下的承攬工項以「…」表示
   if(L.wl.length > room){ L.wl = L.wl.slice(0, room); if(room){ const x = L.wl[room-1]; L.wl[room-1] = {t:x.t.slice(0, -1) + '…', i:x.i}; } }
-  L.w = w; L.h = h; if(PMG_LAYC.size > 3000) PMG_LAYC.clear(); PMG_LAYC.set(key, L); return L;
+  L.w = w; L.h = h; L.dy = (h - h0) / 2; if(PMG_LAYC.size > 3000) PMG_LAYC.clear(); PMG_LAYC.set(key, L); return L;
 }
 const pmgSz = n => { const L = pmgLay(n); return [L.w, L.h]; };
+const pmgCy = n => n.y + pmgLay(n).dy;   // 方框實際的垂直中心（含往下加高的部分）
 // 手動改大小或字級時取消對應的自動調整，並保留目前看到的大小／字級
 function pmgBake(n, mode){ if((n.style||{}).fit !== mode) return; const L = pmgLay(n), st = Object.assign({}, n.style); delete st.fit;
-  if(mode==='box'){ st.w = L.w; st.h = L.h; } else { st.fs1 = L.fs1; st.fs2 = L.fs2; } n.style = st; }
+  if(mode==='box'){ st.w = L.w; st.h = L.h; n.y += L.dy; } else { st.fs1 = L.fs1; st.fs2 = L.fs2; } n.style = st; }
 function pmgWorksOn(on){ pmgWkOn = on; try{ localStorage.setItem('pmg.works', on ? '1' : '0'); }catch(_){} pmgDraw(); }
 const PMG_DASH = {solid:'', dash:'8 5', dot:'2 4', dashdot:'10 4 2 4'};
 // 連線外觀：個別設定（style）優先，否則依關係類型
@@ -5047,13 +5049,13 @@ async function pmgSave(){
 }
 
 // ---------- 繪製
-function pmgBox(n){ const [w,h] = pmgSz(n); return {x:n.x-w/2, y:n.y-h/2, w, h}; }
+function pmgBox(n){ const [w,h] = pmgSz(n); return {x:n.x-w/2, y:pmgCy(n)-h/2, w, h}; }
 // ---------- 連線：每個方框上下左右 4 個連接點；兩端之間以直角線連接，轉折在中間（對稱），可拖曳中段調整位置（bend）
 const PMG_DV = {t:[0,-1], b:[0,1], l:[-1,0], r:[1,0]};
 const PMG_SIDE = [['','自動'],['t','上'],['b','下'],['l','左'],['r','右']];
-function pmgPort(n, side){ const [w,h] = pmgSz(n); return ({t:[n.x, n.y-h/2], b:[n.x, n.y+h/2], l:[n.x-w/2, n.y], r:[n.x+w/2, n.y]})[side]; }
+function pmgPort(n, side){ const [w,h] = pmgSz(n), y = pmgCy(n); return ({t:[n.x, y-h/2], b:[n.x, y+h/2], l:[n.x-w/2, y], r:[n.x+w/2, y]})[side]; }
 function pmgAutoPorts(a, b){
-  const dx = b.x-a.x, dy = b.y-a.y, [wa,ha] = pmgSz(a), [wb,hb] = pmgSz(b);
+  const dx = b.x-a.x, dy = pmgCy(b)-pmgCy(a), [wa,ha] = pmgSz(a), [wb,hb] = pmgSz(b);
   if(Math.abs(dy) > (ha+hb)/2 + 10 && Math.abs(dy) >= Math.abs(dx) * 0.35) return dy > 0 ? ['b','t'] : ['t','b'];
   return dx > 0 ? ['r','l'] : ['l','r'];
 }
@@ -5113,7 +5115,7 @@ function pmgNodeSvg(n){
   const G = S.pmg, L = pmgLay(n), {w, h} = L, sel = G.sel, s = Object.assign(pmgNS(n), {fs1:L.fs1, fs2:L.fs2}), org = n.kind==='org';
   const on = (sel && sel.k==='n' && sel.id===n.id) || (G.edit && (G.ms||[]).includes(n.id));
   const nb = !G.edit && sel && sel.k==='n' && sel.id!==n.id && !G.g.edges.some(e=>(e.s===sel.id&&e.t===n.id)||(e.t===sel.id&&e.s===n.id));
-  const lk = G.link, ports = G.edit ? ['t','b','l','r'].map(sd=>{ const [px,py] = pmgPort({...n, x:0, y:0}, sd), act = lk && lk.id===n.id && lk.side===sd;
+  const lk = G.link, ports = G.edit ? ['t','b','l','r'].map(sd=>{ const [px,py] = pmgPort({...n, x:0, y:-L.dy}, sd), act = lk && lk.id===n.id && lk.side===sd;
     return `<circle class="pmg-p${act?' on':''}" data-p="${n.id}:${sd}" cx="${px}" cy="${py}" r="${act?7:5.5}" fill="${act?'#2b6cb0':'#fff'}" stroke="#2b6cb0" stroke-width="2"/>`; }).join('') : '';
   const fit = (t, fs, b) => (n.style||{}).fit && pmgTW(t||'', fs, b) <= w - PMG_PX + 1 ? esc(t) : esc(pmgCut(t, Math.max(4, Math.floor((w - (org ? 30 : 26)) / (fs * 0.56)))));   // 依方框寬度與字級截斷
   const rx = org ? 8 : Math.min(h/2, 24), rz = on && G.edit && S.gx && !G.link;   // 選取的方框（可多個）都能拖曳線框邊緣與四角
@@ -5122,7 +5124,7 @@ function pmgNodeSvg(n){
                  : [fit(n.name, s.fs1, s.b1), s.fs1, s.b1, s.c1];
   const sub = pmgSub(n);
   const l2 = org ? [fit(n.name, s.fs2, s.b2), s.fs2, s.b2, s.c2] : (sub ? [fit(sub, s.fs2, s.b2), s.fs2, s.b2, s.c2] : null);
-  return `<g class="pmg-n" data-n="${n.id}" transform="translate(${n.x},${n.y})" opacity="${nb?0.25:1}">
+  return `<g class="pmg-n" data-n="${n.id}" transform="translate(${n.x},${n.y + L.dy})" opacity="${nb?0.25:1}">
     <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="${rx}" fill="${s.fill}" stroke="${s.sw>0?s.stroke:'none'}" stroke-width="${s.sw}"/>
     ${s.bar ? `<rect x="${-w/2}" y="${-h/2}" width="6" height="${h}" rx="3" fill="${s.bar}"/>` : ''}
     ${pmgText(n, w, h, l1, l2, L)}
@@ -5176,7 +5178,7 @@ function pmgZoom(f, px, py){
 function pmgFocus(id){
   const n = pmgN(id), svg = $('pmg-svg'); if(!n || !svg) return;
   S.pmg.sel = {k:'n', id}; const v = S.pmg.view;
-  v.x = svg.clientWidth/2 - n.x*v.k; v.y = svg.clientHeight/2 - n.y*v.k; pmgApplyView(); pmgDraw();
+  v.x = svg.clientWidth/2 - n.x*v.k; v.y = svg.clientHeight/2 - pmgCy(n)*v.k; pmgApplyView(); pmgDraw();
   $('pmg-wrap').scrollIntoView({block:'nearest', behavior:'smooth'});
 }
 function pmgSelect(k, id){ S.pmg.sel = id ? {k, id} : null; S.pmg.ms = k==='n' && id ? [id] : []; pmgDraw(); }
@@ -5223,7 +5225,7 @@ function pmgBind(){
   });
   svg.addEventListener('pointermove', ev=>{
     if(pts.has(ev.pointerId)) pts.set(ev.pointerId, [ev.clientX, ev.clientY]);
-    if(G.link && (!act || act.t==='port')){ const a = pmgN(G.link.id); if(a){ const [x1,y1] = G.link.side ? pmgPort(a, G.link.side) : [a.x, a.y], [wx,wy] = world(ev); tmp(true, x1, y1, wx, wy); } }
+    if(G.link && (!act || act.t==='port')){ const a = pmgN(G.link.id); if(a){ const [x1,y1] = G.link.side ? pmgPort(a, G.link.side) : [a.x, pmgCy(a)], [wx,wy] = world(ev); tmp(true, x1, y1, wx, wy); } }
     if(!act) return;
     const far = Math.abs(ev.clientX-(act.x0||0))+Math.abs(ev.clientY-(act.y0||0)) > 4;
     if(act.t==='pinch' && pts.size===2){ const [a,b] = [...pts.values()], r = svg.getBoundingClientRect();
@@ -5235,12 +5237,12 @@ function pmgBind(){
       b.setAttribute('x', x); b.setAttribute('y', y); b.setAttribute('width', Math.abs(wx-act.wx)); b.setAttribute('height', Math.abs(wy-act.wy)); b.setAttribute('visibility', 'visible');
       act.r = [x, y, x + Math.abs(wx-act.wx), y + Math.abs(wy-act.wy)]; }
     else if(act.t==='size'){ if(!act.moved && !far) return;
-      if(!act.moved){ pmgCommit(); act.ns.forEach(q=>pmgBake(q, 'box')); act.ns = act.ns.map(q=>{ const [w,h] = pmgSz(q); return {q, w, h, x:q.x, y:q.y}; }); act.moved = true; }
+      if(!act.moved){ pmgCommit(); act.ns.forEach(q=>pmgBake(q, 'box')); act.ns = act.ns.map(q=>{ const [w,h] = pmgSz(q); return {q, w, h, x:q.x, y:pmgCy(q)}; }); act.moved = true; }
       const [wx,wy] = world(ev), sn = v => G.snap ? Math.round(v/10)*10 : Math.round(v), lim = (v, a, b) => Math.max(a, Math.min(b, Math.round(v)));
       const kw = lim(sn(act.w + (wx-act.wx)*act.i), 80, 600) / act.w, kh = lim(sn(act.h + (wy-act.wy)*act.j), 30, 400) / act.h;
       act.ns.forEach(({q, w, h, x, y})=>{ const st = Object.assign({}, q.style);
         if(act.i) st.w = lim(w*kw, 80, 600); if(act.j) st.h = lim(h*kh, 30, 400); q.style = st;
-        const [w1, h1] = pmgSz(q); if(act.i) q.x = x + act.i*(w1 - w)/2; if(act.j) q.y = y + act.j*(h1 - h)/2; }); pmgDraw(); }
+        const [w1, h1] = pmgSz(q); if(act.i) q.x = x + act.i*(w1 - w)/2; if(act.j) q.y = y + act.j*(h1 - h)/2 - pmgLay(q).dy; }); pmgDraw(); }
     else if(act.t==='bend' && act.axis){ if(!act.moved && !far) return; if(!act.moved) pmgCommit(); act.moved = true;
       const [wx,wy] = world(ev); act.e.bend = Math.round(act.b0 + (act.axis==='x' ? wx : wy) - act.w0); pmgDrawEdges(); }
     else if(act.t==='node' && G.edit){ if(!act.moved && !far) return;
@@ -5248,7 +5250,7 @@ function pmgBind(){
       const [wx,wy] = world(ev), sn = v => G.snap ? Math.round(v/10)*10 : Math.round(v);   // 格線吸附（10）
       const lead = act.orig[act.id], dx = sn(lead[0] + wx - act.wx) - lead[0], dy = sn(lead[1] + wy - act.wy) - lead[1];
       act.ids.forEach(i=>{ const q = pmgN(i); if(!q) return; q.x = act.orig[i][0] + dx; q.y = act.orig[i][1] + dy;
-        const g = $('pmg-nl').querySelector(`[data-n="${i}"]`); if(g) g.setAttribute('transform', `translate(${q.x},${q.y})`); });
+        const g = $('pmg-nl').querySelector(`[data-n="${i}"]`); if(g) g.setAttribute('transform', `translate(${q.x},${pmgCy(q)})`); });
       pmgDrawEdges(); }
   });
   const up = ev=>{
@@ -5475,7 +5477,7 @@ function pmgLayout(only){
     items.forEach(it=>{
       const w = colW(it);
       if(it.p){ it.p.x = Math.round(x + w/2); it.p.y = Math.round(y + pmgSz(it.p)[1]/2); rowH = Math.max(rowH, pmgSz(it.p)[1]); }
-      else { const [ow, oh] = pmgSz(it.o), st = ph(it); it.o.x = Math.round(x + 28 + ow/2); it.o.y = Math.round(y + oh/2);
+      else { const [ow, oh] = pmgSz(it.o), st = ph(it); it.o.x = Math.round(x + 28 + ow/2); it.o.y = Math.round(y + oh/2 - pmgLay(it.o).dy);
         it.ps.forEach((p,i)=>{ p.x = Math.round(x + 28 + ow + 30 + pw(it)/2); p.y = y + 29 + i * st; });
         rowH = Math.max(rowH, oh, it.ps.length * st - 4); }
       x += w;
@@ -5745,11 +5747,11 @@ function gxPick(on){ const G = S.pmg; if(on && G.g.nodes.length < 2) return toas
   $('pmg-wrap').classList.toggle('picking', on); pmgDraw(); if(on) toast('請點選要當作標準的圖框（按 Esc 取消）'); }
 function gxCopySize(id){
   const G = S.pmg, src = id && pmgN(id); if(!src) return toast('請點選圖框，或按 Esc 取消', 1);
-  const {w, h, fs1} = pmgLay(src), to = G.g.nodes.filter(n=>n.id!==id); pmgCommit();
-  to.forEach(n=>{ const st = Object.assign({}, n.style, {w, h, fs1, fs2:fs1}); delete st.fit; n.style = st; });
+  const {w, h, fs1, dy} = pmgLay(src), to = G.g.nodes.filter(n=>n.id!==id); pmgCommit();
+  to.forEach(n=>{ const st = Object.assign({}, n.style, {w, h, fs1, fs2:fs1}); delete st.fit; n.style = st; n.y += dy; });   // 來源本身有往下加高時，同一列的上緣仍對齊
   G.ms = [id]; G.sel = {k:'n', id}; gxPick(false);
   const more = to.filter(n=>pmgSz(n)[1] > h).length;
-  toast(`已將大小與文字大小套用到其他 ${to.length} 個圖框` + (more ? `；其中 ${more} 個因承攬工項較多，高度自動加高` : '')); }
+  toast(`已將大小與文字大小套用到其他 ${to.length} 個圖框` + (more ? `；其中 ${more} 個因承攬工項較多，往下自動加高` : '')); }
 function gxEStyle(k, v){ const e = gxEdge(); if(!e){ toast('請先選取連線', 1); return gxSync(); } pmgCommit();
   const st = Object.assign({}, e.style); if(v===undefined) delete st[k]; else st[k] = v; e.style = Object.keys(st).length ? st : null; pmgDraw(); }
 function gxAct(a){
@@ -5759,11 +5761,11 @@ function gxAct(a){
     ns.forEach(n=>{ const [w,h] = pmgSz(n);
       if(m==='l') n.x = L + w/2; if(m==='c') n.x = (L+R)/2; if(m==='r') n.x = R - w/2;
       if(m==='t') n.y = T + h/2; if(m==='m') n.y = (T+Bt)/2; if(m==='b') n.y = Bt - h/2;
-      n.x = Math.round(n.x); n.y = Math.round(n.y); }); pmgDraw(); };
+      if('tmb'.includes(m)) n.y -= pmgLay(n).dy; n.x = Math.round(n.x); n.y = Math.round(n.y); }); pmgDraw(); };
   const dist = ax => { const ns = gxNeed(3); if(!ns) return; pmgCommit(); const k = ax==='h' ? 'x' : 'y', si = ax==='h' ? 0 : 1;
-    const arr = ns.slice().sort((p,q)=>p[k]-q[k]), sz = arr.map(n=>pmgSz(n)[si]);
-    const a0 = arr[0][k] - sz[0]/2, a1 = arr[arr.length-1][k] + sz[sz.length-1]/2, gap = (a1 - a0 - sz.reduce((x,y)=>x+y, 0)) / (arr.length-1);
-    let p = a0; arr.forEach((n,i)=>{ n[k] = Math.round(p + sz[i]/2); p += sz[i] + gap; }); pmgDraw(); };
+    const at = n => ax==='h' ? n.x : pmgCy(n), arr = ns.slice().sort((p,q)=>at(p)-at(q)), sz = arr.map(n=>pmgSz(n)[si]);
+    const a0 = at(arr[0]) - sz[0]/2, a1 = at(arr[arr.length-1]) + sz[sz.length-1]/2, gap = (a1 - a0 - sz.reduce((x,y)=>x+y, 0)) / (arr.length-1);
+    let p = a0; arr.forEach((n,i)=>{ n[k] = Math.round(p + sz[i]/2 - (ax==='h' ? 0 : pmgLay(n).dy)); p += sz[i] + gap; }); pmgDraw(); };
   const same = si => { const ns = gxNeed(2); if(!ns) return; const ref = pmgN(G.sel && G.sel.k==='n' ? G.sel.id : ns[0].id) || ns[0], v = pmgSz(ref)[si];
     pmgCommit(); ns.forEach(n=>{ pmgBake(n, 'box'); n.style = Object.assign({}, n.style, {[si ? 'h' : 'w']: v}); }); pmgDraw(); };
   const fit = m => { const ns = gxNeed(1); if(!ns) return; const off = ns.every(n=>(n.style||{}).fit===m); pmgCommit();
