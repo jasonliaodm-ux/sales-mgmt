@@ -4459,7 +4459,7 @@ function renderPmProjects(){
     {k:'prog', t:'查核點進度', type:'pct', v:p=>p.checks_all ? p.checks_done/p.checks_all : null,
       h:p=>p.checks_all ? `<span class="pmbar"><i style="width:${Math.round(100*p.checks_done/p.checks_all)}%"></i></span> ${p.checks_done}/${p.checks_all}` : '<span class="muted">—</span>'},
     {k:'overdue', t:'逾期', type:'int', h:p=>p.overdue ? `<span class="tag bad">${p.overdue}</span>` : ''},
-    {k:'lead', t:'PJM 主責', v:p=>pmLead(p, lr)}, {k:'budget', t:'預計預算金額', type:'money'}, {k:'exp_award_date', t:'預計成案日期'},
+    {k:'lead', t:'PJM 主責', v:p=>pmLead(p, lr)}, {k:'budget', t:'預計成案金額', type:'money'}, {k:'exp_award_date', t:'預計成案日期'},
     {k:'award_amount', t:'成案金額', type:'money'}, {k:'complete_date', t:'合約竣工日'}, {k:'warranty_end', t:'保固迄日'}, {k:'amount', t:'訂單金額', type:'money'},
   ], list, {sort:'open_date', dir:-1, filters:1, click:'pmOpen', rerender:renderPmProjects, empty:'沒有符合的專案'});
 }
@@ -4580,7 +4580,7 @@ function pmTabInfo(){
     row(p.src===PM_TENDER ? '招標機關／終端業主' : '客戶', esc(p.customer)) + row('專案性質', esc(p.ptype)) + row('案件類型', esc(p.case_type)) + row('系統類型', esc(p.sys_type)) + row('系統網址', pmUrlLink(p.sys_url)) + row('案件來源', esc(p.src||'未分類')) +
     (p.src===PM_TENDER ? row('我方承攬角色', esc(p.crole||'未設定')) : '') + row('專案狀態', pmStatusTag(p.status)) + row('應用領域', esc([p.domain,p.sub_domain].filter(Boolean).join(SUB_SEP))) +
     row('立案日期', esc(p.open_date)) + row('預計結案', esc(p.due_date)) + row('生命週期', esc(p.tpl_name)) +
-    row('預計預算金額', p.budget!=null ? fmt(p.budget)+' 元（未稅）' : '') + row('預計成案日期', esc(p.exp_award_date)) +
+    row('預計成案金額', p.budget!=null ? fmt(p.budget)+' 元（未稅）' : '') + row('預計成案日期', esc(p.exp_award_date)) +
     row('成案日期', esc(p.award_date)) + row('成案金額', p.award_amount!=null ? fmt(p.award_amount)+' 元（未稅）' : '') +
     row('對應訂單', p.order ? `${esc(p.order.project_no)}｜${esc(p.order.customer||'')}｜${esc(p.order.project_name||'')}｜${fmt(p.order.amount)} 元（未稅）` : '') +
     row('對應案源', p.opp ? `${esc(p.opp.customer||'')}｜${esc(p.opp.content||'')}｜預估 ${fmt(p.opp.est_amount)} 元` : '') +
@@ -5766,15 +5766,15 @@ function pmEditProject(id, preset){
     fld('案件ID', inp('case_id', p.case_id, 'text', `placeholder="空白＝自動產生（有專案代號用代號，同代號加 -2；售前案為 PS01…）"`)) +
     fld('專案代號', inp('project_no', p.project_no, 'text', 'placeholder="例：E2601016"')) +
     fld('專案名稱', inp('name', p.name), 1, 1) + fld('客戶', inp('customer', p.customer)) +
-    fld('專案性質', sel('ptype', S.options.pm_type, p.ptype)) + fld('專案狀態', sel('status', S.options.pm_status, p.status)) +
+    fld('專案性質', sel('ptype', S.options.pm_type, p.ptype), 0, 1) + fld('專案狀態', sel('status', S.options.pm_status, p.status)) +
     fld('案件來源', sel('src', S.options.pm_src, p.src, '— 未分類 —')) + g('tender', fld('我方承攬角色', sel('crole', PM_CROLES, p.crole), 0, 1)) +
     g('tender', `<div class="f full"><label>承攬關係</label><div id="pm-pt"></div><datalist id="pm-cos"></datalist></div>`) +
     domFields(p) + fld('案件類型（依應用領域）', `<select name="case_type">${caseTypeOpts(p.domain, p.case_type)}</select>`) +
     fld('系統類型', sel('sys_type', S.options.pm_sys_type, p.sys_type, (S.options.pm_sys_type||[]).length ? '— 未設定 —' : '（尚未定義，請到 管理後台 → 選單管理 新增）')) +
     fld('系統網址', inp('sys_url', p.sys_url, 'text', 'placeholder="例：https://example.com" inputmode="url" autocomplete="off" maxlength="500"')) + fld('立案日期', inp('open_date', p.open_date, 'date')) + fld('預計結案', inp('due_date', p.due_date, 'date')) +
     g('pre', `<div class="f full note" style="margin:4px 0 -4px"><b>未成案資訊</b>（狀態為「${PM_OPEN}」時填寫；成案後請在專案頁按「轉成案」）</div>`) +
-    g('pre', fld('預計預算金額（未稅）', money('budget', p.budget, 'placeholder="例：1,200,000"'))) +
-    g('pre', fld('預計成案日期', inp('exp_award_date', p.exp_award_date, 'date'))) +
+    g('pre', fld('預計成案金額（未稅）', money('budget', p.budget, 'placeholder="例：1,200,000；沒有金額請填 0"'), 0, 1)) +
+    g('pre', fld('預計成案日期', inp('exp_award_date', p.exp_award_date, 'date'), 0, 1)) +
     g('aw', `<div class="f full note" style="margin:4px 0 -4px"><b>成案資訊</b></div>`) +
     g('aw', fld('成案日期', inp('award_date', p.award_date, 'date'))) +
     g('aw', fld('成案金額（未稅）', money('award_amount', p.award_amount))) +
@@ -5811,7 +5811,7 @@ function pmEditProject(id, preset){
     set('opp_id', o.id); set('order_id',''); set('name', o.content); set('customer', o.customer); set('domain', o.domain); setTimeout(()=>set('sub_domain', o.sub_domain), 0);
     if((S.options.pm_type||[]).includes('售前')) set('ptype','售前'); set('status', PM_OPEN); pmPrefillSrc(o.order_type, 1);
     if(o.case_type) setTimeout(()=>set('case_type', o.case_type), 0);
-    if(o.est_amount) set('budget', fmt(o.est_amount)); if(o.expected_month) set('exp_award_date', o.expected_month.slice(0,7)+'-01'); };
+    if(o.est_amount!=null) set('budget', fmt(o.est_amount)); if(o.expected_month) set('exp_award_date', o.expected_month.slice(0,7)+'-01'); };
   cbx($('pm-order')); cbx($('pm-opp'));
   const ty = b.querySelector('[name=ptype]'), ts = b.querySelector('[name=tpl_id]');
   ty.addEventListener('change', ()=>{ const t = (S.pmMeta?.templates||[]).find(x=>x.ptype===ty.value); if(t && (!ts.value || ts._auto)){ ts.value = t.id; ts._auto = 1; } });
@@ -5829,7 +5829,7 @@ function pmAwardDlg(){
   const g = (k, html) => html.replace('<div class="f', `<div data-g="${k}" class="f`);
   const mode = p.order_id ? 'link' : canNew ? 'new' : 'none';
   openModal('轉成案：' + p.case_id + '｜' + p.name,
-    `<div class="f full note">專案狀態將由「${PM_OPEN}」改為「${PM_AWARD}」。${p.budget!=null?`預計預算金額：${fmt(p.budget)} 元。`:''}</div>` +
+    `<div class="f full note">專案狀態將由「${PM_OPEN}」改為「${PM_AWARD}」。${p.budget!=null?`預計成案金額：${fmt(p.budget)} 元。`:''}</div>` +
     fld('成案日期', inp('award_date', today(), 'date'), 0, 1) +
     fld('成案金額（未稅）', money('award_amount', p.budget, 'placeholder="例：1,200,000"'), 0, 1) +
     fld('合約竣工日', inp('complete_date', '', 'date')) + '<div class="f"></div>' +
@@ -5868,6 +5868,8 @@ async function pmAwardSave(){
 async function pmSaveProject(id){
   const d = formData();
   if(!d.name) return toast('請填寫專案名稱',1);
+  const miss = [['ptype','專案性質']].concat(!d.status || d.status===PM_OPEN ? [['budget','預計成案金額（沒有金額請填 0）'],['exp_award_date','預計成案日期']] : []).filter(([k])=>!String(d[k]??'').trim());
+  if(miss.length){ const e = $('m-body').querySelector(`[name=${miss[0][0]}]`); if(e){ e.scrollIntoView({block:'center'}); e.focus(); } return toast('請填寫' + miss.map(x=>x[1]).join('、'),1); }
   if(!id){ if(d._lc==='proj') d.tpl_id = ''; else d.src_project_id = ''; }
   const nw = !id && d._src==='notice' ? S.pmNew : null;
   if(!id && d._src==='notice' && !nw) return toast('請先選擇招標公告或決標公告 PDF',1);
@@ -6298,7 +6300,6 @@ function drawStaff(){
     {k:'title', t:'職稱'}, {k:'manager', t:'直屬主管'},
     {k:'email', t:'Email'}, {k:'phone', t:'電話／分機'}, {k:'mobile', t:'手機'},
     {k:'status', t:'狀態', v:p=>p.status==='left'?'離職':'在職', h:p=>p.status==='left'?'<span class="tag gray">離職</span>':'<span class="tag ok">在職</span>'},
-    ...A.tables.map(t=>({k:'u_'+t, t, type:'int', v:p=>p.usage[t]||0, foot:'sum'})),
     {k:'note', t:'備註', w:1}, {k:'updated_at', t:'最後更新'},
   ], list, {click:'editStaff', foot:1, filters:1, rerender:drawStaff, empty: A.rows.length ? `沒有符合搜尋／篩選條件的人員（全部共 ${A.rows.length} 位）` : '尚無人員資料，請按「＋ 新增人員」或「匯入 Excel」。'});
   $('st-others').innerHTML = A.others.length ? `<b>訂單／案源中使用、但未列入人員資料的姓名</b>：` +

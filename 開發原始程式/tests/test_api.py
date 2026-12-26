@@ -63,6 +63,8 @@ def call(op, method, path, data=None, raw=None, xreq=True, headers=None):
             return err
         data = {k: v for k, v in data.items() if k not in ("perms", "role")}
         data["role_id"] = rid
+    if method == "POST" and path == "/api/pm/projects" and isinstance(data, dict):     # v0.106 必填欄位：測試沒指定時補上，專門驗證必填的測試傳空字串
+        data = dict({"ptype": "建置專案", "budget": "0", "exp_award_date": "2026-12-31"}, **data)
     body = raw if raw is not None else (json.dumps(data).encode() if data is not None else None)
     req = urllib.request.Request(B + path, data=body, method=method)
     for k, v in (headers or {}).items():
@@ -2147,6 +2149,22 @@ def run_v058(log):
     s, r = call(A, "POST", "/api/pm/projects", {"name": "售前案", "ptype": "售前"})
     check("專案：售前案自動編 PS01", r.get("case_id") == "PS01", r)
     check("專案：名稱必填", call(A, "POST", "/api/pm/projects", {"ptype": "售前"})[0] == 400)
+    # 必填（v0.106，雲端 F-005～F-007）
+    P = lambda **k: call(A, "POST", "/api/pm/projects", dict({"name": "必填測試", "status": "立案"}, **k))  # noqa: E731
+    for k, n in (("ptype", "專案性質"), ("budget", "預計成案金額"), ("exp_award_date", "預計成案日期")):
+        s, r = P(**{k: ""})
+        check("專案：立案時%s必填" % n, s == 400 and n in r["error"], r)
+    s, r = P(status="", budget=" ")
+    check("專案：未選狀態視為立案，金額空白不可儲存", s == 400 and "預計成案金額" in r["error"], r)
+    s, r = P(budget="0")
+    check("專案：預計成案金額可填 0", s == 200 and call(A, "GET", "/api/pm/projects/%d" % r["id"])[1]["project"]["budget"] == 0, r)
+    zid = r["id"]
+    check("專案：修改時同樣檢查必填", call(A, "PUT", "/api/pm/projects/%d" % zid, {"name": "必填測試", "status": "立案", "ptype": "售前", "budget": "", "exp_award_date": "2026-12-31"})[0] == 400)
+    s, r = P(status="執行", budget="", exp_award_date="")
+    check("專案：非立案不需預計成案金額與日期", s == 200, r)
+    check("專案：非立案仍需專案性質", P(status="執行", ptype="")[0] == 400)
+    for x in (zid, r["id"]):
+        call(A, "DELETE", "/api/pm/projects/%d" % x)
     check("專案：案件ID 不可重複", call(A, "POST", "/api/pm/projects", {"case_id": "PS01", "name": "重複"})[0] == 400)
     s, d = call(A, "GET", "/api/pm/projects/%d" % pid)
     ph = d["phases"]

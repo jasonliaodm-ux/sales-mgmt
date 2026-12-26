@@ -42,7 +42,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.105"
+APP_VERSION = "v0.106"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -3196,7 +3196,7 @@ PM_CROLES = ("主標商", "共同投標", "分包商")
 PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專案名稱", "customer": "客戶", "ptype": "專案性質",
              "status": "專案狀態", "domain": "應用領域", "sub_domain": "第2階", "open_date": "立案日期", "due_date": "預計結案",
              "closed_date": "實際結案", "order_id": "對應訂單", "opp_id": "對應案源", "note": "備註",
-             "budget": "預計預算金額", "exp_award_date": "預計成案日期", "award_date": "成案日期", "award_amount": "成案金額",
+             "budget": "預計成案金額", "exp_award_date": "預計成案日期", "award_date": "成案日期", "award_amount": "成案金額",
              "complete_date": "合約竣工日", "warranty_start": "保固起日", "warranty_end": "保固迄日",
              "src": "案件來源", "crole": "承攬角色", "case_type": "案件類型", "sys_type": "系統類型", "sys_url": "系統網址",
              "tender_no": "標案案號", "tender_name": "標案名稱", "tender_method": "招標方式", "award_method": "決標方式", "tender_budget": "標案預算金額",
@@ -3577,6 +3577,14 @@ def pm_url(v):
     return v
 
 
+def pm_required(o):
+    """必填（v0.106）：專案性質一律必填；立案（未成案）時另需預計成案金額（可填 0）、預計成案日期"""
+    need = ["ptype"] + (["budget", "exp_award_date"] if o["status"] == PM_ST_OPEN else [])
+    miss = [PM_LABELS[k] for k in need if o[k] is None]
+    if miss:
+        raise ApiError("請填寫%s%s" % ("、".join(miss), "（沒有金額請填 0）" if "預計成案金額" in miss else ""))
+
+
 def pm_clean_project(c, d, old=None):
     o = {k: txt(d.get(k)) for k in PM_PROJ_FIELDS}
     if not o["name"]:
@@ -3603,6 +3611,7 @@ def pm_clean_project(c, d, old=None):
         raise ApiError("對應的案源不存在")
     if not o["status"]:
         o["status"] = (opt_list(c, "pm_status") or [""])[0] or None
+    pm_required(o)
     if o["sys_type"] and o["sys_type"] != (old["sys_type"] if old else None) and o["sys_type"] not in opt_list(c, "pm_sys_type"):
         raise ApiError("系統類型「%s」不在選單中（請到 管理後台 → 選單管理 新增）" % o["sys_type"])
     o["sys_url"] = pm_url(o["sys_url"])
