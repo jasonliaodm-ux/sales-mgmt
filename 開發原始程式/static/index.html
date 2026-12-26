@@ -4930,7 +4930,7 @@ function pmgLay(n){
   const key = JSON.stringify([n.kind, n.role, n.name, n.prole, n.title, wa, hasW, n.style]), hit = PMG_LAYC.get(key); if(hit) return hit;
   const d = PMG_SZ[n.kind] || PMG_SZ.org, st = n.style || {}, s = pmgNS(n), t1 = org ? n.role||'未設定角色' : n.name||'', t2 = org ? n.name||'' : pmgSub(n);
   const calc = (k, W, wk_ = wk) => {
-    const f = v => k===1 ? v : Math.max(8, Math.min(40, Math.floor(v*k*2)/2)), fs1 = f(s.fs1), fs2 = f(s.fs2), fs3 = Math.max(8, fs2-1);
+    const f = v => k===1 ? v : Math.max(8, Math.min(40, Math.floor(v*k*2)/2)), fs1 = f(s.fs1), fs2 = f(s.fs2), fs3 = fs2;   // 方框內每列文字同一字級（v0.107）
     const w0 = Math.max(pmgTW(t1, fs1, s.b1), t2 ? pmgTW(t2, fs2, s.b2) : 0);
     const wl = wk_.flatMap((x, i)=>pmgWrap(x, fs3, W || Math.min(570, Math.max(w0, 240))).map(t=>({t, i}))), h0 = t2 ? fs1 + fs2 + 6 : fs1 + 3;
     return {fs1, fs2, fs3, wl, h0, tw:Math.max(w0, ...wl.map(x=>pmgTW(x.t, fs3))), th:h0 + (wl.length ? 2 + wl.length*(fs3+4) : 0)}; };
@@ -4970,7 +4970,7 @@ function pmgTiers(){
 function pmgNS(n){
   const st = n.style || {}, org = n.kind==='org', lv = org ? (S.pmg?.tier||{})[n.id] : undefined, T = lv===undefined ? null : PMG_TIER_C[lv % PMG_TIER_C.length], c = T ? T[0] : org ? pmgRoleC(n.role) : '#9aa3b2';
   return {fill: st.fill || (T ? T[1] : org && n.role==='我方' ? '#eef8f1' : '#ffffff'), stroke: st.stroke || c, sw: st.sw ?? (org ? (T && n.role==='我方' ? 2.6 : 1.6) : 1.3), bar: org ? (st.stroke || c) : '',
-    fs1: +st.fs1 || (org ? 13.5 : 13), fs2: +st.fs2 || (org ? 11.5 : 11), b1: st.b1 ?? true, b2: st.b2 ?? false,
+    fs1: +st.fs1 || +st.fs2 || 12, fs2: +st.fs1 || +st.fs2 || 12, b1: st.b1 ?? true, b2: st.b2 ?? false,
     c1: st.c1 || (org ? c : '#1d2433'), c2: st.c2 || (T ? T[0] : org ? '#1d2433' : '#6b7385')};
 }
 const pmgRefresh = () => S.gx ? pmgDraw() : pmgRender();
@@ -5678,7 +5678,7 @@ function gxToolbar(){
     + G_('插入', S.pmg.scope ? `${B('person','person','新增人員方框')}${B('layout','layout','自動排版：依上下層關係排成樹狀（單向連線的起點為上層，會重設位置）')}`
         : `${B('org','org','新增組織方框')}${B('seed','seed','由承攬關係帶入：依專案客戶、承攬關係與我方公司建立組織與承攬連線')}${B('layout','layout','自動排版：依組織角色由上而下排列（會重設位置）')}`)
     + G_('編輯', `${B('edit','edit','編輯選取的方框或連線內容（也可點兩下）')}${B('dup','dup','複製選取的方框（Ctrl＋D）')}${B('del','del','刪除選取的方框或連線（Delete）')}${B('all','all','全選方框（Ctrl＋A）')}${S.pmg.scope ? '' : B('people','people','開啟選取組織的人員組織圖（新視窗）')}`)
-    + G_('文字', `${S_('gx-fs1', fs, '第 1 行字級（組織＝角色、人員＝姓名）', 58)}${S_('gx-fs2', fs, '第 2 行字級（組織＝名稱、人員＝專案職務・職稱）', 58)}${B('bold','bold','第 1 行粗體')}${C_('gx-c1','tcol','第 1 行文字顏色')}${C_('gx-c2','tcol','第 2 行文字顏色')}
+    + G_('文字', `${S_('gx-fs1', fs, '文字大小：方框內每列文字都相同', 58)}${B('bold','bold','第 1 行粗體')}${C_('gx-c1','tcol','第 1 行文字顏色')}${C_('gx-c2','tcol','第 2 行文字顏色')}
       <span class="gx-sep"></span><select class="gx-s" id="gx-row" data-tip="左右對齊要套用到哪一列文字" style="width:112px"></select>${B('thl','thl','靠左：套用到左邊選單指定的那一列')}${B('thc','thc','水平置中：套用到左邊選單指定的那一列')}${B('thr','thr','靠右：套用到左邊選單指定的那一列')}${B('tvt','tvt','文字靠上')}${B('tvm','tvm','文字垂直置中')}${B('tvb','tvb','文字靠下')}`)
     + G_('方框', `${C_('gx-fill','fill','方框填滿色彩')}${C_('gx-stroke','stroke','方框框線色彩')}${S_('gx-sw', [0,1,1.3,1.6,2,3,4,6].map(v=>`<option value="${v}">${v?v+' px':'無框線'}</option>`).join(''), '框線粗細', 74)}
       ${N_('gx-w','方框寬度（px）',80,600)}<span class="gx-x">×</span>${N_('gx-h','方框高度（px）',30,400)}${B('fitbox','fitbox','圖框配合文字：依文字內容自動調整圖框大小（再按一次取消）')}${B('fittext','fittext','文字配合圖框：依圖框大小自動調整字級（再按一次取消）')}${B('sameW','sameW','同寬：與第一個選取的方框同寬')}${B('sameH','sameH','同高：與第一個選取的方框同高')}${B('reset','reset','重設外觀：恢復預設的大小、顏色、字級與對齊')}`)
@@ -5721,7 +5721,7 @@ function gxBindTb(){
   tb.addEventListener('click', ev=>{ const b = ev.target.closest('[data-a]'); if(b) gxAct(b.dataset.a); });
   const on = (id, fn) => $(id).addEventListener('change', ev=>fn(ev.target.value));
   on('gx-row', v=>{ S.pmg.row = v; gxSync(); });
-  on('gx-fs1', v=>gxStyle('fs1', +v)); on('gx-fs2', v=>gxStyle('fs2', +v));
+  on('gx-fs1', v=>gxStyle('fs1', +v));
   on('gx-c1', v=>gxStyle('c1', v)); on('gx-c2', v=>gxStyle('c2', v));
   on('gx-fill', v=>gxStyle('fill', v)); on('gx-stroke', v=>gxStyle('stroke', v)); on('gx-sw', v=>gxStyle('sw', +v));
   on('gx-w', v=>gxStyle('w', Math.max(80, Math.min(600, +v||0)))); on('gx-h', v=>gxStyle('h', Math.max(30, Math.min(400, +v||0))));
@@ -5734,8 +5734,8 @@ const gxEdge = () => { const G = S.pmg; return G.sel && G.sel.k==='e' ? G.g.edge
 function gxNeed(k){ const ns = gxNodes(); if(ns.length >= k) return ns;
   toast(k > 1 ? `請先選取至少 ${k} 個方框（Shift＋點選或拖曳空白處框選）` : '請先選取方框', 1); return null; }
 function gxStyle(k, v){ const ns = gxNeed(1); if(!ns) return gxSync(); pmgCommit();
-  if(k==='w' || k==='h') ns.forEach(n=>pmgBake(n, 'box')); if(k==='fs1' || k==='fs2') ns.forEach(n=>pmgBake(n, 'text'));
-  ns.forEach(n=>{ n.style = Object.assign({}, n.style, {[k]: v}); }); pmgDraw(); }
+  if(k==='w' || k==='h') ns.forEach(n=>pmgBake(n, 'box')); if(k==='fs1') ns.forEach(n=>pmgBake(n, 'text'));
+  ns.forEach(n=>{ n.style = Object.assign({}, n.style, {[k]: v}, k==='fs1' ? {fs2: v} : null); }); pmgDraw(); }
 function gxEStyle(k, v){ const e = gxEdge(); if(!e){ toast('請先選取連線', 1); return gxSync(); } pmgCommit();
   const st = Object.assign({}, e.style); if(v===undefined) delete st[k]; else st[k] = v; e.style = Object.keys(st).length ? st : null; pmgDraw(); }
 function gxAct(a){
@@ -5790,11 +5790,11 @@ function gxSync(){
   const rh = rows.map(([v, t])=>`<option value="${v}">${t}</option>`).join(''), rs = $('gx-row'); if(rs._h !== rh){ rs.innerHTML = rh; rs._h = rh; } rs.value = G.row;
   A('fitbox', n && (n.style||{}).fit==='box'); A('fittext', n && (n.style||{}).fit==='text');
   if(n){ const L = pmgLay(n), {w, h} = L, s = Object.assign(pmgNS(n), {fs1:L.fs1, fs2:L.fs2}), va = pmgTA(n)[1], ha = [...new Set((G.row==='all' ? pmgRows(n) : G.row==='w' ? pmgRows(n).filter(r=>r[0]==='w') : [G.row]).map(r=>pmgRowA(n, r)))];
-    setSel('gx-fs1', s.fs1); setSel('gx-fs2', s.fs2); setCol('gx-c1', s.c1); setCol('gx-c2', s.c2); setCol('gx-fill', s.fill); setCol('gx-stroke', s.stroke); setSel('gx-sw', s.sw);
+    setSel('gx-fs1', s.fs1); setCol('gx-c1', s.c1); setCol('gx-c2', s.c2); setCol('gx-fill', s.fill); setCol('gx-stroke', s.stroke); setSel('gx-sw', s.sw);
     $('gx-w').value = w; $('gx-h').value = h; A('bold', s.b1);
     ['l','c','r'].forEach(x=>A('th'+x, ha.length===1 && ha[0]===x)); ['t','m','b'].forEach(x=>A('tv'+x, va===x)); }
   else { ['bold','thl','thc','thr','tvt','tvm','tvb'].forEach(x=>A(x, false)); $('gx-w').value = ''; $('gx-h').value = '';
-    ['gx-fs1','gx-fs2','gx-sw'].forEach(i=>$(i).value = ''); ['gx-c1','gx-c2','gx-fill','gx-stroke'].forEach(i=>$(i + '-sw').style.background = '#c9cfda'); }   // 未選取：不顯示舊值
+    ['gx-fs1','gx-sw'].forEach(i=>$(i).value = ''); ['gx-c1','gx-c2','gx-fill','gx-stroke'].forEach(i=>$(i + '-sw').style.background = '#c9cfda'); }   // 未選取：不顯示舊值
   if(!e){ ['gx-ew','gx-edir'].forEach(i=>$(i).value = ''); $('gx-ed').value = ''; $('gx-ec-sw').style.background = '#c9cfda'; }
   if(e){ const s = pmgES(e); $('gx-etype').value = e.type; setCol('gx-ec', s.c); setSel('gx-ew', s.w); $('gx-ed').value = (e.style||{}).d || ''; $('gx-edir').value = String(+e.dir||0); }
   else { if(G.lastType) $('gx-etype').value = G.lastType; }
