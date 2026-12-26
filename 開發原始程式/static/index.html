@@ -155,7 +155,7 @@ tr.child td:nth-child(2){padding-left:30px}
 .pmg-leg{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;font-size:12.5px;color:#4a5263;margin:8px 2px}
 .pmg-leg span{display:inline-flex;align-items:center;gap:5px}.pmg-leg i{width:10px;height:10px;border-radius:3px;display:inline-block}.pmg-legsep{width:1px;height:14px;background:var(--line)}
 .pmg-wrap.ed .pmg-p{opacity:.35;cursor:crosshair;transition:opacity .1s}.pmg-wrap.ed .pmg-n:hover .pmg-p,.pmg-wrap.linking .pmg-p,.pmg-wrap .pmg-p.on{opacity:1}
-.pmg-wrap .pmg-p:hover{fill:#2b6cb0}.pmg-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.pmg-al select{width:auto;min-width:96px}.pmg-al .pmg-ar{display:flex;align-items:center;gap:6px;margin:0 8px 0 0;font-size:12.5px}
+.pmg-wrap .pmg-p:hover{fill:#2b6cb0}.pmg-wrap.picking,.pmg-wrap.picking *{cursor:copy !important}.pmg-al{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.pmg-al select{width:auto;min-width:96px}.pmg-al .pmg-ar{display:flex;align-items:center;gap:6px;margin:0 8px 0 0;font-size:12.5px}
 .pmg-lists{margin-top:12px}
 .pmg-legacy{margin:6px 0}.pmg-badge{pointer-events:none}
 .gx-vhead{padding:10px 14px;gap:10px}.gx-vhead button{height:30px}
@@ -4938,10 +4938,11 @@ function pmgLay(n){
   if(st.fit==='box'){ L = calc(1); w = Math.max(80, Math.min(600, Math.ceil(L.tw + PMG_PX + 2))); h = Math.max(30, Math.min(400, Math.ceil(L.th + 14))); }
   else {
     w = +st.w || d[0]; h = +st.h || d[1];
-    if(st.fit==='text'){ let a = 0.2, b = 5; const ok = x => x.tw <= w - PMG_PX && x.th <= h - 10;
-         // 字級一律以含承攬工項的內容計算，切換「顯示承攬工項」時大小不變（v0.107）
-      for(let i=0; i<12; i++){ const m = (a+b)/2; ok(calc(m, w - PMG_PX, wa)) ? a = m : b = m; } L = calc(a, w - PMG_PX); }
-    else { L = calc(1, w - PMG_PX); if(hasW && !+st.h) h = Math.min(400, Math.max(h, Math.ceil(L.th + 14))); }
+    if(st.fit==='text'){   // 字級一律以含承攬工項的內容計算，切換「顯示承攬工項」時大小不變；承攬工項放不下時不縮小文字，改為加高圖框（v0.108）
+      const solve = k_ => { let a = 0.2, b = 5; for(let i=0; i<12; i++){ const m = (a+b)/2, x = calc(m, w - PMG_PX, k_); x.tw <= w - PMG_PX && x.th <= h - 10 ? a = m : b = m; } return a; };
+      const base = solve([]); L = calc(wa.length ? Math.max(solve(wa), Math.min(1, base)) : base, w - PMG_PX); }
+    else L = calc(1, w - PMG_PX);
+    if(hasW && L.th > h - 10) h = Math.min(400, Math.ceil(L.th + 14));                          // 要顯示的承攬工項放不下：加高圖框，不受指定高度限制
   }
   const room = Math.max(0, Math.floor((h - 10 - L.h0 - 2) / (L.fs3 + 4)));                      // 放不下的承攬工項以「…」表示
   if(L.wl.length > room){ L.wl = L.wl.slice(0, room); if(room){ const x = L.wl[room-1]; L.wl[room-1] = {t:x.t.slice(0, -1) + '…', i:x.i}; } }
@@ -5196,6 +5197,7 @@ function pmgBind(){
     pts.set(ev.pointerId, [ev.clientX, ev.clientY]);
     if(pts.size===2){ const [a,b] = [...pts.values()]; act = {t:'pinch', d:Math.hypot(a[0]-b[0], a[1]-b[1]), k:G.view.k}; return; }
     const p = ev.target.closest('[data-p]'), bh = ev.target.closest('.pmg-bh'), n = ev.target.closest('[data-n]'), e = ev.target.closest('[data-e]');
+    if(G.pick && ev.button===0 && !G.space){ act = null; return gxCopySize(n && n.dataset.n); }   // 套用大小到全部：這一下選的是來源圖框
     const rz = G.edit && ev.button===0 && ev.target.closest('[data-r]');
     if(rz){ const [id, i, j] = rz.dataset.r.split(':'), q = pmgN(id), [w,h] = pmgSz(q), [wx,wy] = world(ev);   // 拖曳線框邊緣或四角調整大小：對邊（對角）固定；選取多個時依相同比例一起調整（v0.107）
       act = {t:'size', i:+i, j:+j, wx, wy, w, h, ns:gxNodes(), moved:false, x0:ev.clientX, y0:ev.clientY}; }
@@ -5237,8 +5239,8 @@ function pmgBind(){
       const [wx,wy] = world(ev), sn = v => G.snap ? Math.round(v/10)*10 : Math.round(v), lim = (v, a, b) => Math.max(a, Math.min(b, Math.round(v)));
       const kw = lim(sn(act.w + (wx-act.wx)*act.i), 80, 600) / act.w, kh = lim(sn(act.h + (wy-act.wy)*act.j), 30, 400) / act.h;
       act.ns.forEach(({q, w, h, x, y})=>{ const st = Object.assign({}, q.style);
-        if(act.i){ st.w = lim(w*kw, 80, 600); q.x = x + act.i*(st.w - w)/2; } if(act.j){ st.h = lim(h*kh, 30, 400); q.y = y + act.j*(st.h - h)/2; }
-        q.style = st; }); pmgDraw(); }
+        if(act.i) st.w = lim(w*kw, 80, 600); if(act.j) st.h = lim(h*kh, 30, 400); q.style = st;
+        const [w1, h1] = pmgSz(q); if(act.i) q.x = x + act.i*(w1 - w)/2; if(act.j) q.y = y + act.j*(h1 - h)/2; }); pmgDraw(); }
     else if(act.t==='bend' && act.axis){ if(!act.moved && !far) return; if(!act.moved) pmgCommit(); act.moved = true;
       const [wx,wy] = world(ev); act.e.bend = Math.round(act.b0 + (act.axis==='x' ? wx : wy) - act.w0); pmgDrawEdges(); }
     else if(act.t==='node' && G.edit){ if(!act.moved && !far) return;
@@ -5301,7 +5303,7 @@ document.addEventListener('keydown', ev=>{
   }
   if(S.gx && ev.key==='Shift') $('pmg-wrap')?.classList.add('boxsel');
   if(S.gx && ev.key===' '){ G.space = true; $('pmg-wrap').classList.add('panning'); return; }
-  if(ev.key==='Escape'){ if(G.link){ G.link = null; $('pmg-tmp').setAttribute('visibility','hidden'); pmgDraw(); } else if(G.sel || (G.ms||[]).length) pmgSelect(null); return; }
+  if(ev.key==='Escape'){ if(G.pick) return gxPick(false); if(G.link){ G.link = null; $('pmg-tmp').setAttribute('visibility','hidden'); pmgDraw(); } else if(G.sel || (G.ms||[]).length) pmgSelect(null); return; }
   if(S.gx && /^Arrow/.test(ev.key) && gxNodes().length){   // 方向鍵微調位置（Shift＝10）
     ev.preventDefault(); const d = ev.shiftKey ? 10 : 1, dx = ev.key==='ArrowLeft' ? -d : ev.key==='ArrowRight' ? d : 0, dy = ev.key==='ArrowUp' ? -d : ev.key==='ArrowDown' ? d : 0;
     pmgCommit(); gxNodes().forEach(n=>{ n.x += dx; n.y += dy; }); return pmgDraw(); }
@@ -5659,6 +5661,7 @@ const GX_IC = {
   am:'<path d="M1.5 8h13"/><rect x="3.5" y="3" width="3" height="10"/><rect x="9.5" y="5" width="3" height="6"/>', ab:'<path d="M1.5 14h13"/><rect x="3.5" y="3" width="3" height="9"/><rect x="9.5" y="6" width="3" height="6"/>',
   fitbox:'<rect x="1.5" y="3" width="13" height="10" rx="1.5" stroke-dasharray="2.5 1.8"/><text x="8" y="11" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" stroke="none" font-family="Arial">A</text>',
   fittext:'<rect x="1.5" y="2" width="13" height="12" rx="1.5"/><path d="M3.5 6V4h2M12.5 10v2h-2"/><text x="8" y="11.2" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" stroke="none" font-family="Arial">A</text>',
+  copysize:'<rect x="1.5" y="1.5" width="7" height="5" rx="1"/><rect x="7.5" y="9.5" width="7" height="5" rx="1" stroke-dasharray="2 1.4"/><path d="M11 2.5v4.5M9.2 5.4L11 7.2l1.8-1.8"/>',
   dh:'<path d="M1.5 2v12M14.5 2v12"/><rect x="6.5" y="4" width="3" height="8"/>', dv:'<path d="M2 1.5h12M2 14.5h12"/><rect x="4" y="6.5" width="8" height="3"/>',
   zin:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4M7 5v4"/>', zout:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4"/>',
   fit:'<path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>', snap:'<path d="M2 5h12M2 11h12M5 2v12M11 2v12"/>',
@@ -5681,7 +5684,7 @@ function gxToolbar(){
     + G_('文字', `${S_('gx-fs1', fs, '文字大小：方框內每列文字都相同', 58)}${B('bold','bold','第 1 行粗體')}${C_('gx-c1','tcol','第 1 行文字顏色')}${C_('gx-c2','tcol','第 2 行文字顏色')}
       <span class="gx-sep"></span><select class="gx-s" id="gx-row" data-tip="左右對齊要套用到哪一列文字" style="width:112px"></select>${B('thl','thl','靠左：套用到左邊選單指定的那一列')}${B('thc','thc','水平置中：套用到左邊選單指定的那一列')}${B('thr','thr','靠右：套用到左邊選單指定的那一列')}${B('tvt','tvt','文字靠上')}${B('tvm','tvm','文字垂直置中')}${B('tvb','tvb','文字靠下')}`)
     + G_('方框', `${C_('gx-fill','fill','方框填滿色彩')}${C_('gx-stroke','stroke','方框框線色彩')}${S_('gx-sw', [0,1,1.3,1.6,2,3,4,6].map(v=>`<option value="${v}">${v?v+' px':'無框線'}</option>`).join(''), '框線粗細', 74)}
-      ${N_('gx-w','方框寬度（px）',80,600)}<span class="gx-x">×</span>${N_('gx-h','方框高度（px）',30,400)}${B('fitbox','fitbox','圖框配合文字：依文字內容自動調整圖框大小（再按一次取消）')}${B('fittext','fittext','文字配合圖框：依圖框大小自動調整字級（再按一次取消）')}${B('sameW','sameW','同寬：與第一個選取的方框同寬')}${B('sameH','sameH','同高：與第一個選取的方框同高')}${B('reset','reset','重設外觀：恢復預設的大小、顏色、字級與對齊')}`)
+      ${N_('gx-w','方框寬度（px）',80,600)}<span class="gx-x">×</span>${N_('gx-h','方框高度（px）',30,400)}${B('fitbox','fitbox','圖框配合文字：依文字內容自動調整圖框大小（再按一次取消）')}${B('fittext','fittext','文字配合圖框：依圖框大小自動調整字級（再按一次取消）')}${B('sameW','sameW','同寬：與第一個選取的方框同寬')}${B('sameH','sameH','同高：與第一個選取的方框同高')}${B('copysize','copysize','套用大小到全部：先按這個圖示，再點一個圖框，它的圖框大小與文字大小會套用到其他所有圖框（按 Esc 取消）')}${B('reset','reset','重設外觀：恢復預設的大小、顏色、字級與對齊')}`)
     + G_('連線', `${S_('gx-etype', (S.options.pm_rel||[]).map(v=>`<option>${esc(v)}</option>`).join(''), '關係類型：選取連線時修改該連線；未選取時為下一條新連線的類型', 96)}
       ${C_('gx-ec','lcol','連線顏色')}${S_('gx-ew', [1,1.5,2,2.6,3,4,6].map(v=>`<option value="${v}">${v} px</option>`).join(''), '連線粗細', 66)}
       ${S_('gx-ed', '<option value="">依類型</option><option value="solid">實線</option><option value="dash">虛線</option><option value="dot">點線</option><option value="dashdot">點虛線</option>', '線條樣式', 72)}
@@ -5736,6 +5739,17 @@ function gxNeed(k){ const ns = gxNodes(); if(ns.length >= k) return ns;
 function gxStyle(k, v){ const ns = gxNeed(1); if(!ns) return gxSync(); pmgCommit();
   if(k==='w' || k==='h') ns.forEach(n=>pmgBake(n, 'box')); if(k==='fs1') ns.forEach(n=>pmgBake(n, 'text'));
   ns.forEach(n=>{ n.style = Object.assign({}, n.style, {[k]: v}, k==='fs1' ? {fs2: v} : null); }); pmgDraw(); }
+// 套用大小到全部（v0.108）：按圖示後點一個圖框，把它目前的寬、高、文字大小套用到同一張圖的其他圖框
+function gxPick(on){ const G = S.pmg; if(on && G.g.nodes.length < 2) return toast('至少要有 2 個圖框', 1);
+  G.pick = on; if(on && G.link){ G.link = null; $('pmg-tmp').setAttribute('visibility', 'hidden'); }
+  $('pmg-wrap').classList.toggle('picking', on); pmgDraw(); if(on) toast('請點選要當作標準的圖框（按 Esc 取消）'); }
+function gxCopySize(id){
+  const G = S.pmg, src = id && pmgN(id); if(!src) return toast('請點選圖框，或按 Esc 取消', 1);
+  const {w, h, fs1} = pmgLay(src), to = G.g.nodes.filter(n=>n.id!==id); pmgCommit();
+  to.forEach(n=>{ const st = Object.assign({}, n.style, {w, h, fs1, fs2:fs1}); delete st.fit; n.style = st; });
+  G.ms = [id]; G.sel = {k:'n', id}; gxPick(false);
+  const more = to.filter(n=>pmgSz(n)[1] > h).length;
+  toast(`已將大小與文字大小套用到其他 ${to.length} 個圖框` + (more ? `；其中 ${more} 個因承攬工項較多，高度自動加高` : '')); }
 function gxEStyle(k, v){ const e = gxEdge(); if(!e){ toast('請先選取連線', 1); return gxSync(); } pmgCommit();
   const st = Object.assign({}, e.style); if(v===undefined) delete st[k]; else st[k] = v; e.style = Object.keys(st).length ? st : null; pmgDraw(); }
 function gxAct(a){
@@ -5765,6 +5779,7 @@ function gxAct(a){
     bold:()=>{ const ns = gxNeed(1); if(!ns) return; const v = !pmgNS(ns[0]).b1; pmgCommit(); ns.forEach(n=>{ n.style = Object.assign({}, n.style, {b1: v}); }); pmgDraw(); },
     thl:()=>talign('l'), thc:()=>talign('c'), thr:()=>talign('r'), tvt:()=>talign('', 't'), tvm:()=>talign('', 'm'), tvb:()=>talign('', 'b'),
     fitbox:()=>fit('box'), fittext:()=>fit('text'), sameW:()=>same(0), sameH:()=>same(1),
+    copysize:()=>gxPick(!G.pick),
     reset:()=>{ const e = gxEdge(), ns = gxNodes(); if(!e && !ns.length) return toast('請先選取方框或連線', 1); pmgCommit();
       if(e){ e.style = null; e.bend = null; } ns.forEach(n=>{ n.style = null; n.talign = null; }); pmgDraw(); },
     bend:()=>{ const e = gxEdge(); if(!e) return toast('請先選取連線', 1); pmgCommit(); e.bend = null; pmgDraw(); },
@@ -5779,7 +5794,7 @@ function gxSync(){
   $('gx-empty').classList.toggle('hidden', G.g.nodes.length > 0);
   const tb = $('gx-tb'), A = (a, on) => tb.querySelector(`[data-a="${a}"]`)?.classList.toggle('on', !!on);
   tb.querySelector('[data-a="undo"]').classList.toggle('dim', !(G.hist||[]).length); tb.querySelector('[data-a="redo"]').classList.toggle('dim', !(G.fut||[]).length);
-  A('snap', G.snap);
+  A('snap', G.snap); A('copysize', G.pick);
   const setSel = (id, v) => { const el = $(id); v = String(v); if(![...el.options].some(o=>o.value===v)) el.insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(v)}</option>`); el.value = v; };
   const setCol = (id, v) => { $(id).value = v; $(id + '-sw').style.background = v; };
   tb.classList.toggle('no-node', !n); tb.classList.toggle('no-edge', !e);
