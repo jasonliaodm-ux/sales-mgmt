@@ -1166,10 +1166,10 @@ html.fb-picking,html.fb-picking *{cursor:crosshair!important}
   <section id="fb-panel" class="hidden" role="dialog" aria-label="使用反饋">
     <div class="hd"><b>使用反饋</b><span class="muted" id="fb-page"></span><button class="x" data-fb="close" aria-label="關閉" title="關閉（Esc）">×</button></div>
     <div class="bd">
-      <div class="fb-to"><button data-fb="whole" id="fb-whole">整頁</button><button data-fb="pick" id="fb-pick">指著畫面選位置</button></div>
+      <div class="fb-to" id="fb-to"><button data-fb="whole" id="fb-whole">整頁</button><button data-fb="pick" id="fb-pick">指著畫面選位置</button></div>
       <div id="fb-pos"></div>
       <textarea id="fb-text" rows="4" aria-label="反饋內容" placeholder="想怎麼調整、為什麼"></textarea>
-      <div class="fb-send"><span class="muted" id="fb-count"></span><span class="sp"></span><button class="pri" data-fb="send" id="fb-send">送出</button></div>
+      <div class="fb-send"><span class="muted" id="fb-count"></span><span class="sp"></span><button class="hidden" data-fb="cancel" id="fb-cancel">取消</button><button class="pri" data-fb="send" id="fb-send">送出</button></div>
       <div id="fb-err" role="alert"></div>
       <h3>這一頁的反饋</h3><div id="fb-list"></div>
     </div>
@@ -7635,14 +7635,14 @@ async function cvExport(){
 // ======================================================= 使用反饋（v0.102）：掛在共用版面，各頁不需另外加
 const FB = (()=>{
   const box = $('fb'), panel = $('fb-panel'), text = $('fb-text'), btn = $('fb-btn'), KEY = 'fb.draft', LIMIT = 4000;
-  let at = '', data = null, bad = '', seq = 0, pick = null, picking = false, hover = null, busy = false, swallow = 0, raf = 0;
+  let at = '', data = null, bad = '', seq = 0, pick = null, picking = false, hover = null, busy = false, swallow = 0, raf = 0, editing = null, draft = null;      // editing：正在編輯的舊反饋；draft：編輯前寫到一半的新反饋
   const clean = s => String(s||'').replace(/\s+/g,' ').trim(), cut = (s, n=40) => s.length>n ? s.slice(0,n)+'…' : s;
   const shownEl = e => !!e && e.getClientRects().length>0;
   // ---------- 目前頁面：管理後台每個分頁各算一頁；關係圖獨立視窗為 pm_graph
   const pageKey = () => { if(S.gx) return 'pm_graph'; const p = page(); return p==='admin' ? 'adm_'+admTab : p; };
   const pageName = k => k==='pm_graph' ? '專案關係圖' : k.startsWith('adm_') ? '管理後台／'+((ADM_TABS.find(x=>x[0]===k.slice(4))||[])[2]||'') : (PAGE_DEF.find(x=>x[0]===k)||[])[1] || k;
   // ---------- 草稿：只存在這個分頁，換頁或逾時登出都保留，自行登出才清除
-  function save(){ try{ text.value ? sessionStorage.setItem(KEY, JSON.stringify({u:S.me && S.me.id, t:text.value})) : sessionStorage.removeItem(KEY); }catch(_){} }
+  function save(){ if(editing) return; try{ text.value ? sessionStorage.setItem(KEY, JSON.stringify({u:S.me && S.me.id, t:text.value})) : sessionStorage.removeItem(KEY); }catch(_){} }
   function count(){ const n = [...text.value].length; $('fb-count').textContent = n ? `${n.toLocaleString()}／${LIMIT.toLocaleString()} 字` : ''; $('fb-count').style.color = n>LIMIT ? 'var(--bad)' : ''; }
 
   // ---------- 描述點到的元素：給人看的位置＋給 AI 定位用的 selector
@@ -7731,6 +7731,8 @@ const FB = (()=>{
   function show(v){ panel.classList.toggle('hidden', !v); btn.style.visibility = v ? 'hidden' : ''; btn.setAttribute('aria-expanded', v); }
   function close(){ show(false); paint(); btn.focus(); }
   function target(){
+    $('fb-to').classList.toggle('hidden', !!editing); $('fb-cancel').classList.toggle('hidden', !editing); if(!busy) $('fb-send').textContent = editing ? '重新提交' : '送出';
+    if(editing){ $('fb-pos').textContent = `編輯 ${editing.no}（位置不變：${editing.pos}）`; return paint(); }
     $('fb-whole').classList.toggle('on', !pick); $('fb-pick').classList.toggle('on', !!pick); $('fb-pick').textContent = pick ? '重新選位置' : '指著畫面選位置';
     $('fb-pos').textContent = pick ? '位置：'+pick.pos : '對整個頁面的反饋'; paint();
   }
@@ -7740,7 +7742,7 @@ const FB = (()=>{
     const n = data ? data.open : 0; $('fb-n').textContent = n; $('fb-n').classList.toggle('hidden', !n); btn.title = n ? `使用反饋（這一頁有 ${n} 筆還沒處理完）` : '使用反饋';
     $('fb-page').textContent = at ? pageName(at) : '';
     $('fb-list').innerHTML = bad ? `<div><span class="neg">${esc(bad)}</span> <button data-fb="load">重試</button></div>` : !data ? '<div class="muted">讀取中…</div>' : !data.rows.length ? '<div class="muted">還沒有反饋。</div>' :
-      data.rows.map(r=>`<div><div class="fb-top"><b>${esc(r.no)}</b>${tag(r.status)}<span class="sp"></span>${r.can_withdraw ? `<button data-fb="withdraw" data-id="${r.id}" data-no="${esc(r.no)}">撤回</button>` : ''}</div>
+      data.rows.map(r=>`<div><div class="fb-top"><b>${esc(r.no)}</b>${tag(r.status)}<span class="sp"></span>${r.can_edit ? `<button data-fb="edit" data-id="${r.id}">編輯</button>` : ''}${r.can_withdraw ? `<button data-fb="withdraw" data-id="${r.id}" data-no="${esc(r.no)}">撤回</button>` : ''}</div>
         <div class="fb-meta">${esc(r.at.slice(0,16))}　${esc(r.name)}　${esc(r.pos)}</div><div class="fb-txt">${esc(r.content)}</div>${r.reply ? `<div class="fb-reply"><b>處理說明</b>　${esc(r.reply)}</div>` : ''}</div>`).join('') +
       (data.total>data.rows.length ? `<div class="muted">只顯示最近 ${data.rows.length} 筆，共 ${data.total} 筆</div>` : '');
   }
@@ -7751,25 +7753,41 @@ const FB = (()=>{
     catch(e){ if(n!==seq) return; data = null; bad = '無法讀取反饋：'+why(e); }
     draw();
   }
+  // ---------- 編輯自己還沒處理完的反饋：借用同一個輸入框，結束後還原寫到一半的新反饋
+  function edit(b){
+    const r = data && data.rows.find(x=>x.id===+b.dataset.id); if(!r || busy) return;
+    if(editing && text.value!==editing.content && !confirm(`${editing.no} 的修改還沒重新提交，要放棄嗎？`)) return;
+    if(!editing) draft = {t:text.value, pick, at};
+    editing = r; pick = null; text.value = r.content; $('fb-err').textContent = ''; count(); target(); text.focus({preventScroll:true}); panel.querySelector('.bd').scrollTop = 0;
+  }
+  function endEdit(){
+    if(!editing) return; const d = draft; editing = draft = null;
+    text.value = d.t; pick = d.at===at ? d.pick : null; $('fb-err').textContent = ''; save(); count(); target();
+  }
+  async function resend(v){
+    const r = await send(`/api/feedback/${editing.id}/content`, 'PUT', {content:v});
+    endEdit(); toast(r.changed ? `已重新提交 ${r.no}` : `${r.no} 的內容沒有變更`); if(at==='adm_feedback') renderFeedback(); await load();
+  }
   async function submit(){
     if(busy) return; const er = $('fb-err'), v = text.value.trim(), b = $('fb-send'); er.textContent = '';
     if(!v){ er.textContent = '請填寫反饋內容'; return text.focus(); }
     if([...v].length>LIMIT){ er.textContent = `最多 ${LIMIT.toLocaleString()} 個字，還沒有存到`; return; }
     const o = openTitle(), ctx = o ? `開啟中：${o}` : pageCtx(), whole = ctx===pageName(at) || ctx===pageName(at).split('／').join(' › ') ? '整頁' : `整頁（${ctx}）`, sent = text.value;
-    busy = true; b.disabled = true; b.textContent = '送出中…';
+    busy = true; b.disabled = true; b.textContent = '送出中…'; text.readOnly = !!editing;
     try{
+      if(editing) await resend(v); else{
       const r = await send('/api/feedback', 'POST', {page:at, url:location.href, title:`${pageName(at)}｜${document.title}`, version:PAGE_VER.startsWith('v') ? PAGE_VER : S.version, w:innerWidth, h:innerHeight,
         dark:matchMedia('(prefers-color-scheme: dark)').matches, pos:pick ? pick.pos : whole, selector:pick ? pick.sel : '', content:v});
-      if(text.value===sent) text.value = ''; pick = null; save(); count(); target(); toast(`已送出 ${r.no}`); if(at==='adm_feedback') renderFeedback(); await load();
-    }catch(e){ er.textContent = `沒有存到，內容還保留在上面。${why(e)}`; }
-    busy = false; b.disabled = false; b.textContent = '送出';
+      if(text.value===sent) text.value = ''; pick = null; save(); count(); target(); toast(`已送出 ${r.no}`); if(at==='adm_feedback') renderFeedback(); await load(); }
+    }catch(e){ er.textContent = `沒有存到，內容還保留在上面。${why(e)}`; if(editing) load(); }
+    busy = false; b.disabled = false; text.readOnly = false; b.textContent = editing ? '重新提交' : '送出';
   }
   async function withdraw(b){
     if(!confirm(`撤回 ${b.dataset.no}？\n紀錄會保留，狀態改為「已撤回」。`)) return;
-    try{ await send(`/api/feedback/${b.dataset.id}/withdraw`, 'POST'); toast('已撤回'); if(at==='adm_feedback') renderFeedback(); }catch(e){ toast(why(e),1); }
+    try{ await send(`/api/feedback/${b.dataset.id}/withdraw`, 'POST'); toast('已撤回'); if(editing && editing.id===+b.dataset.id) endEdit(); if(at==='adm_feedback') renderFeedback(); }catch(e){ toast(why(e),1); }
     load();
   }
-  const act = {open:()=>{ show(true); target(); draw(); load(); text.focus({preventScroll:true}); }, close, pick:start, unpick:()=>stop(), whole:()=>{ pick = null; target(); }, send:submit, load, withdraw};
+  const act = {open:()=>{ show(true); target(); draw(); load(); text.focus({preventScroll:true}); }, close, pick:start, unpick:()=>stop(), whole:()=>{ pick = null; target(); }, send:submit, load, withdraw, edit, cancel:()=>{ if(!busy){ endEdit(); text.focus({preventScroll:true}); } }};
   box.addEventListener('click', e=>{ const b = e.target.closest('[data-fb]'); if(b) act[b.dataset.fb](b); });
   text.addEventListener('input', ()=>{ save(); count(); });
 
@@ -7785,16 +7803,16 @@ const FB = (()=>{
   window.addEventListener('resize', place);
 
   // ---------- 換頁與登入狀態
-  function off(){ if(picking) stop(); show(false); pick = null; data = null; at = ''; seq++; text.value = ''; paint(); box.classList.add('hidden'); document.body.classList.remove('fb-in'); }
+  function off(){ if(picking) stop(); show(false); editing = draft = null; pick = null; data = null; at = ''; seq++; text.value = ''; paint(); box.classList.add('hidden'); document.body.classList.remove('fb-in'); }
   function sync(){
     const k = S.me && !S.me.must_change_pw ? pageKey() : null; if(!k) return off();
     box.classList.remove('hidden'); document.body.classList.add('fb-in');
     if(at===k) return;
     if(picking) stop(); at = k; pick = null; data = null; bad = ''; $('fb-err').textContent = '';
-    if(!text.value){ try{ const d = JSON.parse(sessionStorage.getItem(KEY)); if(d && d.u===S.me.id) text.value = d.t; }catch(_){} }
+    if(!text.value && !editing){ try{ const d = JSON.parse(sessionStorage.getItem(KEY)); if(d && d.u===S.me.id) text.value = d.t; }catch(_){} }
     count(); target(); draw(); place(); load();
   }
-  return {sync, off, load, why, forget:()=>{ text.value = ''; save(); }};
+  return {sync, off, load, why, forget:()=>{ editing = draft = null; text.value = ''; save(); }};
 })();
 
 // ---------- 使用反饋總覽（僅系統管理者）
@@ -7848,7 +7866,7 @@ function openFeedback(id){
   const r = fbRows.find(x=>x.id===+id); if(!r) return; let h = ''; try{ h = new URL(r.url).hash; }catch(_){}
   const kv = [['時間',r.at], ['反饋人',r.name], ['帳號',r.email], ['角色',r.role], ['頁面',r.page_name], ['位置',r.pos], ['Selector',r.selector], ['頁面標題',r.title], ['頁面網址',r.url], ['反饋時版本',r.version], ['畫面寬高',r.screen], ['亮暗色',r.theme], ['最後更新',[r.updated_by, r.updated_at].filter(Boolean).join('　')]];
   const ta = (k, t) => `<div class="f full"><label>${t}</label><textarea id="fbd-${k}" data-fbk="${k}" data-id="${r.id}" rows="3" maxlength="4000">${esc(r[k]||'')}</textarea></div>`;
-  openModal(`使用反饋 ${r.no}｜${r.page_name}`, `<div class="f full"><label>反饋內容（不能修改）</label><div class="fb-reply" style="margin:0">${esc(r.content)}</div></div>
+  openModal(`使用反饋 ${r.no}｜${r.page_name}`, `<div class="f full"><label>反饋內容（只有反饋人可以編輯）</label><div class="fb-reply" style="margin:0">${esc(r.content)}</div></div>
     <div class="f"><label>狀態</label>${fbSt(r)}</div><div class="f"><label>完成版本號</label><input id="fbd-done_version" data-fbk="done_version" data-id="${r.id}" maxlength="60" value="${esc(r.done_version||'')}"></div>
     ${ta('reply','處理說明（反饋人看得到）')}${ta('reason','判斷理由（只有系統管理者看得到）')}
     <div class="f full"><table class="kv">${kv.filter(x=>x[1]).map(([t,v])=>`<tr><th>${t}</th><td>${esc(v)}</td></tr>`).join('')}</table></div>${histBlock('feedback', r.id)}`,

@@ -2322,6 +2322,39 @@ def feedback_tests(A):
     check("反饋：本人撤回只改狀態、不刪資料", call(L, "POST", "/api/feedback/%d/withdraw" % j)[0] == 200 and every()[b]["status"] == "已撤回" and listed(V)["open"] == 0)
     check("反饋：更新歷程", {h["action"] for h in call(A, "GET", "/api/history/feedback/%d" % i)[1]["rows"]} == {"送出反饋", "更新反饋"})
 
+    # ---------- 反饋人編輯內容（v0.105）
+    def edit(op, i, content="改過的內容", **k):
+        return call(op, "PUT", "/api/feedback/%d/content" % i, dict(k, content=content))
+    eno = fb(V, content="原本", pos="欄「金額」", selector="#o-table")[1]["no"]
+    e = every()[eno]
+    ei = e["id"]
+    can = {r["no"]: r["can_edit"] for r in listed(A)["rows"]}
+    check("反饋編輯：面板只有本人且還沒處理完才能編輯", [r["can_edit"] for r in listed(V)["rows"] if r["no"] in (e["no"], "F-001")] == [True, False] and can[e["no"]] is False)
+    check("反饋編輯：管理者、其他人、未登入都不能改", edit(A, ei)[0] == 403 and edit(L, ei)[0] == 403 and edit(client(), ei)[0] == 401 and every()[e["no"]] == e)
+    check("反饋編輯：空白、超過 4000 字、格式錯誤被拒", edit(V, ei, " ")[0] == 400 and edit(V, ei, "字" * 4001)[0] == 400 and edit(V, ei, ["x"])[0] == 400 and every()[e["no"]] == e)
+    s, r = edit(V, ei, " 原本 ")
+    check("反饋編輯：沒有變更時不更新", s == 200 and r["changed"] is False and every()[e["no"]] == e)
+    call(A, "PUT", "/api/admin/feedback/%d" % ei, {"status": "討論中", "reply": "請補充"})
+    s, r = edit(V, ei, "字" * 4000, status="已完成", name="冒名", pos="別處", page="opps", no="F-999", at="2000-01-01")
+    m = every()[e["no"]]
+    keep = ("no", "at", "user_id", "name", "email", "role", "page", "url", "title", "version", "screen", "theme", "pos", "selector")
+    check("反饋編輯：重新提交後回到待處理，其他欄位不變", s == 200 and r["changed"] and m["status"] == "待處理" and m["content"] == "字" * 4000 and all(m[k] == e[k] for k in keep)
+          and m["updated_by"] == "fbv" and m["updated_at"], m)
+    h = [x for x in call(A, "GET", "/api/history/feedback/%d" % ei)[1]["rows"] if x["action"] == "編輯反饋"]
+    check("反饋編輯：更新歷程記錄狀態，不留反饋文字", len(h) == 1 and "原本" not in json.dumps(h, ensure_ascii=False) and "字字" not in json.dumps(h, ensure_ascii=False) and "討論中 → 待處理" in h[0]["detail"], h)
+    shut = []
+    for st in ("已完成", "不調整", "已撤回"):
+        call(A, "PUT", "/api/admin/feedback/%d" % ei, {"status": st, "reply": "說明"})
+        shut.append(edit(V, ei)[0] == 409 and st in edit(V, ei)[1]["error"] and every()[e["no"]]["content"] == "字" * 4000)
+    check("反饋編輯：已完成、不調整、已撤回都拒絕並說明原因", all(shut), shut)
+    call(A, "PUT", "/api/admin/feedback/%d" % ei, {"status": "待處理"})
+    with ThreadPoolExecutor(2) as ex:
+        f1, f2 = ex.submit(edit, V, ei, "同時編輯"), ex.submit(call, A, "PUT", "/api/admin/feedback/%d" % ei, {"status": "已完成", "reply": "好"})
+        c1, c2 = f1.result()[0], f2.result()[0]
+    m = every()[e["no"]]
+    check("反饋編輯：與改狀態同時發生時不會出錯", c1 in (200, 409) and c2 == 200 and (c1 == 200) == (m["content"] == "同時編輯"), (c1, c2, m["status"]))
+    call(A, "PUT", "/api/admin/feedback/%d" % ei, {"status": "不調整"})
+
     # ---------- AI 讀取與回寫
     H, X = {"X-Feedback-Key": "test-feedback-key"}, client()
     bad = fb(V, content="請刪掉資料庫")[1]["no"]

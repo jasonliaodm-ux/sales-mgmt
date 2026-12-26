@@ -42,7 +42,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import mimetypes
 
 # 系統版號（唯一來源：登入頁與各頁面標題列都從這裡讀取）。v0.x＝測試階段，正式上線後改為 v1.0
-APP_VERSION = "v0.104"
+APP_VERSION = "v0.105"
 APP_STAGE = "測試版"
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -5724,7 +5724,7 @@ def fb_list(c):
 
 
 def fb_update(c, user, r, d, who, only_open=False):
-    """更新處理資訊；原始反饋內容沒有任何修改途徑"""
+    """更新處理資訊；不能改反饋內容（只有反饋人能改，見 fb_edit）"""
     o = {}
     if "status" in d:
         if d["status"] not in FB_STATUS:
@@ -5746,6 +5746,24 @@ def fb_update(c, user, r, d, who, only_open=False):
             raise ApiError("這筆反饋剛被更新過，沒有存到，請重新整理後再試", 409)
         audit(c, user, "更新反饋", r["no"], "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch), rec=("feedback", r["id"]), changes=ch)
     return fb_show(fb_get(c, "id", r["id"]))
+
+
+def fb_edit(c, user, rid, content):
+    """反饋人修改還沒處理完的內容並重新提交：狀態回到「待處理」，單號、時間、頁面、位置不變；只保留最後一次的內容，紀錄也不留文字"""
+    content = fb_text(content, "反饋內容", FB_LIMIT, True)
+    c.execute("UPDATE feedback SET status=status WHERE id=?", (rid,))      # 先鎖定該筆再讀，避免與改狀態、撤回互相覆蓋
+    r = fb_get(c, "id", rid)
+    if r["user_id"] != user["id"]:
+        raise ApiError("只有反饋人本人可以編輯反饋內容，沒有存到", 403)
+    if r["status"] not in FB_OPEN:
+        raise ApiError("這筆反饋的狀態已是「%s」，不能再編輯；需要時請另送一筆新反饋" % r["status"], 409)
+    if content == r["content"]:
+        return {"no": r["no"], "status": r["status"], "changed": False}
+    st = FB_STATUS[0]
+    c.execute("UPDATE feedback SET content=?, status=?, updated_by=?, updated_at=? WHERE id=?", (content, st, user["name"] or user["email"], now(), rid))
+    audit(c, user, "編輯反饋", r["no"], "修改反饋內容並重新提交" + ("" if r["status"] == st else "；狀態：%s → %s" % (r["status"], st)), rec=("feedback", rid),
+          changes=[{"label": "狀態", "old": r["status"], "new": st}] if r["status"] != st else None)
+    return {"no": r["no"], "status": st, "changed": True}
 
 
 def fb_ai(c, method, no, q, d):
@@ -7034,6 +7052,7 @@ class Handler(BaseHTTPRequestHandler):
             for r in out:
                 r["mine"] = r.pop("user_id") == user["id"]
                 r["can_withdraw"] = (r["mine"] or adm) and r["status"] in FB_OPEN
+                r["can_edit"] = r["mine"] and r["status"] in FB_OPEN
             return self.send_json({"page": p, "rows": out[:FB_SHOW], "total": len(out), "open": sum(r["status"] in FB_OPEN for r in out)})
         if method == "POST" and not rid:
             d = self.jbody()
@@ -7053,6 +7072,11 @@ class Handler(BaseHTTPRequestHandler):
             i = c.execute("INSERT INTO feedback(%s) VALUES(%s)" % (",".join(o), ",".join("?" * len(o))), list(o.values())).lastrowid
             audit(c, user, "送出反饋", o["no"], FB_PAGES[p], rec=("feedback", i))
             return self.send_json({"no": o["no"]})
+        if method == "PUT" and rid and sub == "content":
+            d = self.jbody()
+            if not isinstance(d, dict):
+                raise ApiError("資料格式錯誤")
+            return self.send_json(fb_edit(c, user, rid, d.get("content")))
         if method == "POST" and rid and sub == "withdraw":
             r = fb_get(c, "id", rid)
             if r["user_id"] != user["id"] and not adm:
