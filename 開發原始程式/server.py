@@ -3182,7 +3182,9 @@ PM_PROJ_FIELDS = ["case_id", "project_no", "name", "customer", "ptype", "status"
                   "src", "crole", "case_type", "sys_type", "sys_url"]
 # 標案資訊（v0.94）：由「標案資訊」視窗或招標公告匯入更新；專案基本資料表單不送出時保留原值
 PM_TENDER_FIELDS = ["tender_no", "tender_name", "tender_method", "award_method", "tender_budget", "ext_option", "ext_note", "bid_bond", "perf_bond",
-                    "agency_unit", "agency_contact", "agency_phone", "agency_fax", "agency_email", "perf_place", "perf_term"]
+                    "agency_unit", "agency_contact", "agency_phone", "agency_fax", "agency_email", "perf_place", "perf_term",
+                    "tender_winner", "tender_notice_date", "tender_award"]      # v0.106：決標結果
+PM_TENDER_MONEY = ("tender_budget", "tender_award")
 PM_PROJ_FIELDS = PM_PROJ_FIELDS + PM_TENDER_FIELDS
 PM_NEW_COLS = (("budget", "INTEGER"), ("exp_award_date", "TEXT"), ("award_date", "TEXT"), ("award_amount", "INTEGER"),
                ("complete_date", "TEXT"), ("warranty_start", "TEXT"), ("warranty_end", "TEXT"), ("src", "TEXT"), ("crole", "TEXT"), ("case_type", "TEXT"),
@@ -3190,7 +3192,8 @@ PM_NEW_COLS = (("budget", "INTEGER"), ("exp_award_date", "TEXT"), ("award_date",
                ("tender_no", "TEXT"), ("tender_name", "TEXT"), ("tender_method", "TEXT"), ("award_method", "TEXT"), ("tender_budget", "INTEGER"),
                ("ext_option", "TEXT"), ("ext_note", "TEXT"), ("bid_bond", "TEXT"), ("perf_bond", "TEXT"), ("agency_unit", "TEXT"),
                ("agency_contact", "TEXT"), ("agency_phone", "TEXT"), ("agency_fax", "TEXT"), ("agency_email", "TEXT"),
-               ("perf_place", "TEXT"), ("perf_term", "TEXT"))
+               ("perf_place", "TEXT"), ("perf_term", "TEXT"),
+               ("tender_winner", "TEXT"), ("tender_notice_date", "TEXT"), ("tender_award", "INTEGER"))
 PM_TENDER = "標案"                              # 案件來源「標案」才有承攬角色（固定項目）
 PM_CROLES = ("主標商", "共同投標", "分包商")
 PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專案名稱", "customer": "客戶", "ptype": "專案性質",
@@ -3203,6 +3206,7 @@ PM_LABELS = {"case_id": "案件ID", "project_no": "專案代號", "name": "專�
              "ext_option": "後續擴充", "ext_note": "後續擴充說明", "bid_bond": "押標金", "perf_bond": "履約保證金", "agency_unit": "機關單位名稱",
              "agency_contact": "機關聯絡人", "agency_phone": "機關聯絡電話", "agency_fax": "機關傳真", "agency_email": "機關電子郵件",
              "perf_place": "履約地點", "perf_term": "履約期限",
+             "tender_winner": "得標廠商", "tender_notice_date": "決標公告日期", "tender_award": "決標金額",
              "owner": "負責人", "due_date_c": "預計完成日", "done_date": "完成日期", "role": "負責角色", "kind": "類型",
              "staff": "人員", "pct": "參與%", "phase": "階段"}
 PM_CHECK_EDIT = ["status", "owner", "due_date", "done_date", "note"]
@@ -3253,7 +3257,7 @@ def pm_tables(c):
         if col not in have:
             c.execute("ALTER TABLE pm_projects ADD COLUMN %s %s" % (col, typ))
     # v0.80：關係圖文字對齊、連線連接點與轉折位置
-    for tbl, cols in (("pm_gnodes", (("talign", "TEXT"), ("style", "TEXT"), ("scope", "TEXT"), ("prole", "TEXT"))),
+    for tbl, cols in (("pm_gnodes", (("talign", "TEXT"), ("style", "TEXT"), ("scope", "TEXT"), ("prole", "TEXT"), ("works", "TEXT"), ("works_show", "INTEGER"))),   # works：v0.106 承攬工項
                       ("pm_gedges", (("sport", "TEXT"), ("tport", "TEXT"), ("bend", "REAL"), ("style", "TEXT"), ("scope", "TEXT")))):
         have = [r["name"] for r in c.execute("PRAGMA table_info(%s)" % tbl)]
         for col, typ in cols:
@@ -3601,8 +3605,16 @@ def pm_clean_project(c, d, old=None):
         raise ApiError("保固迄日不可早於保固起日")
     for k in ("budget", "award_amount"):
         o[k] = int_amount(d.get(k), PM_LABELS[k] + "（未稅）") if txt(d.get(k)) else None
-    if "tender_budget" in d:
-        o["tender_budget"] = int_amount(d.get("tender_budget"), PM_LABELS["tender_budget"]) if txt(d.get("tender_budget")) else None
+    for k in PM_TENDER_MONEY:
+        if k in d:
+            o[k] = int_amount(d.get(k), PM_LABELS[k]) if txt(d.get(k)) else None
+    if "tender_notice_date" in d:
+        o["tender_notice_date"] = pm_date(d.get("tender_notice_date"), PM_LABELS["tender_notice_date"])
+    if o["award_method"] and o["award_method"] != (old["award_method"] if old else None) and o["award_method"] not in opt_list(c, "pm_award_method"):
+        raise ApiError("決標方式「%s」不在選單中" % o["award_method"])
+    for k in PM_TENDER_FIELDS:
+        if k in d and k not in TENDER_LONG and isinstance(o[k], str) and len(o[k]) > 300:
+            raise ApiError("「%s」太長" % PM_LABELS[k])
     o["order_id"] = int(d["order_id"]) if str(d.get("order_id") or "").isdigit() else None
     o["opp_id"] = int(d["opp_id"]) if str(d.get("opp_id") or "").isdigit() else None
     if o["order_id"] and not c.execute("SELECT 1 FROM orders WHERE id=?", (o["order_id"],)).fetchone():
@@ -3817,7 +3829,7 @@ def pm_graph_migrate(c, pid):
 
 
 def pm_graph_rows(c, pid, scope):
-    ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, prole, phone, email, note, x, y, talign, style
+    ns = rows(c.execute("""SELECT nid AS id, kind, name, role, tax_id, title, prole, phone, email, note, works, works_show, x, y, talign, style
                            FROM pm_gnodes WHERE project_id=? AND COALESCE(scope,'')=? ORDER BY id""", (pid, scope)))
     es = rows(c.execute("""SELECT eid AS id, src AS s, dst AS t, rtype AS type, bidir AS dir, label, sport, tport, bend, style
                            FROM pm_gedges WHERE project_id=? AND COALESCE(scope,'')=? ORDER BY id""", (pid, scope)))
@@ -3868,6 +3880,7 @@ def pm_graph_get(c, pid, scope=""):
 PM_G_NSTYLE = {"w": (80, 600), "h": (30, 400), "sw": (0, 8), "fs1": (8, 40), "fs2": (8, 40)}
 PM_G_NCOLOR = ("fill", "stroke", "c1", "c2")
 PM_G_ESTYLE = {"w": (0.5, 10)}
+PM_G_FIT = ("box", "text")      # v0.106：box＝圖框依文字調整大小、text＝文字依圖框調整字級
 PM_G_DASH = ("solid", "dash", "dot", "dashdot")
 
 
@@ -3948,15 +3961,17 @@ def pm_graph_clean(c, d, scope="", pid=None):
         if not name:
             raise ApiError("第 %d 個%s節點沒有名稱" % (i, PM_G_KINDS[kind]))
         who = "%s「%s」" % (PM_G_KINDS[kind], name)
-        o = {"nid": nid, "kind": kind, "name": name, "role": None, "tax_id": None, "title": None, "prole": None, "phone": None, "email": None,
+        o = {"nid": nid, "kind": kind, "name": name, "role": None, "tax_id": None, "title": None, "prole": None, "phone": None, "email": None, "works": None, "works_show": None,
              "note": cut(n.get("note"), 500, who, "備註"), "x": num(n.get("x")), "y": num(n.get("y")),
              "talign": txt(n.get("talign")) if re.fullmatch(r"[lcr][tmb]", txt(n.get("talign")) or "") else None,
-             "style": pm_graph_style(n.get("style"), PM_G_NSTYLE, PM_G_NCOLOR, ("b1", "b2"))}
+             "style": pm_graph_style(n.get("style"), PM_G_NSTYLE, PM_G_NCOLOR, ("b1", "b2"), {"fit": PM_G_FIT})}
         if kind == "org":
             o["role"] = txt(n.get("role"))
             if o["role"] and o["role"] not in roles:
                 raise ApiError("%s的組織角色「%s」不在選單中（管理後台 → 選單管理 → 組織角色）" % (who, o["role"]))
             o["tax_id"] = tax_id_check(n.get("tax_id"), who)
+            o["works"] = cut(n.get("works"), 500, who, "承攬工項")
+            o["works_show"] = 1 if n.get("works_show") in (1, True, "1") else 0
             for x in out_n:
                 if x["kind"] == "org" and co_same({"name": x["name"], "tax_id": x["tax_id"]}, {"name": name, "tax_id": o["tax_id"]}):
                     raise ApiError("組織「%s」與「%s」重複（名稱或統一編號相同）" % (name, x["name"]))
@@ -4049,7 +4064,7 @@ def pm_graph_cross_clean(c, pid, scope, d, mine):
     return out
 
 
-PM_G_NC = ("project_id", "scope", "nid", "kind", "name", "role", "tax_id", "title", "prole", "phone", "email", "note", "x", "y", "talign", "style")
+PM_G_NC = ("project_id", "scope", "nid", "kind", "name", "role", "tax_id", "title", "prole", "phone", "email", "note", "works", "works_show", "x", "y", "talign", "style")
 PM_G_EC = ("project_id", "scope", "eid", "src", "dst", "rtype", "bidir", "label", "sport", "tport", "bend", "style")
 
 
@@ -4093,7 +4108,7 @@ def pm_graph_diff(old, ns, es, names=None):
     names = names or {}
     nm = lambda d, k: (d.get(k) or {}).get("name") or names.get(k) or "?"
     ek = lambda s, t, typ, dr: "%s %s %s（%s）" % (s, {0: "→", 1: "↔", 2: "—"}.get(dr, "→"), t, typ)
-    flds = ("kind", "name", "role", "tax_id", "title", "prole", "phone", "email", "note")
+    flds = ("kind", "name", "role", "tax_id", "title", "prole", "phone", "email", "note", "works")
     add = [n["name"] for k, n in nn.items() if k not in on]
     rem = [n["name"] for k, n in on.items() if k not in nn]
     mod = [n["name"] for k, n in nn.items() if k in on and any((on[k].get(f) or None) != (n.get(f) or None) for f in flds)]
@@ -4398,6 +4413,13 @@ def ms_save(c, user, p, d):
             c.execute("INSERT INTO pm_ms_vals(project_id,def_id,date_value,created_at,created_by,updated_at,updated_by) VALUES(?,?,?,?,?,?,?)",
                       (p["id"], df["id"], a, now(), user["email"], now(), user["email"]))
     return ch
+
+
+def pm_form_ms(c, user, pid, d):
+    """專案表單「原始標案資訊」的開標時間、原公告日期、決標日期（v0.106）：寫入重要時程（同一份資料），只處理有送出的項目"""
+    if not isinstance(d.get("ms_values"), dict) or not d["ms_values"]:
+        return []
+    return ms_save(c, user, c.execute("SELECT * FROM pm_projects WHERE id=?", (pid,)).fetchone(), {"values": d["ms_values"]})
 
 
 def ms_date(v, df):
@@ -5133,6 +5155,9 @@ def notice_parse(data):
         else:
             info["得標廠商"] = "、".join(dict.fromkeys(wins))
         info["執行現況"] = val("執行現況")
+        m = re.search(r"總決標金額\s*([\d,]+)\s*元", txt_all) or re.search(r"決標金額\s*([\d,]+)\s*元", txt_all)
+        fields.update(award_method=val("決標方式"), tender_winner=(info.get("得標廠商") or "")[:300] or None, tender_notice_date=info.get("決標公告日期"),
+                      tender_award=int(m.group(1).replace(",", "")) if m else None)
     bud = info.get("預算金額")
     fields.update(tender_no=info.get("標案案號"), tender_name=info.get("標案名稱"), customer=info.get("機關名稱"),
                   tender_budget=int(bud.replace(",", "")) if bud else None, agency_unit=val("單位名稱"), agency_contact=val("聯絡人"),
@@ -5142,6 +5167,7 @@ def notice_parse(data):
 
 
 TENDER_LBL = dict({"customer": "招標機關／終端業主"}, **{k: PM_LABELS[k] for k in PM_TENDER_FIELDS})
+TENDER_MS = ("bid_open_date", "tender_announcement_date", "award_date")      # v0.106：「原始標案資訊」區與重要時程共用的日期
 TENDER_LONG = ("ext_note", "bid_bond", "perf_bond", "perf_term")
 
 
@@ -5161,8 +5187,10 @@ def tender_save(c, user, p, d):
     for k, v in f.items():
         if k not in TENDER_LBL:
             raise ApiError("不明的欄位：%s" % k)
-        if k == "tender_budget":
+        if k in PM_TENDER_MONEY:
             v = int_amount(v, TENDER_LBL[k]) if txt(v) else None
+        elif k == "tender_notice_date":
+            v = pm_date(v, TENDER_LBL[k])
         else:
             v = txt(v)
             if v and len(v) > (3000 if k in TENDER_LONG else 300):
@@ -5181,8 +5209,8 @@ def tender_save(c, user, p, d):
                 audit(c, user, "新增選單項目", ADMIN_OPTIONS[cat][0], "%s（由標案資訊自動加入）" % v)
         if (v if v != "" else None) != (p[k] if p[k] != "" else None):
             upd[k] = v
-            ch.append({"label": TENDER_LBL[k], "old": "" if p[k] is None else ("{:,}".format(p[k]) if k == "tender_budget" else str(p[k])),
-                       "new": "" if v is None else ("{:,}".format(v) if k == "tender_budget" else str(v))})
+            ch.append({"label": TENDER_LBL[k], "old": "" if p[k] is None else ("{:,}".format(p[k]) if k in PM_TENDER_MONEY else str(p[k])),
+                       "new": "" if v is None else ("{:,}".format(v) if k in PM_TENDER_MONEY else str(v))})
     if upd:
         c.execute("UPDATE pm_projects SET %s, updated_at=? WHERE id=?" % ",".join("%s=?" % k for k in upd), list(upd.values()) + [now(), p["id"]])
     if isinstance(d.get("items"), list):
@@ -5974,7 +6002,9 @@ class Handler(BaseHTTPRequestHandler):
                 "templates": rows(c.execute("""SELECT t.id, t.name, t.ptype, t.src, (SELECT COUNT(*) FROM pm_tpl_phases WHERE tpl_id=t.id) AS n_phases
                                                FROM pm_templates t ORDER BY sort, id""")),
                 "lead_roles": pm_lead_roles(c), "fixed_check": list(PM_CHECK_FIXED), "inactive": list(PM_INACTIVE),
-                "done": [PM_ACT, PM_NA], "mine": sorted(mine), "my_company": my_company(c), "tender": PM_TENDER, "croles": list(PM_CROLES)})
+                "done": [PM_ACT, PM_NA], "mine": sorted(mine), "my_company": my_company(c), "tender": PM_TENDER, "croles": list(PM_CROLES),
+                "tender_ms": [{"id": d["id"], "code": d["code"], "name": d["name"], "has_time": d.get("has_time") or 0} for d in ms_defs(c)
+                              if d["code"] in TENDER_MS and ms_applicable(d, {"src": PM_TENDER})]})
 
         if res == "companies" and method == "GET":         # 公司名稱建議（承攬關係用）：專案廠商、可看到的訂單／案源／專案客戶
             need("pm_projects")
@@ -6279,6 +6309,7 @@ class Handler(BaseHTTPRequestHandler):
                 nid = c.execute("INSERT INTO pm_projects(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))), [o[k] for k in cols]).lastrowid
                 pm_parties_save(c, nid, ps)
                 snap = chg_snapshot_pm(o) + ([{"label": "承攬關係", "old": "", "new": pm_parties_text(ps)}] if ps else [])
+                snap += pm_form_ms(c, user, nid, d)
                 audit(c, user, "新增專案", pm_label(o), "", rec=("pm_projects", nid), changes=snap)
                 p = c.execute("SELECT * FROM pm_projects WHERE id=?", (nid,)).fetchone()
                 if str(d.get("tpl_id") or "").isdigit():
@@ -6304,6 +6335,7 @@ class Handler(BaseHTTPRequestHandler):
                 new_ps = pm_parties_text(pm_parties_get(c, pid))
                 if new_ps != old_ps:
                     ch.append({"label": "承攬關係", "old": old_ps, "new": new_ps})
+                ch += pm_form_ms(c, user, pid, d)
                 audit(c, user, "修改專案", pm_label(o), "；".join("%s：%s → %s" % (x["label"], x["old"], x["new"]) for x in ch),
                       rec=("pm_projects", pid), changes=ch)
                 return self.send_json({"ok": True})

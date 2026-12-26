@@ -1163,6 +1163,30 @@ def run_v094(log):
     """v0.94：標案資訊、招標品項、公告帶入標案資訊、投標截止與開標含時間、由公告建立專案"""
     A = ADMIN_OP[0]
     pid = call(A, "POST", "/api/pm/projects", {"name": "標案資訊測試", "src": "標案", "crole": "主標商", "customer": "測試機關"})[1].get("id")
+    # 原始標案資訊（v0.106，雲端 F-010）：專案表單一次寫入標案欄位與重要時程
+    tm = {x["code"]: x["id"] for x in call(A, "GET", "/api/pm/meta")[1]["tender_ms"]}
+    check("原始標案資訊：提供開標、原公告、決標日期項目", set(tm) == {"bid_open_date", "tender_announcement_date", "award_date"}, tm)
+    F = {"name": "原始標案資訊", "ptype": "建置專案", "status": "執行", "src": "標案", "crole": "主標商", "customer": "測試機關", "tender_no": "115A01", "award_method": "最有利標",
+         "tender_budget": "9,000,000", "tender_winner": "甲公司", "tender_notice_date": "2026-07-02", "tender_award": "8,800,000",
+         "ms_values": {tm["bid_open_date"]: "2026-05-26T10:00", tm["tender_announcement_date"]: "2026-05-01", tm["award_date"]: "2026-06-18"}}
+    s, r = call(A, "POST", "/api/pm/projects", F)
+    tid = r.get("id")
+    p = call(A, "GET", "/api/pm/projects/%d" % tid)[1]["project"]
+    mv = {x["code"]: x["value"] for x in p["milestones"]["items"]}
+    check("原始標案資訊：新增時寫入標案欄位與重要時程", (p["tender_no"], p["tender_budget"], p["tender_winner"], p["tender_notice_date"], p["tender_award"]) == ("115A01", 9000000, "甲公司", "2026-07-02", 8800000)
+          and (mv["bid_open_date"], mv["tender_announcement_date"], mv["award_date"]) == ("2026-05-26 10:00", "2026-05-01", "2026-06-18"), mv)
+    U = {k: v for k, v in F.items() if not k.startswith("tender_") and k not in ("ms_values", "award_method")}
+    call(A, "PUT", "/api/pm/projects/%d" % tid, U)
+    p = call(A, "GET", "/api/pm/projects/%d" % tid)[1]["project"]
+    check("原始標案資訊：表單沒送出時保留原值", p["tender_award"] == 8800000 and p["award_method"] == "最有利標" and p["tender_winner"] == "甲公司", p)
+    s, r = call(A, "PUT", "/api/pm/projects/%d" % tid, dict(U, tender_award="1", ms_values={tm["award_date"]: "不是日期"}))
+    check("原始標案資訊：日期錯誤時整筆不儲存", s == 400 and call(A, "GET", "/api/pm/projects/%d" % tid)[1]["project"]["tender_award"] == 8800000, r)
+    check("原始標案資訊：決標方式須在選單、決標公告日期須為日期", call(A, "PUT", "/api/pm/projects/%d" % tid, dict(U, award_method="亂填"))[0] == 400
+          and call(A, "PUT", "/api/pm/projects/%d" % tid, dict(U, tender_notice_date="abc"))[0] == 400)
+    call(A, "PUT", "/api/pm/projects/%d" % tid, dict(U, tender_award="", ms_values={tm["award_date"]: ""}))
+    p = call(A, "GET", "/api/pm/projects/%d" % tid)[1]["project"]
+    check("原始標案資訊：可清空", p["tender_award"] is None and not {x["code"]: x["value"] for x in p["milestones"]["items"]}["award_date"], p)
+    call(A, "DELETE", "/api/pm/projects/%d" % tid)
     tender = make_pdf([[["公開招標 公告"], ["公告日：115/04/24"], ["標案案號", "115C014"], ["標案名稱", "測試路燈案"], ["機關名稱", "測試機關處"],
                         ["單位名稱", "路燈工程隊"], ["聯絡人", "何先生"], ["聯絡電話", "(02) 2381"], ["電子郵件信箱", "a@gov.taipei"],
                         ["預算金額", "2,129,490,954元"], ["後續擴充", "是"], ["依政府採購法第22條第1項第7款,須敘明後續擴充之期間、金額或數量:"], ["", "履約滿5年後可擴充"],
@@ -1263,9 +1287,11 @@ def run_v093(log):
     # 決標公告
     award = make_pdf([[["決標公告"], ["決標資料類別", "決標公告"], ["標案案號", "115C014"], ["開標時間", "115/05/26 10:00"]],
                       [["廠商名稱", "甲公司"], ["是否得標", "是"], ["履約起迄日期", "115/06/18 － 126/08/31 (預估)"], ["得標廠商", "甲公司"]],
-                      [["決標公告序號", "001"], ["決標日期", "115/06/18"], ["決標公告日期", "115/07/02"], ["執行現況", "全案已決標"]]])
+                      [["決標公告序號", "001"], ["決標日期", "115/06/18"], ["決標公告日期", "115/07/02"], ["執行現況", "全案已決標"], ["總決標金額", "12,340,000元"]]])
     s, r = call(A, "POST", "/api/pm/projects/%d/notice?kind=award" % pid, raw=award)
     it = {x["code"]: x for x in r.get("items", [])} if s == 200 else {}
+    fl = {x["key"]: x["value"] for x in r["fields"]}
+    check("決標公告：辨識得標廠商、決標公告日期、決標金額（v0.106）", (fl.get("tender_winner"), fl.get("tender_notice_date"), fl.get("tender_award")) == ("甲公司", "2026-07-02", 12340000), fl)
     check("決標公告：辨識決標日期、履約起迄（分包商預設不勾）", s == 200 and r["kind"] == "決標公告" and it["award_date"]["value"] == "2026-06-18" and it["award_date"]["checked"]
           and it["contract_start_date"]["value"] == "2026-06-18" and it["contract_end_date"]["value"] == "2037-08-31"
           and not it["contract_start_date"]["checked"] and r["info"]["得標廠商"] == "甲公司" and r["info"]["決標公告日期"] == "2026-07-02", r)
@@ -1595,6 +1621,16 @@ def run_v079(log):
     check("關係圖：儲存節點與連線", s == 200 and len(r["nodes"]) == 3 and len(r["edges"]) == 2
           and [e for e in r["edges"] if e["id"] == "e1"][0]["label"] == "主標", r)
     bad = lambda **kw: call(A, "PUT", "/api/pm/projects/%d/graph" % pid, dict(G, **kw))[0]
+    # 承攬工項與自動調整（v0.106，雲端 F-011～F-014）
+    W = dict(G["nodes"][1], works=" 燈具供應\n管線施工 ", works_show=True, style={"fit": "box", "w": 200})
+    r = call(A, "PUT", "/api/pm/projects/%d/graph" % pid, dict(G, nodes=[G["nodes"][0], W, dict(G["nodes"][2], works="人員不存")]))[1]
+    n = {x["id"]: x for x in r["nodes"]}
+    check("關係圖：承攬工項、是否顯示、圖框自動調整可儲存（人員沒有承攬工項）", n["n2"]["works"] == "燈具供應\n管線施工" and n["n2"]["works_show"] == 1
+          and n["n2"]["style"] == {"fit": "box", "w": 200} and n["n1"]["works_show"] == 0 and n["n3"]["works"] is None, n)
+    check("關係圖：承攬工項異動寫入更新歷程", "思納捷" in json.dumps(call(A, "GET", "/api/history/pm_projects/%d" % pid)[1], ensure_ascii=False))
+    check("關係圖：不明的自動調整方式忽略、承攬工項長度限制", call(A, "PUT", "/api/pm/projects/%d/graph" % pid, dict(G, nodes=[G["nodes"][0], dict(W, style={"fit": "x"}), G["nodes"][2]]))[1]["nodes"][1]["style"] is None
+          and bad(nodes=[G["nodes"][0], dict(W, works="字" * 501), G["nodes"][2]]) == 400)
+    call(A, "PUT", "/api/pm/projects/%d/graph" % pid, G)
     check("關係圖：組織角色須在選單中", bad(nodes=G["nodes"][:2] + [dict(G["nodes"][2], kind="org", role="不存在")]) == 400)
     check("關係圖：關係類型須在選單中", bad(edges=[dict(G["edges"][0], type="不存在")]) == 400)
     check("關係圖：連線端點須存在", bad(edges=[dict(G["edges"][0], t="n9")]) == 400)
